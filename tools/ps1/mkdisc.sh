@@ -1,0 +1,90 @@
+#!/bin/bash
+# P03 WP3: master the PCSX-Redux/DuckStation disc for one build kind.
+#
+#   tools/ps1/mkdisc.sh [release|test|perf|testperf|dbg|testdbg|perfdbg]
+#
+# The disc: SYSTEM.CNF (boots SRUSH.EXE; there is no PSX.EXE), FILES.TBL, SRUSH.EXE, TEST.OVL and PAD.BIN.
+# FILES.TBL is a fixed 16 KiB file table {FNV-1a path hash, LBA, size} (tools/ps1/filetable.py): a zero placeholder
+# goes in the first mkpsxiso pass, the table of the built image replaces it in the second, and a third build must
+# carry the same table (nothing moved). PAD.BIN is 1,024 sectors (2 MiB) mastered last: the data track's lead-out is
+# that far from TEST.OVL, so a read near the end cannot run past the data track into the lead-out.
+#
+# Reproducible: fixed dates, no host paths or times inside the image. The EXE's build stamp must match
+# build/ps1/<kind>/srbuild.h.
+set -eu
+cd "$(dirname "$0")/../.."
+ROOT=$(pwd)
+
+KIND=${1:-release}
+case "$KIND" in
+release) FLAGS="" ;;
+test) FLAGS="TEST=1" ;;
+perf) FLAGS="PERF=1" ;;
+testperf) FLAGS="TEST=1 PERF=1" ;;
+dbg) FLAGS="DEBUG_OVERLAY=1" ;;
+testdbg) FLAGS="TEST=1 DEBUG_OVERLAY=1" ;;
+perfdbg) FLAGS="PERF=1 DEBUG_OVERLAY=1" ;;
+*) echo "mkdisc.sh: unknown kind $KIND" >&2; exit 4 ;;
+esac
+
+OUT=build/ps1/$KIND
+ISO=$OUT/iso
+mkdir -p "$ISO"
+
+if ! make -s --no-print-directory -C ps1 $FLAGS >"$OUT/make.log" 2>&1; then
+    echo "mkdisc.sh: build failed:" >&2
+    grep -E 'error|Error' -A4 "$OUT/make.log" | head -40 >&2
+    exit 1
+fi
+
+EXE=$OUT/srush.ps-exe
+OVL=$OUT/Overlay.testovl
+[ -f "$EXE" ] && [ -f "$OVL" ] || { echo "mkdisc.sh: $EXE or $OVL missing" >&2; exit 1; }
+
+WANT=$(sed -n 's/^#define SR_STAMP "\(.*\)"$/\1/p' "$OUT/srbuild.h")
+if ! LC_ALL=C grep -a -q -F "$WANT" "$EXE"; then
+    echo "mkdisc.sh: $EXE does not carry the stamp '$WANT' of $OUT/srbuild.h; refusing" >&2
+    exit 1
+fi
+
+DATE=20261130000000
+printf 'BOOT = cdrom:\\SRUSH.EXE;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFF00\r\n' >"$ISO/SYSTEM.CNF"
+cp "$EXE" "$ISO/SRUSH.EXE"
+cp "$OVL" "$ISO/TEST.OVL"
+python3 -I tools/ps1/filetable.py blank "$ISO/FILES.TBL"
+python3 - "$ISO/PAD.BIN" <<'PY'
+import sys
+# 1,024 sectors of a fixed sequence: the data track's lead-out padding
+open(sys.argv[1], 'wb').write(bytes(((i * 37 + 11) & 0xFF) for i in range(2048)) * 1024)
+PY
+
+cat >"$OUT/disc.xml" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<iso_project image_name="$ROOT/$OUT/game.bin" cue_sheet="$ROOT/$OUT/game.cue">
+	<track type="data">
+		<identifiers system="PLAYSTATION" application="PLAYSTATION" volume="SONICRUSH" volume_set="SONICRUSH" publisher="SRUSHPS1" data_preparer="MKPSXISO" creation_date="2026113000000000" modification_date="2026113000000000"/>
+		<directory_tree>
+			<file name="SYSTEM.CNF" type="data" source="$ROOT/$ISO/SYSTEM.CNF" date="$DATE"/>
+			<file name="FILES.TBL" type="data" source="$ROOT/$ISO/FILES.TBL" date="$DATE"/>
+			<file name="SRUSH.EXE" type="data" source="$ROOT/$ISO/SRUSH.EXE" date="$DATE"/>
+			<file name="TEST.OVL" type="data" source="$ROOT/$ISO/TEST.OVL" date="$DATE"/>
+			<file name="PAD.BIN" type="data" source="$ROOT/$ISO/PAD.BIN" date="$DATE"/>
+		</directory_tree>
+	</track>
+</iso_project>
+XML
+
+MK=../mkpsxiso-2.30-Darwin/bin/mkpsxiso
+"$MK" -y "$OUT/disc.xml" >"$OUT/mkpsxiso.log" 2>&1 || {
+    echo "mkdisc.sh: mkpsxiso failed:" >&2; cat "$OUT/mkpsxiso.log" >&2; exit 1; }
+
+# the table of that image, then the image again; the table of the new image must be the one it carries
+python3 -I tools/ps1/filetable.py write "$OUT/game.bin" "$ISO/FILES.TBL" 2>"$OUT/filetable.log" || {
+    cat "$OUT/filetable.log" >&2; exit 1; }
+"$MK" -y "$OUT/disc.xml" >"$OUT/mkpsxiso.log" 2>&1 || {
+    echo "mkdisc.sh: mkpsxiso failed:" >&2; cat "$OUT/mkpsxiso.log" >&2; exit 1; }
+python3 -I tools/ps1/filetable.py write "$OUT/game.bin" "$OUT/files_check.tbl" 2>/dev/null &&
+    cmp -s "$ISO/FILES.TBL" "$OUT/files_check.tbl" || { echo "mkdisc.sh: FILES.TBL moved between passes" >&2; exit 1; }
+rm -f "$OUT/files_check.tbl"
+
+echo "mkdisc.sh: $KIND '$WANT', $(stat -f %z "$OUT/game.bin") bytes, sha256 $(shasum -a 256 "$OUT/game.bin" | cut -d' ' -f1)"

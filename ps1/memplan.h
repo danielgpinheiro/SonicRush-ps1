@@ -1,0 +1,18 @@
+/* P03 memory plan (docs/ports/sonic-rush/execution/p03-psyqo-skeleton-and-harness.md WP1).
+ *
+ * Three fixed lifetimes, one fixed region each, in .bss (or, for the overlay slot, a fixed RAM range at the top:
+ * ps1/overlay.ld). The heap (psyqo's allocator) starts at __bss_end and stops at the overlay slot (ps1/heapcap.ld),
+ * so no heap block can ever overlap an arena, the stack or the fiber.
+ *
+ *   OverlaySlot 256 KiB  one evictable code overlay at the top of RAM (TEST.OVL in P03)
+ *   PackArena   544 KiB  converted scene data read from the disc (P04+)
+ *   PoolArena   208 KiB  short-lived boot/asset blocks; reset between loads
+ */
+#pragma once
+
+#define SR_STACK_BYTES (8u * 1024)        /* main() runs on this .bss array, not the BIOS stack */
+#define SR_FIBER_STACK_BYTES (12u * 1024) /* the cooperative fiber's own stack, painted 0x5AFE57AC */
+
+#define SR_ARENA_OVERLAY_BYTES (256u * 1024)
+#define SR_ARENA_PACK_BYTES (544u * 1024)
+#define SR_ARENA_POOL_BYTES (208u * 1024)

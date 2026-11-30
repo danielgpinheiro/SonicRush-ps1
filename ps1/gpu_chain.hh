@@ -1,0 +1,29 @@
+/*
+ * P03 WP2: the frame's GPU packet list, built in CPU memory and sent through DMA channel 2 as one linked list.
+ *
+ * - The whole command stream is assembled by chainPrim(n, z): n GP0 words are reserved and linked into the
+ *   1,024-bucket ordering table at z. There is no fragment length limit: a list may hold any number of words up to the
+ *   arena (64 KiB), so bulk tile / sprite runs are one packet instead of psyqo's 14-word fragments.
+ * - chainSubmit() starts DMA2 itself (GP1(04h) direction 2, MADR = the top OT node, CHCR = 0x01000401) and polls the
+ *   DMA controller and GPUSTAT. Nothing is queued behind psyqo's own chaining: the frame's draws are over when
+ *   chainSubmit() returns, so an immediate font.print / debug-overlay rectangle after it is ordered correctly.
+ * - The ordering table clear is the workspace's fix for nugget's broken OrderingTableBase::clear (platform/ot.hh):
+ *   every bucket links to the previous bucket's *address*, not to its head value.
+ */
+#pragma once
+
+#include <stdint.h>
+
+namespace sr {
+
+constexpr unsigned kOtBuckets = 1024;
+
+void chainBegin();                     /* reset the arena and clear the ordering table */
+uint32_t *chainPrim(unsigned words, int z); /* n words to fill, linked into bucket z; null when the arena is full */
+void chainSubmit();                    /* DMA it and poll until the GPU took it */
+void chainWait();                      /* poll a previous chain out (the frame's GPU-tail measurement) */
+bool chainBusy();
+
+extern volatile uint32_t g_srChainWords, g_srChainPrims, g_srChainOverflows, g_srChainWaits, g_srChainLastWords;
+
+}  // namespace sr

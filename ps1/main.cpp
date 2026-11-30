@@ -1,0 +1,235 @@
+/*
+ * P03: the PlayStation program (docs/ports/sonic-rush/execution/p03-psyqo-skeleton-and-harness.md).
+ *
+ * Boot: stack, arenas, GPU detection, IRQ guard, CD-ROM reset + ISO parser, FILES.TBL read from the disc, TEST.OVL
+ * read through the table (no directory walk after the table itself), I-cache flush, overlay call, canary check. The
+ * demo scene (demo.cpp) then runs one frame per vertical blank at 60 fps.
+ *
+ * Everything the harness reads is a RAM word (g_sr*): printf from frame() is lost under psyqo, so only the boot
+ * coroutine writes to the TTY.
+ */
+#include <stdint.h>
+
+#include "srbuild.h"
+#include "srush.hh"
+
+#include <common/syscalls/syscalls.h>
+#include <psyqo/application.hh>
+#include <psyqo/cdrom-device.hh>
+#include <psyqo/coroutine.hh>
+#include <psyqo/font.hh>
+#include <psyqo/gpu.hh>
+#include <psyqo/iso9660-parser.hh>
+#include <psyqo/kernel.hh>
+#include <psyqo/xprintf.h>
+
+#include "platform/arena.hh"
+#include "debug_overlay.h"
+#include "demo.hh"
+#include "fiber.hh"
+#include "gpu_detect.hh"
+#include "irq_guard.hh"
+#include "platform/pad.hh"
+#include "platform/perf.hh"
+#include "platform/stack.hh"
+
+/* the IRQ guard (platform/irq_guard.cpp) and platform/cdread.cpp read these */
+psyqo::GPU *g_ps1GPU = nullptr;
+psyqo::CDRomDevice *g_ps1CDRom = nullptr;
+
+volatile uint32_t g_srFrame = 0, g_srBootDone = 0, g_srPass = 0, g_srFail = 0, g_srPad = 0, g_srPad2 = 0;
+volatile uint32_t g_srDirSeeks = 0, g_srOvlSeeks = 0, g_srLogicTicks = 0;
+volatile uint32_t g_srFtbFiles = 0, g_srOvlBytes = 0, g_srOvlResult = 0;
+const char g_srStamp[] = SR_STAMP; /* mkdisc.sh finds this string in the EXE */
+
+namespace {
+
+constexpr uint32_t kFtbSize = 16384; /* tools/ps1/filetable.py's fixed FILES.TBL size */
+constexpr uint32_t kFtbMagic = 0x54465253; /* "SRFT" little-endian */
+constexpr uint32_t kOvlArg = 0x12345678u;
+constexpr uint32_t kOvlWant = kOvlArg ^ 0x5AFE57ACu;
+
+void test(sr::Test t, bool ok) {
+    if (ok) g_srPass = g_srPass | (1u << t);
+    else g_srFail = g_srFail | (1u << t);
+    printf("SRUSH test %u %s pass %08x fail %08x\n", (unsigned)t, ok ? "ok" : "FAIL", (unsigned)g_srPass,
+           (unsigned)g_srFail);
+}
+
+inline uint32_t le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+uint32_t crc32(const uint8_t *p, uint32_t n) {
+    uint32_t crc = 0xffffffffu;
+    while (n--) {
+        crc ^= *p++;
+        for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+uint32_t pathHash(const char *path) {
+    uint32_t h = 2166136261u;
+    for (const char *p = path; *p; p++) {
+        char c = *p;
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        h = (h ^ (uint8_t)c) * 16777619u;
+    }
+    return h;
+}
+
+/* one {hash, lba, size} in FILES.TBL; false when the name is not listed */
+bool ftbFind(const uint8_t *table, uint32_t files, const char *name, uint32_t *lba, uint32_t *size) {
+    const uint32_t want = pathHash(name);
+    for (uint32_t i = 0; i < files; i++) {
+        const uint8_t *e = table + 16 + i * 12;
+        if (le32(e) != want) continue;
+        if (lba) *lba = le32(e + 4);
+        if (size) *size = le32(e + 8);
+        return true;
+    }
+    return false;
+}
+
+/* Fault-injection-free stack probe: 1 KiB of locals, so PS1StackLowWater() must move. */
+uint32_t stackDip() {
+    volatile uint8_t buf[1024];
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < sizeof(buf); i++) buf[i] = (uint8_t)i;
+    for (unsigned i = 0; i < sizeof(buf); i += 64) sum += buf[i];
+    return sum;
+}
+
+class SrApp final : public psyqo::Application {
+    void prepare() override;
+    void createScene() override;
+
+  public:
+    psyqo::CDRomDevice m_cdrom;
+    psyqo::ISO9660Parser m_iso = psyqo::ISO9660Parser(&m_cdrom);
+    psyqo::Font<8> m_font;
+    PS1Pad m_pad;
+    psyqo::Coroutine<> m_boot;
+    psyqo::Coroutine<> boot();
+};
+
+SrApp g_app;
+sr::DemoScene g_scene;
+
+void SrApp::prepare() {
+    psyqo::GPU::Configuration config;
+    config.set(psyqo::GPU::Resolution::W320)
+        .set(psyqo::GPU::VideoMode::NTSC)
+        .set(psyqo::GPU::ColorMode::C15BITS)
+        .set(psyqo::GPU::Interlace::PROGRESSIVE);
+    gpu().initialize(config);
+    m_cdrom.prepare();
+    g_ps1GPU = &gpu();
+    g_ps1CDRom = &m_cdrom;
+    PS1IrqGuardInstall();
+    PS1DetectGpu();
+    sr::arenaInit();
+}
+
+void SrApp::createScene() {
+    m_font.uploadSystemFont(gpu(), {{.x = 960, .y = 0}}); /* the system slot */
+    m_pad.initialize();
+    m_pad.setPollPort2(true); /* P03 WP4: poll port 2 every frame (edge latching) */
+    g_scene.m_font = &m_font;
+    g_scene.m_pad = &m_pad;
+    pushScene(&g_scene);
+    sr::fiberStart(sr::demoFiberMain, 0, nullptr);
+    m_boot = boot();
+    m_boot.resume();
+}
+
+psyqo::Coroutine<> SrApp::boot() {
+    using namespace psyqo::timer_literals;
+    printf("SRUSH %s\n", SR_STAMP);
+
+    /* WP1: the three arenas allocate inside their pool, refuse an oversized block and reset */
+    {
+        sr::Arena &a = sr::g_arena[sr::kArPack];
+        uint8_t *p = a.alloc(4096, 16);
+        const bool placed = p && (((uintptr_t)p & 15) == 0) && g_srArena[sr::kArPack][sr::kAsUsed] >= 4096;
+        const bool refused = a.alloc(sr::kArenaBytes[sr::kArPack] + 1) == nullptr &&
+                             g_srArena[sr::kArPack][sr::kAsFailed] == 1;
+        a.reset();
+        test(sr::kTestArena, placed && refused && g_srArena[sr::kArPack][sr::kAsUsed] == 0);
+    }
+    /* WP2: the GPU type and, on a new GPU, the (1016,511) 2x1 flip-rect readback */
+    test(sr::kTestGpu, g_ps1GpuType == 0 ? true : (g_ps1FlipTest == 0x12345678u) == g_ps1FlipRectsGpu);
+
+    int tries = 0;
+    while (!co_await m_cdrom.reset() && ++tries < 10) co_await gpu().delay(1_s);
+    bool iso = tries < 10;
+    tries = 0;
+    while (iso && !co_await m_iso.initialize() && ++tries < 10) co_await gpu().delay(1_s);
+    test(sr::kTestCd, iso && tries < 10);
+
+    /* WP3: FILES.TBL (the only directory lookup of the boot), then TEST.OVL through the table */
+    psyqo::ISO9660Parser::DirEntry entry{}, ovl{};
+    uint32_t lba = 0, size = 0;
+    g_srDirSeeks = 1;
+    bool ftbOk = iso && co_await m_iso.getDirentry("FILES.TBL;1", &entry) &&
+                 entry.type == psyqo::ISO9660Parser::DirEntry::FILE && entry.size == kFtbSize;
+    uint8_t *ftb = sr::g_arena[sr::kArPool].alloc(kFtbSize, 64);
+    ftbOk = ftbOk && ftb && m_cdrom.readSectorsBlocking(entry.LBA, kFtbSize / 2048, ftb, gpu());
+    uint32_t files = 0;
+    if (ftbOk) {
+        files = le32(ftb + 4);
+        g_srFtbFiles = files;
+        printf("SRUSH ftb: magic %08x files %u crc %08x want %08x exe %d ovl %d\n", (unsigned)le32(ftb),
+               (unsigned)files, (unsigned)crc32(ftb + 16, files * 12), (unsigned)le32(ftb + 12),
+               (int)ftbFind(ftb, files, "SRUSH.EXE", nullptr, nullptr),
+               (int)ftbFind(ftb, files, "TEST.OVL", nullptr, nullptr));
+        ftbOk = le32(ftb) == kFtbMagic && files > 0 && files * 12 + 16 <= kFtbSize &&
+                le32(ftb + 12) == crc32(ftb + 16, files * 12) && ftbFind(ftb, files, "SRUSH.EXE", nullptr, nullptr) &&
+                ftbFind(ftb, files, "TEST.OVL", &lba, &size);
+    }
+    test(sr::kTestFtb, ftbOk);
+    {
+        const uint32_t before = g_srDirSeeks;
+        bool ok = ftbOk && lba != 0 && size > 0 && size <= SR_ARENA_OVERLAY_BYTES;
+        uint8_t *dst = ok ? sr::g_arena[sr::kArOverlay].alloc(size, 64) : nullptr;
+        ok = ok && dst && m_cdrom.readSectorsBlocking(lba, (size + 2047) / 2048, dst, gpu());
+        syscall_flushCache();
+        uint32_t r = 0;
+        if (ok) {
+            auto fn = reinterpret_cast<uint32_t (*)(uint32_t)>(dst);
+            r = fn(kOvlArg);
+        }
+        g_srOvlBytes = size;
+        g_srOvlResult = r;
+        g_srOvlSeeks = g_srDirSeeks - before;
+        test(sr::kTestOvl, ok && r == kOvlWant && g_srOvlSeeks == 0);
+        printf("SRUSH ovl: %u bytes at LBA %u, entry %08x %s, seeks %u\n", (unsigned)size, (unsigned)lba,
+               (unsigned)r, r == kOvlWant ? "OK" : "BAD", (unsigned)g_srOvlSeeks);
+    }
+    /* WP1: the stack's guard words survived and the 1 KiB probe moved the low-water mark */
+    {
+        const uint32_t before = PS1StackFree();
+        volatile uint32_t sink = stackDip();
+        (void)sink;
+        const uint32_t after = PS1StackFree();
+        test(sr::kTestStack, !PS1StackGuardBroken() && after < SR_STACK_BYTES && after <= before);
+        printf("SRUSH stack: free %u -> %u of %u, guard %s\n", (unsigned)before, (unsigned)after,
+               (unsigned)SR_STACK_BYTES, PS1StackGuardBroken() ? "BROKEN" : "OK");
+    }
+
+    g_srBootDone = 1;
+    printf("SRUSH boot: pass %08x fail %08x files %u ovl %u gpu %u flip %08x/%u\n", (unsigned)g_srPass,
+           (unsigned)g_srFail, (unsigned)files, (unsigned)g_srOvlBytes, (unsigned)g_ps1GpuType,
+           (unsigned)g_ps1FlipTest, (unsigned)g_ps1FlipRectsGpu);
+    co_return;
+}
+
+int runApp() { return g_app.run(); }
+
+}  // namespace
+
+int main() {
+    PS1StackPaint();
+    return PS1RunOnStack(runApp, g_ps1Stack + SR_STACK_BYTES / 4);
+}

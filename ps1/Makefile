@@ -1,0 +1,68 @@
+# Sonic Rush -> PlayStation: the PS1 program (plan docs/ports/sonic-rush/81-sonic-rush-ps1-port-plan.md).
+#
+#   make -C ps1                 the release EXE + disc: build/ps1/release/{srush.ps-exe,TEST.OVL,game.bin,game.cue}
+#   make -C ps1 TEST=1          test build (build/ps1/test/)
+#   make -C ps1 PERF=1          measurement build (PERF_SPLIT timers on screen, build/ps1/perf/)
+#   make -C ps1 DEBUG_OVERLAY=1 debug overlay build (L2+R2; a debug build: dist refuses it)
+#   make -C ps1 disc            (re)master the disc for the selected kind
+#   make -C ps1 dist            release disc only, checked, in build/ps1/dist/ (refuses test/perf/debug symbols)
+#   make -C ps1 check           check_asm.py on the linked ELF (GTE/COP2 hazards)
+#   make -C ps1 clean           remove the selected kind's build directory
+#
+# The disc is mastered by tools/ps1/mkdisc.sh: SYSTEM.CNF boots SRUSH.EXE; FILES.TBL is written in two mkpsxiso
+# passes (a zero placeholder first, the real table from the built image second) and TEST.OVL is the overlay nugget's
+# objcopy rule produced from the same link.
+
+SHELL := /bin/bash
+
+ROOT := $(abspath $(CURDIR)/..)
+TEST ?= 0
+PERF ?= 0
+DEBUG_OVERLAY ?= 0
+
+KIND := release
+ifeq ($(TEST),1)
+KIND := test
+endif
+ifeq ($(PERF),1)
+KIND := $(KIND)perf
+endif
+ifeq ($(DEBUG_OVERLAY),1)
+ifeq ($(KIND),release)
+KIND := dbg
+else
+KIND := $(KIND)dbg
+endif
+endif
+
+OUT := $(ROOT)/build/ps1/$(KIND)
+STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nogit)$(shell test -n "$$(git -C $(ROOT) status --porcelain -- ps1 tools/ps1 2>/dev/null)" && echo +)
+
+.PHONY: all disc dist check clean
+
+all:
+	@mkdir -p $(OUT)/platform
+	@{ echo '#define SR_STAMP "$(STAMP)"'; \
+	   echo '#define SR_TEST $(TEST)'; \
+	   echo '#define SR_PERF $(PERF)'; \
+	   echo '#define SR_DEBUG_OVERLAY $(DEBUG_OVERLAY)'; } >$(OUT)/srbuild.h.tmp
+	@if cmp -s $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; then rm -f $(OUT)/srbuild.h.tmp; else mv $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; fi
+	@$(MAKE) --no-print-directory -C $(OUT) -f $(ROOT)/ps1/build.mk ROOT=$(ROOT)
+	@python3 -I $(ROOT)/tools/ps1/ovlgraph.py $(OUT)/srush.elf --check
+
+disc: all
+	@$(ROOT)/tools/ps1/mkdisc.sh $(KIND)
+
+dist:
+	@$(MAKE) --no-print-directory TEST=0 PERF=0 DEBUG_OVERLAY=0 disc
+	@if mipsel-none-elf-nm $(ROOT)/build/ps1/release/srush.elf | grep -q -e g_srDbgVisible -e g_srTestBuild -e g_srPerfBuild; then \
+		echo "dist: the release EXE carries a test, perf or debug-overlay symbol"; exit 1; fi
+	@mkdir -p $(ROOT)/build/ps1/dist
+	@cp $(ROOT)/build/ps1/release/game.bin $(ROOT)/build/ps1/release/game.cue $(ROOT)/build/ps1/dist/
+	@echo "dist: build/ps1/dist/game.bin sha256 $$(shasum -a 256 $(ROOT)/build/ps1/dist/game.bin | cut -d' ' -f1)"
+
+check:
+	@python3 $(ROOT)/../psxzam/tools/check_asm.py $(OUT)/srush.elf
+
+clean:
+	rm -rf $(OUT)

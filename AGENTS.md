@@ -28,6 +28,24 @@
 >   PASS / FAIL / BLOCKED / NOT RUN per exit-gate line, budgets, retained evidence, cleanup), then deletes the
 >   run's dumps, captures and emulator state.
 
+## Building and running the PS1 program (P03)
+
+```bash
+make -C ps1                     # release EXE + disc: build/ps1/release/{srush.ps-exe,Overlay.testovl,game.bin,game.cue}
+make -C ps1 TEST=1              # test kind (build/ps1/test/)
+make -C ps1 PERF=1              # PERF_SPLIT counters (build/ps1/perf/)
+make -C ps1 DEBUG_OVERLAY=1     # debug overlay kind (build/ps1/dbg/); dist refuses its symbols
+make -C ps1 disc|dist|check     # (re)master, the checked release disc, check_asm.py on the ELF
+tools/ps1/headless.sh --frames 500 --capture 480   # windowless PCSX-Redux, OpenBIOS -2mb; SHOT/RAM/DONE lines
+tools/ps1/ds_boot.sh --frames 2400 --fastboot      # windowless DuckStation, SCPH-101; PASS/FAIL checks
+tools/ps1/perf.sh --frames 500                     # g_srPerf medians (1 vblank a frame is the target)
+tools/ps1/gdb_run.sh SCRIPT.gdb --no-build         # GDB 3341 on ../pcsx-redux-sonicrush via tools/ps1/gdbw
+```
+
+`SRUSH.EXE` boots from `SYSTEM.CNF`; `FILES.TBL` is a 16 KiB `SRFT` table written in two mkpsxiso passes (a zero
+placeholder, then the real table, then a stability check); `TEST.OVL` is the `.testovl` section nugget's objcopy rule
+cuts out of the same link. The debug overlay is L2+R2; `g_srDbgVisible` must be absent from a release ELF.
+
 This is the entry point for any person or AI agent working in this repository.
 Read it before you change anything. It describes the project's goal, the build
 graph, the tools, the conventions and the safety rules, and it reflects the
