@@ -1,6 +1,6 @@
-# P04 report - the stage pack converter and its console acceptance (P04-A, in progress)
+# P04 report - the stage, model and animation packs (P04-A core and P04-B done; P04-C open)
 
-Status: active (P04-A stage core done; P04-B/C/D remaining)
+Status: active (P04-A stage core, backgrounds, BAC and P04-B models/animations done; audio, super-tiles and LOD remaining)
 Scope: sonic-rush
 
 Phase: [P04](p04-converter.md). Master: `docs/ports/sonic-rush/81-sonic-rush-ps1-port-plan.md` §9. Work 2026-11-30,
@@ -17,16 +17,20 @@ autonomous. Every number below is measured on this machine; the packs are regene
 | PS1 palette | 256 BGR555 words: index 0 `0x0000`, every other entry STP=1 (black outlines stay opaque) |
 | Character page | 65,536 B, 256x256 8bpp (DS-exact, no quantisation), char `c` at `((c%32)*8, (c/32)*8)` |
 | Console acceptance | Z11.PAK through FILES.TBL, pack CRC, VRAM upload, GP0(C0h) readback, byte compare |
-| Not yet | `.bbg` background section, BAC atlases, `.pm1`/`.pa1` models, XA/`.SRB` audio, super-tile reordering |
+| Backgrounds | 93 `.bbg` files: 4bpp pages + 16 CLUT16 banks + tilemap (`BGCH`/`BGPL`/`BGPT`) |
+| BAC atlases | 412 BACs, 4,062 images, 5,762 frames, 441 events, 177 4bpp pages, 1 px gutter |
+| Models | 368 DCM files: 1,502 joints, 1,515 palette entries, 1,461 materials, 884 textures, 109,903 vertices, 64,109 faces, 69 4bpp pages, 615 CLUTs |
+| Animations | 1,598 records: 927 joint, 437 visibility, 146 material colour, 27 texture pattern, 61 texture SRT |
+| Console acceptance for MODELS/ANIMS | not run yet |
+| Not yet | XA/`.SRB` audio, stage super-tile reordering, `son_lod`/`blz_lod` |
 
-P04-B (models), P04-C (audio) and the remaining P04-A pieces (backgrounds, BAC) are still open; the phase is in
-progress, not done.
+P04-C (audio) and the remaining P04-B look items (decimated LOD meshes) are open; super-tiles stay P05's measurement.
 
 ## Host conversion
 
 ```
-python3 tools/ps1/rushconv/cli.py all     26 packs, 0.6 s, manifest build/ps1/packs/manifest.json
-python3 tools/ps1/rushconv/cli.py check   26 packs verified, 0 failed, 0.45 s
+python3 tools/ps1/rushconv/cli.py all     26 stage packs + BAC + MODELS + ANIMS, 3.4 s, manifest build/ps1/packs/manifest.json
+python3 tools/ps1/rushconv/cli.py check   all 29 packs verified, 0 failed, 6.6 s
 ```
 
 The 26 slots are the 25 map NARCs of the census plus `z92` (both Extra Zone arenas carry map data). Total 5.3 MiB.
@@ -42,6 +46,34 @@ OBJS 3,360  OBJR 4,924  RNGS 1,596  RNGR 4,924  DECO 7,320  DECR 4,924  VRAM 32 
 ```
 
 Counts: 470 blocks, 280 objects, 399 rings, 915 decorations, 82x15 regions.
+
+## P04-B model and animation packs
+
+`MODELS.PAK` is 5,261,312 B and holds 10 sections: `MDLH` (64 B per model), `MJNT` (64 B per joint: parent, ssc,
+flags and bind t/r/s as Q12), `MPAL`, `MMAT` (28 B: texture, flags, diffuse, uv affine Q12), `MTEX` (12 B),
+`MLIM` (16 B: palette, vertex/face ranges, material, visibility node), `MVTX` (20 B: SVECTOR, normal, uv in 1.11),
+`MFAC` (8 B: three u8 limb-local indices), `MTPG` (69 x 32 KiB 4bpp pages) and `MTPL` (615 x 32 B CLUTs).
+
+Every strip is expanded to triangles with alternating winding, matching the Dreamcast renderer's PVR triangle strip;
+a limb holds at most 64 vertices and one palette/material/visibility node. The mixed-palette flag is set when a limb's
+vertices use more than one matrix palette entry (the renderer transforms those per vertex). Positions use a
+per-model power-of-two shift so the largest coordinate is at most 32,000. Model UVs reach 10.0, so they are stored
+in 1.11 (0.0005 precision, 0.13 texel at 256). Nine of the 884 textures exceed 256 pixels; they are nearest-scaled into
+one page. Every texture is quantised to at most 16 colours into a shared page pool and a 16-entry CLUT.
+
+There are 368 `.dcm` files in the DC build tree, not the census's 366; all 368 convert. The two extra records and
+whether any model name is a duplicate are left for the P04 console/look pass.
+
+`ANIMS.PAK` is 17,901,568 B. `ANMH` holds 32 B records (name, kind, frames, nodes, blob offset/size) and `ANMB` the
+sample blobs. Kind 1 joint translations and scales become Q12 s32; quaternions stay 1.14 s16 and the 18-byte 1.14
+matrix form is copied. Visibility bits (kind 2) are copied. Material colour, texture pattern and texture SRT samples
+(kinds 3-5) are already integer and are rebased. Counts: 927 kind 1, 437 kind 2, 146 kind 3, 27 kind 4, 61 kind 5.
+
+The checker re-parses `MODELS.PAK` and every model table: section sizes match the manifest, every joint/palette/
+material/texture/limb/vertex/face range is inside its section, every limb has at most 64 vertices, every face is a
+triangle whose indices are inside the limb, every vertex palette is inside the model's palette table, and every
+texture rect is inside a page. For `ANIMS.PAK` it checks the record count, kinds, frame/node counts and that every
+blob is inside `ANMB`.
 
 ## Pack layout (RPAK v1)
 
@@ -88,9 +120,8 @@ The P03 release gate was re-run after these changes: PCSX `pass 0000007f fail 0`
 
 ## Next
 
-1. `.bbg` background section (4bpp pages + 16 CLUT16 banks + tilemap; the P05 renderer decides the draw strategy).
-2. BAC atlases (`256x256` 4bpp pages, even `u`, 1 px gutter) and `.hbx` hitboxes.
-3. `.pm1`/`.pa1` models and `son_lod`/`blz_lod`.
-4. Audio: XA streams and the FIR-pre-emphasised `.SRB` banks.
-5. Stage super-tiles: the char page is currently in DS order (SPRT_8 draws). P05's measurement decides whether the
+1. Audio (P04-C): 89 BGM tracks + 4 jingles to XA, and the 1,315 SWAVs to FIR-pre-emphasised PS1 `.SRB` banks.
+2. `son_lod`/`blz_lod`: the 600-polygon battle/split-screen meshes (a P06 renderer-budget decision, like super-tiles).
+3. Stage super-tiles: the char page is currently in DS order (SPRT_8 draws). P05's measurement decides whether the
    2x2 reorder and its SPRT_16 flags are needed.
+4. Console acceptance for `MODELS.PAK` and `ANIMS.PAK` (the P04 console probe reads only `Z11.PAK` today).
