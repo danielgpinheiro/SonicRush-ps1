@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
 
-from rushconv import bac, bg, pak, stage  # noqa: E402
+from rushconv import bac, bg, model, pak, stage  # noqa: E402
 
 MANIFEST = "manifest.json"
 
@@ -78,7 +78,27 @@ def cmd_all(args) -> int:
     print("BAC %d BACs, %d pages, %d images, %d frames, %d events, %d B"
           % (bac_record["bacs"], bac_record["pages"], bac_record["images"], bac_record["frames"],
              bac_record["events"], bac_record["bytes"]))
-    man = write_manifest(out, rom, packs, time.time() - t0, {"BAC.PAK": bac_record})
+    assets = {"BAC.PAK": bac_record}
+    mod = model.build_models()
+    mod_image = pak.build(mod["sections"])
+    (out / "MODELS.PAK").write_bytes(mod_image)
+    assets["MODELS.PAK"] = {
+        "bytes": len(mod_image), "sha256": hashlib.sha256(mod_image).hexdigest(),
+        "models": mod["models"], "joints": mod["joints"], "palettes": mod["palettes"],
+        "cluts": mod["cluts"],
+        "materials": mod["materials"], "textures": mod["textures"], "pages": mod["pages"],
+        "limbs": mod["limbs"], "vertices": mod["vertices"], "faces": mod["faces"]}
+    print("MODELS %d models, %d joints, %d limbs, %d vertices, %d faces, %d pages, %d B"
+          % (mod["models"], mod["joints"], mod["limbs"], mod["vertices"], mod["faces"],
+             mod["pages"], len(mod_image)))
+    anim = model.build_anims()
+    anim_image = pak.build(anim["sections"])
+    (out / "ANIMS.PAK").write_bytes(anim_image)
+    assets["ANIMS.PAK"] = {
+        "bytes": len(anim_image), "sha256": hashlib.sha256(anim_image).hexdigest(),
+        "anims": anim["anims"], "samples": anim["bytes"], "kinds": anim["kinds"]}
+    print("ANIMS %d animations, %d sample bytes, %d B" % (anim["anims"], anim["bytes"], len(anim_image)))
+    man = write_manifest(out, rom, packs, time.time() - t0, assets)
     print("rushconv: %d packs, %.1f s, manifest %s" % (len(packs), man["seconds"], out / MANIFEST))
     return 0
 
@@ -363,6 +383,23 @@ def cmd_check(args) -> int:
             print("ok   %-4s %7d B" % (sid, len(image)))
     present = sorted(p.stem for p in out.glob("*.PAK"))
     assets = man.get("assets", {})
+    for name, check, rebuild in (("MODELS.PAK", _check_models, model.build_models),
+                                  ("ANIMS.PAK", _check_anims, model.build_anims)):
+        if name not in assets:
+            continue
+        try:
+            image = (out / name).read_bytes()
+            record = assets[name]
+            if hashlib.sha256(image).hexdigest() != record["sha256"]:
+                raise ValueError("sha256 differs from the manifest")
+            rebuilt = rebuild()
+            if pak.build(rebuilt["sections"]) != image:
+                raise ValueError("a rebuild in memory produced different bytes")
+            info = check(image, record)
+            print("ok   %-6s %7d B  %s" % (name[:4], len(image), info))
+        except (OSError, ValueError) as exc:
+            errors += 1
+            print("FAIL %-6s %s" % (name[:4], exc))
     if "BAC.PAK" in assets:
         try:
             image = (out / "BAC.PAK").read_bytes()
@@ -378,11 +415,93 @@ def cmd_check(args) -> int:
         except (OSError, ValueError) as exc:
             errors += 1
             print("FAIL BAC  %s" % exc)
-    extras = sorted(set(present) - {r["id"] for r in man["packs"]} - {"BAC"})
+    extras = sorted(set(present) - {r["id"] for r in man["packs"]} - {"BAC", "MODELS", "ANIMS"})
     if extras:
         print("note: %d pack(s) not in the manifest: %s" % (len(extras), ", ".join(extras)))
     print("rushconv check: %d packs verified, %d failed" % (checked, errors))
     return 1 if errors else 0
+
+
+def _check_models(image: bytes, record: dict) -> str:
+    sections = pak.parse(image)["by_tag"]
+    for tag in ("MDLH", "MJNT", "MPAL", "MMAT", "MTEX", "MLIM", "MVTX", "MFAC", "MTPG", "MTPL"):
+        if tag not in sections:
+            raise ValueError("missing section %s" % tag)
+    headers = sections["MDLH"]["data"]
+    if len(headers) != 64 * record["models"] or len(headers) % 64:
+        raise ValueError("MDLH is not %d x 64 bytes" % record["models"])
+    total_j = len(sections["MJNT"]["data"]) // 64
+    total_p = len(sections["MPAL"]["data"]) // 8
+    total_m = len(sections["MMAT"]["data"]) // 28
+    total_t = len(sections["MTEX"]["data"]) // 12
+    total_l = len(sections["MLIM"]["data"]) // 16
+    total_v = len(sections["MVTX"]["data"]) // 20
+    total_f = len(sections["MFAC"]["data"]) // 8
+    pages = len(sections["MTPG"]["data"]) // model.PAGE_BYTES
+    cluts = len(sections["MTPL"]["data"]) // 32
+    if (total_j, total_p, total_m, total_t, total_l, total_v, total_f) != (
+            record["joints"], record["palettes"], record["materials"], record["textures"],
+            record["limbs"], record["vertices"], record["faces"]):
+        raise ValueError("section counts differ from the manifest")
+    if pages != record["pages"] or cluts != record["cluts"]:
+        raise ValueError("texture pages differ from the manifest")
+    verts = sections["MVTX"]["data"]
+    faces = sections["MFAC"]["data"]
+    limbs = sections["MLIM"]["data"]
+    texes = sections["MTEX"]["data"]
+    for i in range(record["models"]):
+        (h, name, shift, joints, palettes, materials, textures, nlimbs, nverts, nfaces,
+         fj, fp, fm, ft, fl, fv, ff) = struct.unpack_from(model.MODEL_FMT, headers, i * 64)
+        if not 0 <= shift <= 14 or name[0:1] == b"\0":
+            raise ValueError("model %d has a bad name or shift" % i)
+        if fj + joints > total_j or fp + palettes > total_p or fm + materials > total_m:
+            raise ValueError("model %d table runs past its section" % i)
+        if ft + textures > total_t or fl + nlimbs > total_l or fv + nverts > total_v:
+            raise ValueError("model %d table runs past its section" % i)
+        if ff + nfaces > total_f:
+            raise ValueError("model %d faces run past MFAC" % i)
+        for t in range(textures):
+            page, flags, pal, x, y, w, h = struct.unpack_from(model.TEX_FMT, texes, (ft + t) * 12)
+            if page >= pages or pal >= cluts or x + w > 256 or y + h > 256 or not w * h:
+                raise ValueError("model %d texture %d is out of bounds" % (i, t))
+        for l in range(nlimbs):
+            (palette, first_v, nv, first_f, nf, material, vis, default, flags,
+             _pad) = struct.unpack_from(model.LIMB_FMT, limbs, (fl + l) * 16)
+            if nv > 64 or first_v + nv > nverts or first_f + nf > nfaces:
+                raise ValueError("model %d limb %d is out of bounds" % (i, l))
+            if palette >= palettes or material >= materials:
+                raise ValueError("model %d limb %d names a missing table entry" % (i, l))
+            for f in range(nf):
+                kind, _p, _p2, a, b, c, d = struct.unpack_from(model.FACE_FMT, faces, (ff + first_f + f) * 8)
+                if kind != 3 or max(a, b, c) >= nv:
+                    raise ValueError("model %d limb %d face %d is malformed" % (i, l, f))
+        for v in range(nverts):
+            _x, _y, _z, pal, _nx, _ny, _nz, _pad, _u, _w = struct.unpack_from(
+                model.VTX_FMT, verts, (fv + v) * 20)
+            if pal >= palettes:
+                raise ValueError("model %d vertex %d has a bad palette" % (i, v))
+    return "%d models, %d pages, %d palettes" % (record["models"], pages, cluts)
+
+
+def _check_anims(image: bytes, record: dict) -> str:
+    sections = pak.parse(image)["by_tag"]
+    header = sections["ANMH"]["data"]
+    blob = sections["ANMB"]["data"]
+    if len(header) != 32 * record["anims"]:
+        raise ValueError("ANMH is not %d x 32 bytes" % record["anims"])
+    kinds = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
+    for i in range(record["anims"]):
+        name, kind, frames, nodes, pad, ofs, size = struct.unpack_from(model.ANIM_FMT, header, i * 32)
+        if kind not in kinds or name[0:1] == b"\0" or frames == 0 or nodes == 0:
+            raise ValueError("animation %d header is malformed" % i)
+        if size == 0 or ofs + size > len(blob):
+            raise ValueError("animation %d data is out of bounds" % i)
+        kinds[kind] += 1
+    if {str(k): v for k, v in kinds.items()} != record["kinds"]:
+        raise ValueError("animation kinds differ from the manifest")
+    if len(blob) != record["samples"]:
+        raise ValueError("ANMB size differs from the manifest")
+    return "%d animations, %d sample bytes" % (record["anims"], len(blob))
 
 
 def main(argv: list[str] | None = None) -> int:
