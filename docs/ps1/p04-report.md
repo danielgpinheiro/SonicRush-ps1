@@ -87,6 +87,10 @@ is the manifest's loop start converted from 32,728 Hz to 37.8 kHz and floored to
 
 The complete set is 140,936 sectors = 329,226,496 B. The table's file/channel numbering is 32 streams per file.
 
+The brief's 8x-interleaved containers, the two-channel Water Palace / Dead Line streams (normal and underwater on
+channels 0 and 1 of one file) and the two STRM tracks are **not** implemented yet; the table gives every stream its
+own file and channel, which the P10 driver can use but which costs a seek on a track switch. `.SRB` is still open.
+
 ## Pack layout (RPAK v1)
 
 ```
