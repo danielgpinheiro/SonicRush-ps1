@@ -1,86 +1,31 @@
 # CLAUDE.md — resume protocol (read first, every session)
 
-Sonic Rush (EUR `ASCP`) matching decompilation. Goal: C that rebuilds the ROM
-byte for byte. Progress = verified matched code bytes, nothing else.
-State: 100 % of ARM9 code matched and every function named (STATUS.md);
-open work in PLAN.md. Full project guide: **AGENTS.md**.
-The Dreamcast port lives on the `dreamcast-port` branch (docs/dreamcast/ there).
+This checkout is branch **`ps1`**: Sonic Rush on the stock PlayStation 1. The decompilation and Dreamcast-port
+resume protocols this repository inherited do not apply here; `AGENTS.md` opens with the PS1 branch override.
 
-## 1. Resume
+## 1. Read, in this order
 
-```sh
-cd <repo>
-export PATH=$PWD/tools/bin:$PATH
-python3 tools/tasks.py brief
-```
+1. Workspace rules `PS1/AGENTS.md` (stock 2 MiB budget, emulator discipline, disk hygiene, regression suite).
+2. This repository's `AGENTS.md` — the PS1 override at the top, then the inherited DS guide as reference.
+3. The plan of record `PS1/docs/ports/sonic-rush/81-sonic-rush-ps1-port-plan.md` §1–§8.
+4. The phase index `PS1/docs/ports/sonic-rush/execution/README.md`: its State column is the only phase-state
+   authority. Open the first brief whose state is not done and whose prerequisites are done; its work packages
+   are the task list.
 
-`brief` prints verified bytes/functions, ROM SHA-1 and relink health, claimed
-tasks with verified bytes per scope (and agent `OK` lines not yet in the
-objdiff report), then the open tasks.
-
-Fresh machine / fresh clone (no `build/`, no compiler):
-`bash tools/bootstrap_session.sh /path/to/baserom.nds` (deps, dsd/objdiff/wibo,
-Metrowerks bundle, extract, full build, verify, report). `build/` is
-gitignored, so agent reports (`build/agents/`) do not survive a fresh clone.
-
-Ghidra: `export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64
-GHIDRA_INSTALL_DIR=/path/to/ghidra_12.2_PUBLIC; bash tools/ghidra/import.sh eur`
-→ drafts in `build/eur/ghidra/<module>/decomp/` (docs/research/0007-ghidra.md).
-
-## 2. Task board — `state/tasks.json` (committed)
+## 2. Repository state
 
 ```sh
-python3 tools/tasks.py list [-p] [-v] [--status open|claimed|done]   # -p: verified bytes per scope
-python3 tools/tasks.py claim <id> <agent>      # agent writes src/<agent>/, reports build/agents/<agent>.txt
-python3 tools/tasks.py release <id> [--note ..]
-python3 tools/tasks.py done <id> [--note ..]
-python3 tools/tasks.py note <id> "text"
-python3 tools/tasks.py add "title" [--id ID] [--kind research] [--module ov000 --start 0x.. --end 0x..]
+git status                 # another session may have uncommitted work: keep it
+git log --oneline -10
 ```
 
-Claim before starting work; release on interruption; record findings with
-`note` so the next session sees them.
+Pins (source branches, SDK, compilers, emulators) live in `docs/ps1/pins.md`. The SDK is the port-specific clone
+`third_party/nugget-sonicrush`, reached as `../SonicRush_nugget`. Build commands arrive with `P03`; do not invent
+them before that brief establishes them.
 
-## 3. Agents (workers)
+## 3. Rules that still apply on this branch
 
-Brief: `docs/agents/AGENT_BRIEF.md`. Essentials: one function per file in
-`src/<agent>/<symbol>.c`, named exactly as in `config/eur/arm9/**/symbols.txt`;
-verify with `python3 tools/matching/match.py src/<agent>/<symbol>.c` (exit 0 +
-`OK` line); delete files that do not match; report `OK <symbol> <path>` lines to
-`build/agents/<agent>.txt`. Compiler: CW for NDS 1.2/sp2. Agents never run
-git, ninja, configure.py, dsd delink, and never edit `config/`, `tools/`, `docs/`.
-
-## 4. Single-writer integration (lead only)
-
-Only one process integrates: `tools/matching/integrate.py` /
-`tools/matching/swap_fallback.py`, delinks.txt edits, `tools/configure.py`,
-`ninja`, `git`.
-
-```sh
-bash tools/utilities/verify_all.sh            # check_symbols, build, SHA-1, relink, report, progress
-python3 tools/project.py dashboard            # docs/progress/dashboard.md, history.jsonl, README block
-# Renames: python3 tools/analysis/rename.py names.csv   (CSV module,old,new,evidence; see AGENTS.md §13)
-```
-
-`tools/utilities/checkpoint.sh` and `commit_verified.sh` still stage `.claude`,
-which no longer exists on `main`; their `git add` line fails there, so stage
-and commit by hand after `verify_all.sh` prints `verify_all: OK`.
-
-## 5. Verification rules (never relax)
-
-- A function counts only when **all** hold: `match.py` printed `OK`; it is
-  integrated in delinks.txt; the ROM builds with SHA-1
-  `52e5024efcf7617a820fa23789b37e5168c3c4fc` (`build/eur/rush_eur.sha1.ok`
-  newer than `rush_eur.nds`); `ninja verify` (GNU relink,
-  `build/eur/reports/gnu_relink.json`) passes; objdiff reports it at 100 %.
-- Never count agent-reported, renamed, or partially matching functions.
-  `project.py progress` / `dashboard` / `tasks.py brief` read only
-  `build/eur/report.json` + `symbols.txt`.
-- Never commit ROM data, extracted files, asm listings, or the Metrowerks bundle.
-- Never commit a build that fails SHA-1.
-
-## 6. Where things are
-
-STATUS.md (measured state), PLAN.md (open work), AGENTS.md (full guide),
-docs/research/ (numbered findings), docs/progress/dashboard.md (latest
-verified numbers, generated), `python3 tools/project.py --help`.
+- No ROM, asset or converted bytes in Git; the pre-commit hook enforces it.
+- No runtime asset decoding: everything converts offline in `tools/ps1/rushconv`.
+- 2 MiB retail budget always; frame skip is not a performance strategy.
+- Report each phase in `docs/ps1/pNN-report.md`, then delete the run's dumps, captures and emulator state.

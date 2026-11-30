@@ -1,0 +1,10 @@
+#!/bin/bash
+# P00: never commit the ROM or data made from it.
+#
+# Installed per checkout with `git config core.hooksPath .githooks` (P00 WP1). The guard rejects a
+# .nds/.narc/.sdat/.nsbmd/.bac path, content carrying a >= 16-byte run of the supported ROM, and
+# fails closed when the ROM is missing or is not the pinned dump — so a committer who has no ROM at
+# all is told to install one rather than silently skipping the check.
+set -eu
+root=$(git rev-parse --show-toplevel)
+exec python3 "$root/tools/ps1/check_no_rom_data.py" --staged --rom "$root/../SonicRush_ROM"

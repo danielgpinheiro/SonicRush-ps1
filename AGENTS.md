@@ -1,5 +1,33 @@
 # AGENTS.md — Sonic Rush (EUR `ASCP`) matching decompilation
 
+> ## PS1 branch override — read this before anything below
+>
+> This checkout's working branch is **`ps1`**: a port of Sonic Rush to the **stock PlayStation 1**. The
+> decompilation guide below stays as reference material for the DS code, but its task-board, agent-division and
+> byte-matching workflow (`state/tasks.json`, `tools/tasks.py`, sections 7 and 10–14 and 19) **does not govern PS1
+> port work**.
+>
+> - **Target:** stock PS1 only — 2 MiB RAM, 1 MiB VRAM, 512 KiB SPU RAM, 2× CD-ROM, Digital and DualShock pads,
+>   one memory card. A `-8mb` link is a sizing probe, never runtime evidence.
+> - **Cadence:** 60 Hz simulation everywhere; 60 fps with **no frame skip** in the 2D/2.5D acts, the menus and the
+>   Special Stages. Full-3D bosses are measured at gate `G2` (`P06`) and either hold 60 fps or take an approved
+>   `2`-VBlank 30 fps draw with 60 Hz logic.
+> - **Code sources:** gameplay logic is the Dreamcast native C port in `dreamcast/game/` (branch `dreamcast-port`
+>   @ `5acfd299`). `src/` is the 100 %-matched DS decompilation (`main` @ `127341e4`) and is the **reference** for
+>   DS behaviour, overlay boundaries and NNS maths — not buildable port code.
+> - **Never in Git:** ROM bytes, extracted or converted game data, `.PAK` / `.OVL` / `.XA` / `.SRB` output.
+>   `.gitignore` covers the formats and the tracked `.githooks/pre-commit` runs
+>   `tools/ps1/check_no_rom_data.py --staged --rom "$root/../SonicRush_ROM"`.
+> - **Plan of record:** workspace `docs/ports/sonic-rush/81-sonic-rush-ps1-port-plan.md`; phase index
+>   `docs/ports/sonic-rush/execution/README.md` — the only phase-state authority — and the active brief in that
+>   directory; workspace rules in `PS1/AGENTS.md`.
+> - **SDK:** PSYQO from the port-specific `third_party/nugget-sonicrush` (`7210b4da5121e82feb2c3c3fee8ae190ff8cf8ee`),
+>   reached from this repository as `../SonicRush_nugget`; the PS1 makefile includes
+>   `../SonicRush_nugget/psyqo/psyqo.mk`. The shared `third_party/nugget` is not this port's build pin.
+> - **Reports:** every phase writes `docs/ps1/pNN-report.md` here (pins, the commands that really ran,
+>   PASS / FAIL / BLOCKED / NOT RUN per exit-gate line, budgets, retained evidence, cleanup), then deletes the
+>   run's dumps, captures and emulator state.
+
 This is the entry point for any person or AI agent working in this repository.
 Read it before you change anything. It describes the project's goal, the build
 graph, the tools, the conventions and the safety rules, and it reflects the

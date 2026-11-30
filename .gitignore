@@ -55,3 +55,33 @@ __pycache__/
 .idea/
 *.swp
 .DS_Store
+
+# --- PS1 port (`ps1` branch): build output and converted assets ----------
+# Build trees and generated packs are regenerable; the user's own ROM and the
+# files converted from it never enter Git.
+/ps1/build/
+/build/ps1/
+*.pak
+*.PAK
+*.narc
+*.NARC
+*.sdat
+*.SDAT
+*.nsbmd
+*.NSBMD
+*.bac
+*.BAC
+*.ovl
+*.OVL
+*.xa
+*.XA
+*.srb
+*.SRB
+*.ram
+*.RAM
+*.vram
+*.VRAM
+*.mcd
+*.MCD
+*.log
+*.LOG

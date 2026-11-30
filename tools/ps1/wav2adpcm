@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""P01: the KOS `wav2adpcm` command line, on top of this repo's own AICA encoder.
+
+`sdat2dc.py` calls KOS's `wav2adpcm` as `wav2adpcm [-i] [-t] IN OUT` (and `-f IN OUT` to decode). That tool ships
+with the Dreamcast toolchain, which is not installed here, and the repo already carries the same quantiser:
+`tools/dreamcast/audio/sseqrender.c`'s `aicaenc`/`aicadec` commands, documented as byte-identical to
+`wav2adpcm -i -t` (`docs/dreamcast/AUDIO.md` §"the AICA ADPCM encoder"). This script maps the KOS command line onto
+it so the converters run on macOS without KOS.
+
+Layouts:
+  mono                      -> `aicaenc` (fmt 0x14, 1 channel)
+  stereo, `-i` (interleaved) -> `aicaenc` (fmt 0x20, 2 channels, sample-interleaved)
+  stereo, no `-i`           -> each channel encoded on its own (`aicaenc`, mono) and the two ADPCM payloads written
+                               channel-major into one fmt-0x14, 2-channel WAV — KOS's non-interleaved layout, one
+                               contiguous AICA sample per channel
+  `-f IN OUT`               -> `aicadec IN OUT` (mono/interleaved); a non-interleaved stereo file is rejected, no
+                               caller in this repository decodes one
+
+The `sseqrender` binary defaults to `build/host/sseqrender` (`SREQ=` overrides); `sdat2dc.py` builds its own copy and
+does not use this script.
+
+Usage: tools/ps1/wav2adpcm [-i] [-t] IN OUT   |   tools/ps1/wav2adpcm -f IN OUT
+"""
+
+from __future__ import annotations
+
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_RENDER = ROOT / "build" / "host" / "sseqrender"
+FMT_AICA = 0x14
+FMT_AICA_INTERLEAVED = 0x20
+
+
+def renderer() -> Path:
+    path = Path(os.environ.get("SREQ", DEFAULT_RENDER))
+    if not path.is_file():
+        raise SystemExit(f"wav2adpcm: no encoder at {path}; build it with "
+                         f"`cc -O2 -std=c99 -o {DEFAULT_RENDER} tools/dreamcast/audio/sseqrender.c -lm`")
+    return path
+
+
+def read_pcm16(path: Path) -> tuple[bytes, list[bytes], int, int]:
+    """`(interleaved frames, per-channel PCM16, channels, rate)` of a PCM16 WAV."""
+    with wave.open(str(path), "rb") as w:
+        if w.getsampwidth() != 2:
+            raise SystemExit(f"wav2adpcm: {path} is not PCM16")
+        chans, rate, frames = w.getnchannels(), w.getframerate(), w.getnframes()
+        data = w.readframes(frames)
+    if chans not in (1, 2):
+        raise SystemExit(f"wav2adpcm: {path} has {chans} channels (1 or 2 supported)")
+    if chans == 1:
+        return data, [data], 1, rate
+    left = bytearray(len(data) // 2)
+    right = bytearray(len(data) // 2)
+    left[0::2] = data[0:len(data):4]
+    left[1::2] = data[2:len(data):4]
+    right[0::2] = data[1:len(data):4]
+    right[1::2] = data[3:len(data):4]
+    return data, [bytes(left), bytes(right)], 2, rate
+
+
+def write_wav_fmt(path: Path, payload: bytes, chans: int, rate: int, fmt: int) -> None:
+    """A 44-byte WAV header exactly as `sseqrender` writes it (no extra chunks)."""
+    header = b"RIFF" + struct.pack("<I", 36 + len(payload)) + b"WAVEfmt "
+    header += struct.pack("<IHHIIHH", 16, fmt, chans, rate, rate * chans // 2, 1, 4)
+    header += b"data" + struct.pack("<I", len(payload))
+    path.write_bytes(header + payload)
+
+
+def payload_of(path: Path) -> bytes:
+    data = path.read_bytes()
+    if data[:4] != b"RIFF":
+        raise SystemExit(f"wav2adpcm: {path} is not a WAV")
+    pos = 12
+    while pos + 8 <= len(data):
+        cid = data[pos:pos + 4]
+        size = struct.unpack_from("<I", data, pos + 4)[0]
+        if cid == b"data":
+            return data[pos + 8:pos + 8 + size]
+        pos += 8 + size + (size & 1)
+    raise SystemExit(f"wav2adpcm: {path} has no data chunk")
+
+
+def mono_wav(path: Path, pcm: bytes, rate: int) -> None:
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+
+
+def encode(src: Path, dst: Path, interleaved: bool) -> None:
+    frames, channels, chans, rate = read_pcm16(src)
+    if chans == 1 or interleaved:
+        subprocess.run([str(renderer()), "aicaenc", str(src), str(dst)], check=True,
+                       stdout=subprocess.DEVNULL)
+        return
+    # non-interleaved stereo: one mono AICA sample per channel, the payloads one after the other
+    with tempfile.TemporaryDirectory(prefix="wav2adpcm_") as tmp:
+        payloads = []
+        for i, pcm in enumerate(channels):
+            mono = Path(tmp) / f"ch{i}.wav"
+            enc = Path(tmp) / f"ch{i}.adpcm"
+            mono_wav(mono, pcm, rate)
+            subprocess.run([str(renderer()), "aicaenc", str(mono), str(enc)], check=True,
+                           stdout=subprocess.DEVNULL)
+            payloads.append(payload_of(enc))
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    write_wav_fmt(dst, payloads[0] + payloads[1], 2, rate, FMT_AICA)
+
+
+def decode(src: Path, dst: Path) -> None:
+    data = src.read_bytes()
+    if len(data) < 22:
+        raise SystemExit(f"wav2adpcm: {src} is too short")
+    fmt = struct.unpack_from("<H", data, 20)[0]
+    chans = struct.unpack_from("<H", data, 22)[0]
+    if fmt not in (FMT_AICA, FMT_AICA_INTERLEAVED) or chans != 1:
+        raise SystemExit(f"wav2adpcm: -f supports mono non-interleaved files only "
+                         f"(fmt {fmt:#x}, {chans} channel(s)); use `sseqrender aicadec`")
+    subprocess.run([str(renderer()), "aicadec", str(src), str(dst)], check=True,
+                   stdout=subprocess.DEVNULL)
+
+
+def main(argv: list[str]) -> int:
+    interleaved = False
+    files: list[str] = []
+    decode_only = False
+    for arg in argv:
+        if arg == "-i":
+            interleaved = True
+        elif arg == "-t":
+            continue  # KOS "input is a PCM WAV" (the only input this shim takes)
+        elif arg == "-f":
+            decode_only = True
+        elif arg in ("-l", "-e", "-h"):
+            raise SystemExit(f"wav2adpcm: option {arg} is not supported by the shim (loop points: sseqrender aicaenc)")
+        elif arg.startswith("-"):
+            raise SystemExit(f"wav2adpcm: unknown option {arg}")
+        else:
+            files.append(arg)
+    if len(files) != 2:
+        raise SystemExit("usage: wav2adpcm [-i] [-t] IN OUT   |   wav2adpcm -f IN OUT")
+    src, dst = Path(files[0]), Path(files[1])
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if decode_only:
+        decode(src, dst)
+    else:
+        encode(src, dst, interleaved)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
