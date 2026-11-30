@@ -1,7 +1,7 @@
 #!/bin/bash
 # P03 WP3: master the PCSX-Redux/DuckStation disc for one build kind.
 #
-#   tools/ps1/mkdisc.sh [release|test|perf|testperf|dbg|testdbg|perfdbg]
+#   tools/ps1/mkdisc.sh [release|test|perf|testperf|dbg|testdbg|perfdbg|pakt]
 #
 # The disc: SYSTEM.CNF (boots SRUSH.EXE; there is no PSX.EXE), FILES.TBL, SRUSH.EXE, TEST.OVL and PAD.BIN.
 # FILES.TBL is a fixed 16 KiB file table {FNV-1a path hash, LBA, size} (tools/ps1/filetable.py): a zero placeholder
@@ -23,6 +23,7 @@ perf) FLAGS="PERF=1" ;;
 testperf) FLAGS="TEST=1 PERF=1" ;;
 dbg) FLAGS="DEBUG_OVERLAY=1" ;;
 testdbg) FLAGS="TEST=1 DEBUG_OVERLAY=1" ;;
+pakt) FLAGS="TEST=1 PAK=1" ;;
 perfdbg) FLAGS="PERF=1 DEBUG_OVERLAY=1" ;;
 *) echo "mkdisc.sh: unknown kind $KIND" >&2; exit 4 ;;
 esac
@@ -51,6 +52,13 @@ DATE=20261130000000
 printf 'BOOT = cdrom:\\SRUSH.EXE;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFF00\r\n' >"$ISO/SYSTEM.CNF"
 cp "$EXE" "$ISO/SRUSH.EXE"
 cp "$OVL" "$ISO/TEST.OVL"
+PAK_LINE=""
+if [ "$KIND" = pakt ]; then
+    [ -f build/ps1/packs/z11.PAK ] || {
+        echo "mkdisc.sh: build/ps1/packs/z11.PAK is missing; run tools/ps1/rushconv/cli.py all" >&2; exit 1; }
+    cp build/ps1/packs/z11.PAK "$ISO/Z11.PAK"
+    PAK_LINE="<file name=\"Z11.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z11.PAK\" date=\"$DATE\"/>"
+fi
 python3 -I tools/ps1/filetable.py blank "$ISO/FILES.TBL"
 python3 - "$ISO/PAD.BIN" <<'PY'
 import sys
@@ -68,6 +76,7 @@ cat >"$OUT/disc.xml" <<XML
 			<file name="FILES.TBL" type="data" source="$ROOT/$ISO/FILES.TBL" date="$DATE"/>
 			<file name="SRUSH.EXE" type="data" source="$ROOT/$ISO/SRUSH.EXE" date="$DATE"/>
 			<file name="TEST.OVL" type="data" source="$ROOT/$ISO/TEST.OVL" date="$DATE"/>
+			$PAK_LINE
 			<file name="PAD.BIN" type="data" source="$ROOT/$ISO/PAD.BIN" date="$DATE"/>
 		</directory_tree>
 	</track>

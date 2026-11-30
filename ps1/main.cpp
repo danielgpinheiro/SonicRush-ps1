@@ -28,6 +28,7 @@
 #include "demo.hh"
 #include "fiber.hh"
 #include "gpu_detect.hh"
+#include "pakprobe.hh"
 #include "irq_guard.hh"
 #include "platform/pad.hh"
 #include "platform/perf.hh"
@@ -207,6 +208,28 @@ psyqo::Coroutine<> SrApp::boot() {
         printf("SRUSH ovl: %u bytes at LBA %u, entry %08x %s, seeks %u\n", (unsigned)size, (unsigned)lba,
                (unsigned)r, r == kOvlWant ? "OK" : "BAD", (unsigned)g_srOvlSeeks);
     }
+#if SR_TEST_PAK
+    /* P04 WP4: the stage pack through the table, its own CRCs, VRAM upload and readback */
+    {
+        uint32_t plba = 0, psize = 0;
+        bool ok = ftbOk && ftbFind(ftb, files, "Z11.PAK", &plba, &psize) && psize > 0;
+        const uint32_t padded = (psize + 2047) & ~2047u;
+        uint8_t *img = (ok && padded <= SR_ARENA_PACK_BYTES) ? sr::g_arena[sr::kArPack].alloc(padded, 64) : nullptr;
+        uint8_t *scratch = ok ? sr::g_arena[sr::kArPool].alloc(64 * 1024, 64) : nullptr;
+        ok = ok && img && scratch && plba != 0;
+        for (uint32_t s = 0; ok && s < padded / 2048; s += 16) {
+            const uint32_t left = padded / 2048 - s;
+            const uint32_t n = left < 16 ? left : 16;
+            ok = m_cdrom.readSectorsBlocking(plba + s, n, img + s * 2048, gpu());
+        }
+        const bool probe = ok && srPakProbe(img, psize, scratch, 64 * 1024);
+        test(sr::kTestPak, probe);
+        printf("SRUSH pak: %u B at LBA %u, sections %u, crc %08x, vram %08x, clut %08x, mism %u\n",
+               (unsigned)psize, (unsigned)plba, (unsigned)g_srPakSections, (unsigned)g_srPakCrc,
+               (unsigned)g_srPakVramCrc, (unsigned)g_srPakClutCrc, (unsigned)g_srPakMismatch);
+        sr::g_arena[sr::kArPack].reset();
+    }
+#endif
     /* WP1: the stack's guard words survived and the 1 KiB probe moved the low-water mark */
     {
         const uint32_t before = PS1StackFree();

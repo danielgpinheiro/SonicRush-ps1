@@ -40,4 +40,8 @@ LDFLAGS += -Wl,--wrap=memcpy -Wl,--wrap=memset -Wl,--defsym,RAM_SIZE=2M
 # libc.cpp's loops must not be rewritten into memcpy/memset calls (they would call the wrappers again)
 libc.o: CXXFLAGS += -fno-tree-loop-distribute-patterns
 
+ifeq ($(PAK),1)
+SRCS += pakprobe.cpp
+endif
+
 include $(ROOT)/../SonicRush_nugget/psyqo/psyqo.mk

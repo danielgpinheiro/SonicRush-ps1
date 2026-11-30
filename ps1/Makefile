@@ -19,6 +19,7 @@ ROOT := $(abspath $(CURDIR)/..)
 TEST ?= 0
 PERF ?= 0
 DEBUG_OVERLAY ?= 0
+PAK ?= 0
 
 KIND := release
 ifeq ($(TEST),1)
@@ -34,6 +35,9 @@ else
 KIND := $(KIND)dbg
 endif
 endif
+ifeq ($(PAK),1)
+KIND := pakt
+endif
 
 OUT := $(ROOT)/build/ps1/$(KIND)
 STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nogit)$(shell test -n "$$(git -C $(ROOT) status --porcelain -- ps1 tools/ps1 2>/dev/null)" && echo +)
@@ -45,9 +49,10 @@ all:
 	@{ echo '#define SR_STAMP "$(STAMP)"'; \
 	   echo '#define SR_TEST $(TEST)'; \
 	   echo '#define SR_PERF $(PERF)'; \
-	   echo '#define SR_DEBUG_OVERLAY $(DEBUG_OVERLAY)'; } >$(OUT)/srbuild.h.tmp
+	   echo '#define SR_DEBUG_OVERLAY $(DEBUG_OVERLAY)'; \
+	   echo '#define SR_TEST_PAK $(PAK)'; } >$(OUT)/srbuild.h.tmp
 	@if cmp -s $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; then rm -f $(OUT)/srbuild.h.tmp; else mv $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; fi
-	@$(MAKE) --no-print-directory -C $(OUT) -f $(ROOT)/ps1/build.mk ROOT=$(ROOT)
+	@$(MAKE) --no-print-directory -C $(OUT) -f $(ROOT)/ps1/build.mk ROOT=$(ROOT) PAK=$(PAK)
 	@python3 -I $(ROOT)/tools/ps1/ovlgraph.py $(OUT)/srush.elf --check
 
 disc: all

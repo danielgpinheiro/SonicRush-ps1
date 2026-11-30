@@ -21,6 +21,7 @@ enum Test : unsigned {
     kTestOvl,   /* TEST.OVL read through FILES.TBL, I-cache flushed, entry returns the expected word */
     kTestStack, /* the .bss stack's guard words survived and the low-water mark moved */
     kTestFiber, /* the fiber resumed at least once and its 0x5AFE57AC guard words survived */
+    kTestPak,   /* P04: Z11.PAK read through FILES.TBL, CRC-checked, uploaded to VRAM and read back byte-exact */
     kTestCount
 };
 
@@ -29,4 +30,5 @@ enum Test : unsigned {
 extern volatile uint32_t g_srFrame, g_srBootDone, g_srPass, g_srFail, g_srPad, g_srPad2;
 extern volatile uint32_t g_srDirSeeks, g_srOvlSeeks, g_srLogicTicks;
 extern volatile uint32_t g_srFtbFiles, g_srOvlBytes, g_srOvlResult;
+extern volatile uint32_t g_srPakBytes, g_srPakSections, g_srPakCrc, g_srPakVramCrc, g_srPakClutCrc, g_srPakMismatch;
 extern const char g_srStamp[]; /* mkdisc.sh finds this string in the EXE */

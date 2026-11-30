@@ -1,0 +1,268 @@
+"""PS1 stage packs (P04-A): DS map/eve NARCs -> one RPAK, no runtime decoding.
+
+Sections (see `docs/ps1/p04-report.md` for the byte layout):
+
+    INFO  slot, map size, counts, region grid, flags
+    PAL   256 x BGR555, index 0 transparent, every other entry STP=1
+    BLK   u16[64] tile words per block (char id, h-flip, v-flip)
+    LA/LB layer A/B: u16 w, u16 h, u16 block ids
+    DF    raw 8,192-byte height/width masks (identity with the DS ROM)
+    DI    raw 1,024-byte surface angles
+    AT    raw 1,024-byte collision attributes
+    CA    raw split-line file (u16 w, u16 h, 2 bits per block)
+    OBJ   placements: 12 bytes each (absolute px, type, flags, p0..p3)
+    ORJ   region prefix sums for OBJ
+    RNG   4 bytes each; RRJ prefix sums
+    DEC   8 bytes each; DRJ prefix sums
+    VRAM  upload table: tag, x, y, w, h (VRAM words), bpp, kind
+    CHR   256x256 8bpp texture page, DS char c at ((c%32)*8, (c/32)*8)
+
+PAL and CHR are the upload sections and sit at the tail: the loader reads
+them, DMAs them into VRAM and frees their RAM before it reads the rest.
+
+The stage tileset stays DS-exact at 8bpp (zero quantisation).  P02's 4bpp
+lever would rebuild this page and the palette; it is not needed by P04.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import struct
+from pathlib import Path
+
+from . import nds, pak
+
+MAP_EXT = ["at", "bk", "ca", "ch", "df", "di", "pl", "a", "b"]
+MAP_AT, MAP_BK, MAP_CA, MAP_CH, MAP_DF, MAP_DI, MAP_PL, MAP_A, MAP_B = range(9)
+SECTOR = pak.SECTOR
+
+INFO_FMT = "<BBBBHHHHBBBBIIIII"
+INFO_SIZE = struct.calcsize(INFO_FMT)
+VRAM_FMT = "<4sHHHHBBH"  # 16 bytes: tag, rect in VRAM words, depth, kind, reserved
+VRAM_ENTRY = struct.calcsize(VRAM_FMT)
+VRAM_KIND_TEXTURE = 0
+VRAM_KIND_CLUT = 1
+
+# The level pages and their CLUT live in the 704x512-word texture area right of
+# the two 320x240 framebuffers (P02 WP2): 8bpp page 128 words wide.
+CHR_RECT = ("CHR0", 320, 0, 128, 256, 8, VRAM_KIND_TEXTURE)
+PAL_RECT = ("CLUT", 320, 480, 256, 1, 8, VRAM_KIND_CLUT)
+
+
+def slots() -> list[tuple[int, int, int, str]]:
+    """27 slots: stage = zone*3 + act, zone/act 0-based (DC `stage_slots`)."""
+    out = []
+    for zone in range(9):
+        for act in range(3):
+            stage = zone * 3 + act
+            if zone <= 6:
+                sid = "z%d%d" % (zone + 1, act + 1)
+            elif zone == 7:
+                sid = ["z81", "z82", "zf3"][act]
+            else:
+                sid = ["z91", "z92", None][act]
+            out.append((stage, zone, act, sid))
+    return out
+
+
+def slot_for(sid: str) -> tuple[int, int, int, str]:
+    for slot in slots():
+        if slot[3] == sid:
+            return slot
+    raise ValueError("unknown stage id %r" % (sid,))
+
+
+def available(rom: Path) -> list[tuple[int, int, int, str]]:
+    narc = Path(rom) / "files" / "narc"
+    return [s for s in slots() if s[3] and (narc / (s[3] + "_map.narc")).exists()]
+
+
+def sha1_file(path: Path) -> str:
+    return hashlib.sha1(Path(path).read_bytes()).hexdigest()
+
+
+def load_map(rom: Path, sid: str) -> dict:
+    files, names = nds.read_narc((Path(rom) / "files" / "narc" / (sid + "_map.narc")).read_bytes())
+    if len(files) != 9:
+        raise ValueError("%s_map: expected 9 files, got %d" % (sid, len(files)))
+    data = {}
+    for ext, raw in zip(MAP_EXT, files):
+        data[ext] = nds.decompress(raw)
+    data["names"] = names
+    return data
+
+
+def load_eve(rom: Path, sid: str) -> dict:
+    files, names = nds.read_narc((Path(rom) / "files" / "narc" / (sid + "_eve.narc")).read_bytes())
+    data = {"names": names, "dc": nds.decompress(files[0]), "ev": nds.decompress(files[1]),
+            "rg": nds.decompress(files[2])}
+    data["bbg"] = files[3] if len(files) > 3 else None
+    data["bbg_name"] = names[3] if len(files) > 3 else None
+    data["extra_bbg"] = [(names[i], files[i]) for i in range(4, len(files))]
+    return data
+
+
+def layer_words(mp: bytes) -> tuple[int, int, bytes]:
+    w, h = struct.unpack_from("<HH", mp, 0)
+    if 4 + w * h * 2 > len(mp):
+        raise ValueError("layer map truncated")
+    return w, h, mp[4:4 + w * h * 2]
+
+
+def region_entries(data: bytes, entry_size: int) -> tuple[int, int, list, list]:
+    """u16 cols, u16 rows, u32 offsets; per region u16 count + count entries."""
+    if len(data) < 4:
+        raise ValueError("region file truncated")
+    cols, rows = struct.unpack_from("<HH", data, 0)
+    nreg = cols * rows
+    if nreg == 0 or 4 + nreg * 4 > len(data):
+        raise ValueError("region table truncated")
+    items = []
+    counts = [0] * nreg
+    for r in range(nreg):
+        off = struct.unpack_from("<I", data, 4 + r * 4)[0]
+        if off + 2 > len(data):
+            raise ValueError("region %d offset out of bounds" % r)
+        count = struct.unpack_from("<H", data, off)[0]
+        if off + 2 + count * entry_size > len(data):
+            raise ValueError("region %d entries out of bounds" % r)
+        counts[r] = count
+        for i in range(count):
+            items.append((r, data[off + 2 + i * entry_size: off + 2 + (i + 1) * entry_size]))
+    return cols, rows, items, counts
+
+
+def prefix(counts: list[int]) -> bytes:
+    starts = [0] * (len(counts) + 1)
+    for i, count in enumerate(counts):
+        starts[i + 1] = starts[i] + count
+    return struct.pack("<%dI" % len(starts), *starts)
+
+
+def ps1_palette(pl: bytes) -> bytes:
+    """BGR555 -> PS1 BGR555 with the STP policy the brief fixes.
+
+    Index 0 stays 0x0000 (transparent).  Every other entry is opaque: bit 15
+    set, so a black outline (0x0000 RGB) becomes 0x8000 and never reads as
+    transparent on the GPU.
+    """
+    if len(pl) < 512:
+        raise ValueError("palette too short")
+    out = []
+    for i in range(256):
+        colour = struct.unpack_from("<H", pl, i * 2)[0] & 0x7FFF
+        out.append(0x0000 if i == 0 else (colour | 0x8000))
+    return struct.pack("<256H", *out)
+
+
+def _entries(eve: dict, sid: str) -> dict:
+    ev_cols, ev_rows, ev, ev_counts = region_entries(eve["ev"], 12)
+    rg_cols, rg_rows, rg, rg_counts = region_entries(eve["rg"], 2)
+    dc_cols, dc_rows, dc, dc_counts = region_entries(eve["dc"], 4)
+    if (ev_cols, ev_rows) != (rg_cols, rg_rows) or (ev_cols, ev_rows) != (dc_cols, dc_rows):
+        raise ValueError("%s: event region grids differ" % sid)
+    objects, rings, decor = [], [], []
+    for r, raw in ev:
+        x, y, typ, flags, p0, p1, p2, p3, _runtime = struct.unpack("<BBHHbbBBH", raw)
+        if x != 0xFF:
+            objects.append((r, (r % ev_cols) * 256 + x, (r // ev_cols) * 256 + y,
+                            typ, flags, p0, p1, p2, p3))
+    for r, raw in rg:
+        x, y = struct.unpack("<BB", raw)
+        if x != 0xFF:
+            rings.append((r, (r % ev_cols) * 256 + x, (r // ev_cols) * 256 + y))
+    for r, raw in dc:
+        x, y, typ = struct.unpack("<BBH", raw)
+        if x != 0xFF:
+            decor.append((r, (r % ev_cols) * 256 + x, (r // ev_cols) * 256 + y, typ))
+    for name, counts, items in (("objects", ev_counts, objects), ("rings", rg_counts, rings),
+                                ("decorations", dc_counts, decor)):
+        if sum(counts) != len(items):
+            raise ValueError("%s: %s region counts do not match" % (sid, name))
+    return {"cols": ev_cols, "rows": ev_rows, "objects": objects, "rings": rings, "decor": decor,
+            "obj_prefix": prefix(ev_counts), "ring_prefix": prefix(rg_counts),
+            "decor_prefix": prefix(dc_counts)}
+
+
+def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
+    """Convert one stage from the extracted ROM tree; returns RPAK sections."""
+    stage, zone, act, known = slot_for(sid)
+    if known != sid:
+        raise ValueError("slot mismatch for %s" % sid)
+    m = load_map(rom, sid)
+    e = load_eve(rom, sid)
+    w, h, _la = layer_words(m["a"])
+    w2, h2, _lb = layer_words(m["b"])
+    if (w, h) != (w2, h2):
+        raise ValueError("%s: layer A/B sizes differ" % sid)
+    nblocks = len(m["bk"]) // 128
+    if nblocks == 0:
+        raise ValueError("%s: empty block set" % sid)
+    if len(m["ch"]) != 65536:
+        raise ValueError("%s: char page is %d bytes, expected 65,536" % (sid, len(m["ch"])))
+    if len(m["df"]) != 8192 or len(m["di"]) != 1024 or len(m["at"]) != 1024:
+        raise ValueError("%s: collision files are not 8192/1024/1024 bytes" % sid)
+    placements = _entries(e, sid)
+    if placements["cols"] != ((w * 64 - 1) >> 8) + 1:
+        raise ValueError("%s: region cols do not match the map width" % sid)
+    if placements["rows"] != ((h * 64 - 1) >> 8) + 1:
+        raise ValueError("%s: region rows do not match the map height" % sid)
+
+    flags = (1 if act == 2 else 0) | (2 if e["bbg"] is not None else 0) | 4
+    info = struct.pack(INFO_FMT, stage, zone, act, flags, w, h, nblocks, 1024,
+                       placements["cols"], placements["rows"], 0, 0, len(placements["objects"]),
+                       len(placements["rings"]), len(placements["decor"]), w * 64, h * 64)
+
+    obj = b"".join(struct.pack("<HHHHbbBB", x, y, typ, fl, p0, p1, p2, p3)
+                   for _r, x, y, typ, fl, p0, p1, p2, p3 in placements["objects"])
+    ring = b"".join(struct.pack("<HH", x, y) for _r, x, y in placements["rings"])
+    decor = b"".join(struct.pack("<HHHH", x, y, typ, 0) for _r, x, y, typ in placements["decor"])
+
+    vram = struct.pack(VRAM_FMT, CHR_RECT[0].encode(), *CHR_RECT[1:], 0) \
+        + struct.pack(VRAM_FMT, PAL_RECT[0].encode(), *PAL_RECT[1:], 0)
+
+    return [
+        ("INFO", info),
+        ("CLUT", ps1_palette(m["pl"])),
+        ("BLKS", m["bk"]),
+        ("LAYA", m["a"]),
+        ("LAYB", m["b"]),
+        ("COLH", m["df"]),
+        ("COLA", m["di"]),
+        ("COLX", m["at"]),
+        ("SPLT", m["ca"]),
+        ("OBJS", obj),
+        ("OBJR", placements["obj_prefix"]),
+        ("RNGS", ring),
+        ("RNGR", placements["ring_prefix"]),
+        ("DECO", decor),
+        ("DECR", placements["decor_prefix"]),
+        ("VRAM", vram),
+        ("CHR0", m["ch"]),
+    ]
+
+
+def convert(sid: str, rom: Path) -> bytes:
+    return pak.build(build_sections(sid, rom))
+
+
+def describe(sid: str, rom: Path) -> dict:
+    """Manifest record for one stage, from the same parse the pack uses."""
+    stage, zone, act, _ = slot_for(sid)
+    m = load_map(rom, sid)
+    e = load_eve(rom, sid)
+    w, h, _ = layer_words(m["a"])
+    p = _entries(e, sid)
+    data = convert(sid, rom)
+    return {
+        "id": sid, "stage": stage, "zone": zone, "act": act,
+        "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        "size_blocks": [w, h], "size_px": [w * 64, h * 64],
+        "num_blocks": len(m["bk"]) // 128, "num_chars": 1024,
+        "region_grid": [p["cols"], p["rows"]],
+        "counts": {"objects": len(p["objects"]), "rings": len(p["rings"]),
+                   "decorations": len(p["decor"])},
+        "background": e["bbg_name"],
+        "sources": {sid + "_map.narc": sha1_file(Path(rom) / "files" / "narc" / (sid + "_map.narc")),
+                    sid + "_eve.narc": sha1_file(Path(rom) / "files" / "narc" / (sid + "_eve.narc"))},
+    }
