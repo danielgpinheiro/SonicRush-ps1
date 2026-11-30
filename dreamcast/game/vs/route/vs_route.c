@@ -23,6 +23,7 @@
 #include <time.h>
 #include <dirent.h>
 #include "vs_sim.h"
+#include "../../../../tools/ps1/oracle_trace.h"
 #include "snap.h"
 #include "../vs_cpu.h"
 #include "../vs_route.h"
@@ -34,6 +35,8 @@
 #define INF 0x3fffffff
 
 static int GW, GH, AW, AH;
+static const char *g_route_stage = "?";
+static const char *route_stage(void) { return g_route_stage; }
 static int verbose, show_map;
 static int s_win[4], s_win_on;   /* -win x0 y0 x1 y1: a 32 px map of that box after each search */
 static u32 rng = 1;
@@ -934,7 +937,7 @@ static int trial(const Snap *start, int u, u32 fu, u32 seed, const u8 *file, u32
 }
 
 /* ------------------------------------------------------------ check a written file */
-static int replay(const char *path) {
+static int replay(const char *path, const char *trace_path) {
     FILE *f = fopen(path, "rb");
     long size;
     u8 *b;
@@ -951,10 +954,31 @@ static int replay(const char *path) {
     if (memcmp(h->magic, "VSRT", 4) || h->version < 4 || h->version > VS_ROUTE_VERSION) { printf("bad route %s\n", path); return 2; }
     ln = (const VsRouteLine *)(h + 1);
     pt = h->version == 4 ? (const VsRoutePoint *)((const u8 *)ln + 16 * h->nlines) : (const VsRoutePoint *)(ln + h->nlines);
-    for (i = 0; i < ln[0].count; i++) {
-        vs_sim_frame(0, pt[i].pad & (u16)~VSR_RIDE);
-        if ((g_sim.p[1].x >> 8) != pt[i].x || (g_sim.p[1].y >> 8) != pt[i].y) off++;
-        if (vs_sim_finished(1)) { i++; break; }
+    {
+        SrTrace tr;
+        char scenario[64], stage[16], chara[8];
+        snprintf(scenario, sizeof scenario, "act-%c%c%c-%c", route_stage()[0], route_stage()[1], route_stage()[2],
+                 h->chara ? 'b' : 's');
+        snprintf(stage, sizeof stage, "%s", route_stage());
+        snprintf(chara, sizeof chara, "%d", h->chara);
+        if (trace_path != NULL && sr_trace_open(&tr, trace_path, scenario, stage, chara, VSR_SRC) != 0) {
+            printf("cannot write %s\n", trace_path);
+            return 2;
+        }
+        if (trace_path == NULL)
+            sr_trace_open(&tr, NULL, scenario, stage, chara, VSR_SRC);
+        for (i = 0; i < ln[0].count; i++) {
+            s32 cx = 0, cy = 0;
+            u32 cf = 0;
+            vs_sim_frame(0, pt[i].pad & (u16)~VSR_RIDE);
+            vs_sim_view(1, &cx, &cy, &cf);
+            if (trace_path != NULL)
+                sr_trace_row(&tr, i, &g_sim.p[1], cx, cy, cf, (u32)objects_model_count(),
+                             g_dcp_world.rand_seed);
+            if ((g_sim.p[1].x >> 8) != pt[i].x || (g_sim.p[1].y >> 8) != pt[i].y) off++;
+            if (vs_sim_finished(1)) { i++; break; }
+        }
+        sr_trace_close(&tr);
     }
     printf("replay %s: %u lines, %u points; line 0 %s at frame %u of %u, %u frames off the line\n", path, h->nlines, h->points,
            vs_sim_finished(1) ? "GOAL" : "no goal", i, ln[0].count, off);
@@ -1052,14 +1076,15 @@ int main(int argc, char **argv) {
     }
     if (vs_sim_init(argv[1], argv[2], argv[3], argv[4], argv[5], !chara, chara) != 0) return 2;
     if (guide && load_guide(guide) && verbose) printf("  guide: %d places from %s\n", s_ng, guide);
-    if (dorep) return replay(argv[7]);
+    g_route_stage = argv[5];
+    if (dorep) return replay(argv[7], getenv("SR_TRACE"));
     if (dorekey) {
         /* a file made by an earlier build of the tool whose changes do not reach the lines (checked: its
          * line 0 replays to the goal frame for frame with this build): give it this build's key */
         FILE *f;
         static u8 buf[1 << 23];
         size_t sz;
-        int r = replay(argv[7]);
+        int r = replay(argv[7], getenv("SR_TRACE"));
         VsRouteHeader *h = (VsRouteHeader *)buf;
         if (r != 0) { printf("%s: does not replay, key kept\n", argv[7]); return 1; }
         f = fopen(argv[7], "rb"); sz = f ? fread(buf, 1, sizeof buf, f) : 0; if (f) fclose(f);

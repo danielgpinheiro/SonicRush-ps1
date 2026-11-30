@@ -6,9 +6,13 @@
 typedef int pvr_list_t;
 typedef void *pvr_ptr_t;
 typedef struct { struct { int culling; } gen; } pvr_poly_cxt_t;
-typedef struct { uint32_t d[8]; } pvr_poly_hdr_t;
+/* render.h's render_hdr_clip() sets the user-clip mode bits of a compiled header (KOS pvr_poly_hdr_t
+ * exposes them as m0.clip_mode); the test itself never inspects a header. */
+typedef struct { uint32_t d[8]; struct { uint32_t ta_skip:16; uint32_t clip_mode:2; uint32_t pad:14; } m0; } pvr_poly_hdr_t;
+#define PVR_USERCLIP_INSIDE 0
 typedef struct { uint32_t flags; float x, y, z, u, v; uint32_t argb, oargb; } pvr_vertex_t;
 enum { PVR_LIST_OP_POLY, PVR_LIST_OM_POLY, PVR_LIST_TR_POLY, PVR_LIST_TM_POLY, PVR_LIST_PT_POLY };
+#define PVR_CMD_USERCLIP 0x68000000u
 #define PVR_CMD_VERTEX 0xe0000000u
 #define PVR_CMD_VERTEX_EOL 0xf0000000u
 #define PVR_FILTER_NONE 0

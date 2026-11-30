@@ -29,5 +29,8 @@ typedef s32 dcp_bool;
 #define DCP_FALSE 0
 
 #define DCP_ABS(v) ((v) < 0 ? -(v) : (v))
+/* ARM LSR by a register (the DS): a shift count of 32 or more clears the result. MIPS `srlv` would use
+ * count & 31, so the port says it explicitly instead of relying on C's undefined behaviour. */
+#define DCP_SHR32(v, n) ((unsigned)(n) >= 32u ? 0 : (v) >> (n))
 
 #endif

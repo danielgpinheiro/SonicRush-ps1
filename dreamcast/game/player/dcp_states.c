@@ -868,7 +868,6 @@ void dcp_act_trick_forward(DcPlayer *w) {
 }
 
 /* the ARM register shift (ASR by unk3D0) gives 0 from 32 on; C (and SH4 / x86) would wrap the count */
-#define TRICK_SHR(v, n) ((n) >= 32 ? 0 : (v) >> (n))
 
 void dcp_act_trick_combo(DcPlayer *w) {
     if (!score_active())
@@ -884,32 +883,32 @@ void dcp_act_trick_combo(DcPlayer *w) {
         w->pf |= 4;
         if (w->trick_lvl == 0)
             fx(w, DCP_FX_TRICK_COMBO, 0, 0);
-        dcp_add_tension(w, (s16)TRICK_SHR(0x280, w->trick_lvl));
+        dcp_add_tension(w, (s16)DCP_SHR32(0x280, w->trick_lvl));
         if (w->chara != 1)
             sfx(w, DCP_CH_VOICE, (dcp_rand() & 1) ? 0x1f : 0x20);
         else
             sfx(w, DCP_CH_VOICE, (dcp_rand() & 1) ? 0x28 : 0x29);
         sfx_stop(w, DCP_CH_TRICK);
         sfx(w, DCP_CH_TRICK, 0x31);
-        sfx_volume(w, DCP_CH_TRICK, TRICK_SHR(0x7f, w->trick_lvl));
+        sfx_volume(w, DCP_CH_TRICK, DCP_SHR32(0x7f, w->trick_lvl));
         dcp_add_trick_score(w, 200);
     } else if (w->trick_input & 2) {
         if (w->anim == 0x39) {
             dcp_set_anim(w, 0x3a);
             w->pf |= 0x4000;
-            dcp_add_tension(w, (s16)TRICK_SHR(400, w->trick_lvl));
+            dcp_add_tension(w, (s16)DCP_SHR32(400, w->trick_lvl));
             if (w->chara != 1)
                 sfx(w, DCP_CH_VOICE, (dcp_rand() & 1) ? 0x1e : 0x25);
             else
                 sfx(w, DCP_CH_VOICE, (dcp_rand() & 1) ? 0x27 : 0x2e);
             sfx(w, DCP_CH_VOICE, 0x2f);
-            sfx_volume(w, DCP_CH_VOICE, TRICK_SHR(0x7f, w->trick_lvl));
+            sfx_volume(w, DCP_CH_VOICE, DCP_SHR32(0x7f, w->trick_lvl));
         } else {
             dcp_set_anim(w, 0x39);
-            dcp_add_tension(w, (s16)TRICK_SHR(400, w->trick_lvl));
+            dcp_add_tension(w, (s16)DCP_SHR32(400, w->trick_lvl));
             sfx(w, DCP_CH_VOICE, w->chara != 1 ? 0x1d : 0x26);
             sfx(w, DCP_CH_VOICE, 0x30);
-            sfx_volume(w, DCP_CH_VOICE, TRICK_SHR(0x7f, w->trick_lvl));
+            sfx_volume(w, DCP_CH_VOICE, DCP_SHR32(0x7f, w->trick_lvl));
         }
     } else {
         return;

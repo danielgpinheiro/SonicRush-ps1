@@ -2,6 +2,8 @@
 #   make host-test  serialisation / slot rotation / recovery test (host gcc)
 #   make dc         kos-cc -Werror compile check
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/menus
 MENUDATA ?= $(OUT)/menudata.bin
 
@@ -9,7 +11,7 @@ all: host-test
 
 $(OUT)/test_save: save.c save.h test/test_save.c
 	mkdir -p $(OUT)
-	gcc -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -o $@ save.c test/test_save.c
+	gcc -std=c99 -O2 -Wall -Wextra -Werror -fwrapv $(SAN) -o $@ save.c test/test_save.c
 
 host-test: $(OUT)/test_save
 	mkdir -p /tmp/menus

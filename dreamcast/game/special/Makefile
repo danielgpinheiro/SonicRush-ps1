@@ -6,11 +6,13 @@
 #   make test-elf   standalone test program (KOS ELF, special stage only) -> $(OUT)/dc/sptest.elf
 #   make test-disc  test-elf + a CDI with the converted assets -> $(OUT)/disc/sptest.cdi
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/special
 SRCS = sp_math.c sp_data.c sp_sprite.c sp_model.c sp_map.c sp_gimmick.c sp_player.c sp_camera.c sp_hud.c \
        sp_core.c sp_input.c sp_draw.c sp_audio.c
 HDRS = special.h sp_internal.h
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -g
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -g -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 MODEL = ../model/model.c
 
 all: host-test
@@ -20,7 +22,7 @@ data:
 
 $(OUT)/host/test_special: $(SRCS) $(HDRS) $(MODEL) test/test_special.c
 	mkdir -p $(OUT)/host
-	gcc $(CFLAGS_HOST) -I. $(SRCS) $(MODEL) test/test_special.c -o $@ -lm
+	gcc $(CFLAGS_HOST) -I. -Wl,-undefined,dynamic_lookup $(SRCS) $(MODEL) test/test_special.c -o $@ -lm  # model.c/zonefx.c/bgm.c guard weak symbols that are absent here: bind them to null (macOS)
 
 host-test: $(OUT)/host/test_special
 	$(OUT)/host/test_special $(abspath $(OUT))

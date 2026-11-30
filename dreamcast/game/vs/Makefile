@@ -1,5 +1,7 @@
 # Battle Play rules (vs.c). make host-test: test/test_vs on Leaf Storm act 1 with the real player and objects.
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/vs
 OBJ_DIR = ../objects
 PLAYER_DIR = ../player
@@ -9,14 +11,14 @@ PLAYER_SRCS = $(PLAYER_DIR)/dcp_math.c $(PLAYER_DIR)/dcp_probe.c $(PLAYER_DIR)/d
 MODEL_SRCS = $(PLAYER_DIR)/dcp_model.c ../model/model.c
 OBJ_SRCS = $(filter-out $(OBJ_DIR)/obj_draw.c,$(wildcard $(OBJ_DIR)/obj_*.c))
 SRCS = vs.c ../camera/camera.c ../zonefx/zonefx.c
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 all: host-test
 $(OUT)/test_vs: $(SRCS) vs.h test/test_vs.c $(OBJ_SRCS) $(PLAYER_SRCS)
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -o $@ $(SRCS) $(OBJ_SRCS) $(PLAYER_SRCS) test/test_vs.c -lm
+	gcc $(CFLAGS_HOST) -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) $(OBJ_SRCS) $(PLAYER_SRCS) test/test_vs.c -lm  # the weak drawing/camera symbols the module guards are absent here: bind them to null (macOS)
 $(OUT)/test_cpu: $(SRCS) vs.h vs_cpu.c vs_cpu.h vs_route.h test/test_cpu.c route/vs_sim.c route/vs_sim.h $(OBJ_SRCS) $(PLAYER_SRCS) $(MODEL_SRCS)
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -o $@ $(SRCS) vs_cpu.c $(OBJ_SRCS) $(PLAYER_SRCS) $(MODEL_SRCS) route/vs_sim.c test/test_cpu.c -lm
+	gcc $(CFLAGS_HOST) -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) vs_cpu.c $(OBJ_SRCS) $(PLAYER_SRCS) $(MODEL_SRCS) route/vs_sim.c test/test_cpu.c -lm
 $(OUT)/test_cpu_unit: vs_cpu.c vs_cpu.h vs_route.h test/test_cpu_unit.c $(PLAYER_SRCS)
 	mkdir -p $(OUT)
 	gcc $(CFLAGS_HOST) -o $@ vs_cpu.c $(PLAYER_SRCS) test/test_cpu_unit.c -lm
@@ -40,7 +42,7 @@ vsr-src:
 ROUTE_SIM = route/snap_begin.c $(SRCS) $(OBJ_SRCS) $(PLAYER_SRCS) $(MODEL_SRCS) route/vs_sim.c route/snap_end.c
 $(OUT)/vs_route: $(SRCS) vs.h vs_cpu.h vs_cpu.c vs_route.h route/*.c route/*.h $(OBJ_SRCS) $(PLAYER_SRCS) $(MODEL_SRCS)
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -fno-common -DVSR_SRC='"$(VSR_SRC)"' -DVSR_TOOL='"$(VSR_TOOL)"' -o $@ $(ROUTE_SIM) route/snap.c vs_cpu.c route/vs_route.c -lm
+	gcc $(CFLAGS_HOST) -fno-common -DVSR_SRC='"$(VSR_SRC)"' -DVSR_TOOL='"$(VSR_TOOL)"' -Wl,-undefined,dynamic_lookup -o $@ $(ROUTE_SIM) route/snap.c vs_cpu.c route/vs_route.c -lm
 # Vs CPU racing lines (disc build: tools/dreamcast/disc/assemble_disc.py -> /cd/vs): one per stage and
 # character, made from the converted stages with the real simulation (route/vs_route.c). Every pair runs
 # with -check: a line whose generation key (stage, objects, player data, sources, version) is unchanged is

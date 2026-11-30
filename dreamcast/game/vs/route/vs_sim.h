@@ -21,4 +21,6 @@ int vs_sim_init(const char *stages, const char *player, const char *objdata, con
 /* one frame with the two pads (DS bits, held only: pressed / released from the previous frame) */
 void vs_sim_frame(u16 held1, u16 held2);
 int vs_sim_finished(int i);
+/* the camera that follows player i after the last frame (its saved viewport context) */
+void vs_sim_view(int i, s32 *x, s32 *y, u32 *flags);
 #endif

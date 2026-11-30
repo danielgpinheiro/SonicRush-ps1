@@ -4,6 +4,15 @@
 #   make host-test1 / host-test2 / host-test3 / host-test4   one of them (Boss3: z33, Boss4: z43)
 #   make dc         compile all sources with the KOS toolchain (kos-cc -Werror) into $(OUT)/dc/
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
+# UBSan: on the final hit boss4.c does data_ov000_023636a8[GetIdx()][gBossStatus.unk8 - 1][r & 1] with unk8 == 0,
+# i.e. index -1, exactly as the DS code does (src/game/Zone/Night_Carnival/Boss/Boss4_ActivateAuxModel.c); the
+# word the DS reads before that table is not modelled yet (P12).
+SAN_SUPPRESS ?= -fno-sanitize=array-bounds
+# GNU ld --gc-sections vs ld64 -dead_strip; -undefined dynamic_lookup: boss3.c guards the
+# zone effects' weak zonefx_boss3_lights, absent from the links that do not stub it (macOS)
+LD_GC ?= $(shell [ "$$(uname -s)" = Darwin ] && echo -dead_strip || echo -Wl,--gc-sections)
 OUT ?= $(ROOT)/build/dreamcast/boss
 PLAYER_DIR = ../player
 OBJ_DIR = ../objects
@@ -20,7 +29,7 @@ SRCS += boss_extra.c boss_extra_obj.c boss_extra_player.c boss_extra_weapon.c bo
         boss_extra_stage.c boss_extra_draw.c
 HDRS = boss.h boss_internal.h
 HDRS += boss_extra.h boss_extra_int.h
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -Wno-tautological-bitwise-compare   $(SAN) $(SAN_SUPPRESS)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 Z13 ?= $(ROOT)/build/dreamcast/stages/z13/level.bin
 PLAYER_TABLES ?= $(ROOT)/build/dreamcast/player
 OBJDATA ?= $(ROOT)/build/dreamcast/objects
@@ -40,24 +49,24 @@ Z53 ?= $(ROOT)/build/dreamcast/stages/z53/level.bin
 $(OUT)/host/lib.stamp: $(SRCS) $(HDRS) $(PLAYER_SRCS) $(OBJ_SRCS) $(MODEL_DIR)/model.c test/stubs_objects.c
 	rm -rf $(OUT)/host && mkdir -p $(OUT)/host/lib
 	for f in $(SRCS); do gcc $(CFLAGS_HOST) -c $$f -o $(OUT)/host/lib/b_$$(basename $${f%.c}).o || exit 1; done
-	for f in $(PLAYER_SRCS) $(OBJ_SRCS) $(MODEL_DIR)/model.c test/stubs_objects.c; do gcc -std=c99 -O2 -fwrapv -ffunction-sections -fdata-sections -c $$f -o $(OUT)/host/lib/x_$$(basename $${f%.c}).o || exit 1; done
+	for f in $(PLAYER_SRCS) $(OBJ_SRCS) $(MODEL_DIR)/model.c test/stubs_objects.c; do gcc -std=c99 -O2 -fwrapv -ffunction-sections -fdata-sections $(SAN) -c $$f -o $(OUT)/host/lib/x_$$(basename $${f%.c}).o || exit 1; done
 	touch $@
 
 $(OUT)/test_boss: $(OUT)/host/lib.stamp test/test_boss.c
 	gcc $(CFLAGS_HOST) -c test/test_boss.c -o $(OUT)/host/test_boss.o
-	gcc -Wl,--gc-sections -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss.o -lm
+	gcc $(LD_GC) -Wl,-undefined,dynamic_lookup $(SAN) -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss.o -lm
 
 $(OUT)/test_boss2: $(OUT)/host/lib.stamp test/test_boss2.c
 	gcc $(CFLAGS_HOST) -c test/test_boss2.c -o $(OUT)/host/test_boss2.o
-	gcc -Wl,--gc-sections -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss2.o -lm
+	gcc $(LD_GC) -Wl,-undefined,dynamic_lookup $(SAN) -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss2.o -lm
 
 $(OUT)/test_boss3: $(OUT)/host/lib.stamp test/test_boss3.c
 	gcc $(CFLAGS_HOST) -c test/test_boss3.c -o $(OUT)/host/test_boss3.o
-	gcc -Wl,--gc-sections -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss3.o -lm
+	gcc $(LD_GC) -Wl,-undefined,dynamic_lookup $(SAN) -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss3.o -lm
 
 $(OUT)/test_boss4: $(OUT)/host/lib.stamp test/test_boss4.c
 	gcc $(CFLAGS_HOST) -c test/test_boss4.c -o $(OUT)/host/test_boss4.o
-	gcc -Wl,--gc-sections -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss4.o -lm
+	gcc $(LD_GC) -Wl,-undefined,dynamic_lookup $(SAN) -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss4.o -lm
 
 host-test1: $(OUT)/test_boss
 	$(OUT)/test_boss $(Z13) $(PLAYER_TABLES) $(OBJDATA) $(SPRITES) $(MODELS) $(OUT)
@@ -78,7 +87,7 @@ host-test5: $(OUT)/test_boss
 Z63 ?= $(ROOT)/build/dreamcast/stages/z63/level.bin
 $(OUT)/test_boss6: $(OUT)/host/lib.stamp test/test_boss6.c
 	gcc $(CFLAGS_HOST) -c test/test_boss6.c -o $(OUT)/host/test_boss6.o
-	gcc -Wl,--gc-sections -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss6.o -lm
+	gcc $(LD_GC) -Wl,-undefined,dynamic_lookup $(SAN) -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss6.o -lm
 
 host-test6: $(OUT)/test_boss6
 	$(OUT)/test_boss6 $(Z63) $(PLAYER_TABLES) $(MODELS) $(OUT)
@@ -92,7 +101,7 @@ clean-boss6:
 Z73 ?= $(ROOT)/build/dreamcast/stages/z73/level.bin
 $(OUT)/test_boss7: $(OUT)/host/lib.stamp test/test_boss7.c boss7.h
 	gcc $(CFLAGS_HOST) -c test/test_boss7.c -o $(OUT)/host/test_boss7.o
-	gcc -Wl,--gc-sections -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss7.o -lm
+	gcc $(LD_GC) -Wl,-undefined,dynamic_lookup $(SAN) -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_boss7.o -lm
 
 host-test7: $(OUT)/test_boss7
 	$(OUT)/test_boss7 $(Z73) $(PLAYER_TABLES) $(MODELS) $(OUT)
@@ -106,7 +115,7 @@ clean-boss7:
 ZF3 ?= $(ROOT)/build/dreamcast/stages/zf3/level.bin
 $(OUT)/test_bossf: $(OUT)/host/lib.stamp test/test_bossf.c boss_final.h
 	gcc $(CFLAGS_HOST) -c test/test_bossf.c -o $(OUT)/host/test_bossf.o
-	gcc -Wl,--gc-sections -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_bossf.o -lm
+	gcc $(LD_GC) -Wl,-undefined,dynamic_lookup $(SAN) -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_bossf.o -lm
 
 host-testF: $(OUT)/test_bossf
 	$(OUT)/test_bossf $(ZF3) $(PLAYER_TABLES) $(MODELS) $(OUT)
@@ -126,7 +135,7 @@ data-ex:
 	cd $(ROOT) && python3 dreamcast/game/boss/tools/bossexdata.py --out $(abspath $(EXTRA_DATA))
 $(OUT)/test_bossex: $(OUT)/host/lib.stamp test/test_bossex.c
 	gcc $(CFLAGS_HOST) -c test/test_bossex.c -o $(OUT)/host/test_bossex.o
-	gcc -Wl,--gc-sections -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_bossex.o -lm
+	gcc $(LD_GC) -Wl,-undefined,dynamic_lookup $(SAN) -o $@ $(OUT)/host/lib/*.o $(OUT)/host/test_bossex.o -lm
 host-testEX: $(OUT)/test_bossex
 	$(OUT)/test_bossex $(PLAYER_TABLES) $(MODELS) $(EXTRA_DATA)
 host-test: host-testEX

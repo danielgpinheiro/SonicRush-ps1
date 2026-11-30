@@ -102,6 +102,15 @@ int vs_sim_init(const char *stages, const char *player, const char *objdata, con
 
 int vs_sim_finished(int i) { return vs_info()->finished[i & 1]; }
 
+void vs_sim_view(int i, s32 *x, s32 *y, u32 *flags) {
+    const CamLayer *l;
+    camera_ctx_load(s_cam[i & 1]);
+    camera_get_view(x, y);
+    l = camera_layer(0);
+    *flags = l ? (u32)((l->x << 16) ^ l->y) : 0u;   /* the pair's screen position, folded */
+    camera_ctx_save(s_cam[i & 1]);
+}
+
 void vs_sim_frame(u16 held1, u16 held2) {
     VsSim *S = &g_sim;
     u16 hh[2], pp[2], rr[2];

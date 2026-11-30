@@ -1,3 +1,4 @@
+# -Wl,-undefined,dynamic_lookup: model.c guards the engine's weak g_view_* globals, absent here (macOS)
 # Native front end (Dreamcast port): SegaLogo, TitleScreen, TitleMenu, PlayerSelect,
 # ZoneMap (+ act select, map pause), Options. See docs/dreamcast/translation/MENUS.md.
 #   make data       BYOR: build/dreamcast/menus/ (menudata.bin, bg/*.mnbg, ama/, sound_test.sld)
@@ -5,6 +6,8 @@
 #   make dc         compile all sources (+ ../save) with kos-cc -Werror into $(OUT)/dc/
 #   make link       KOS link test: menus + save + engine/render.c + input.c + a stub main
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/menus
 SPRITES ?= $(ROOT)/build/dreamcast/sprites/bac
 DUMP ?=
@@ -13,7 +16,7 @@ SRCS = mn_core.c mn_draw.c mn_main.c mn_story.c mn_title.c mn_titlemenu.c mn_zon
 SAVE = ../save/save.c ../save/save_vmu.c
 HDRS = menus.h mn_internal.h extraact.h ../save/save.h
 MODEL = ../model/model.c
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -I..
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -I.. -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 
 all: host-test
 
@@ -22,15 +25,15 @@ data:
 
 $(OUT)/test_menus: $(SRCS) $(HDRS) test/test_menus.c test/mn_raster.h ../save/save.c
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -o $@ $(SRCS) $(MODEL) ../save/save.c test/test_menus.c -lm
+	gcc $(CFLAGS_HOST) -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) $(MODEL) ../save/save.c test/test_menus.c -lm
 
 $(OUT)/test_flow: $(SRCS) $(HDRS) test/test_flow.c test/mn_raster.h ../save/save.c
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -o $@ $(SRCS) $(MODEL) ../save/save.c test/test_flow.c -lm
+	gcc $(CFLAGS_HOST) -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) $(MODEL) ../save/save.c test/test_flow.c -lm
 
 $(OUT)/test_vs: $(SRCS) $(HDRS) test/test_vs.c test/mn_raster.h ../save/save.c
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -o $@ $(SRCS) $(MODEL) ../save/save.c test/test_vs.c -lm
+	gcc $(CFLAGS_HOST) -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) $(MODEL) ../save/save.c test/test_vs.c -lm
 
 host-test: $(OUT)/test_menus $(OUT)/test_flow $(OUT)/test_vs
 	mkdir -p /tmp/menus
@@ -44,7 +47,7 @@ CSDIR ?= $(ROOT)/build/dreamcast/cutscene
 MODELS ?= $(ROOT)/build/dreamcast/models
 $(OUT)/test_story: $(SRCS) $(HDRS) test/test_story.c ../save/save.c $(CS_SRCS) ../cutscene/cutscene.h
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -DCS_HOST -o $@ $(SRCS) $(MODEL) ../save/save.c $(CS_SRCS) test/test_story.c -lm
+	gcc $(CFLAGS_HOST) -DCS_HOST -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) $(MODEL) ../save/save.c $(CS_SRCS) test/test_story.c -lm
 story-test: $(OUT)/test_story
 	$(OUT)/test_story $(OUT) $(SPRITES) $(CSDIR) $(MODELS)
 

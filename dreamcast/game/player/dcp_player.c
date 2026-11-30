@@ -584,9 +584,9 @@ void dcp_scatter_rings(DcPlayer *w, u8 *level) {
         if (ang >= 0) {
             sh = ang >> 8;
             if (sh >= 6)
-                sh = 9 - sh;
-            vx = (s16)(dcp_sin((u16)((ang & 0xff) << 8)) >> sh);
-            vy = (s16)(dcp_cos((u16)((ang & 0xff) << 8)) >> sh);
+                sh = 9 - sh;   /* above 9 this goes negative: an ARM LSR by >= 32 gives 0 (DCP_SHR32) */
+            vx = (s16)DCP_SHR32(dcp_sin((u16)((ang & 0xff) << 8)), sh);
+            vy = (s16)DCP_SHR32(dcp_cos((u16)((ang & 0xff) << 8)), sh);
             vx -= vx / 4;
             vy -= vy / 4;
             ang = (ang + 0x10) | 0x80;
@@ -613,8 +613,9 @@ void dcp_add_trick_score(DcPlayer *w, u32 b) {
     case 2: a = 200; break;
     default: a = 300; break;
     }
-    a >>= w->trick_lvl;
-    b >>= w->trick_lvl;
+    /* the DS shifts by a register (LSR): 32 or more clears the score; the level accumulates past 32 */
+    a = DCP_SHR32(a, w->trick_lvl);
+    b = DCP_SHR32(b, w->trick_lvl);
     if (H.score) {
         H.score(H.ctx, w, (s32)a);
         H.score(H.ctx, w, (s32)b);

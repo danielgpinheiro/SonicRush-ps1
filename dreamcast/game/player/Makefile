@@ -4,10 +4,12 @@
 #   make tables      run the BYOR table converter
 #   make model-test  host test of the player model presentation (dcp_model.c) on the converted models
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/player
 SRCS = dcp_math.c dcp_probe.c dcp_object.c dcp_player.c dcp_states.c
 HDRS = dcp_types.h dcp_collision.h dcp_player.h $(ROOT)/tools/dreamcast/stages/level_format.h
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 Z11 ?= $(ROOT)/build/dreamcast/stages/z11/level.bin
 
 all: host-test
@@ -30,7 +32,7 @@ dc: $(SRCS) $(HDRS)
 MODELS ?= $(ROOT)/build/dreamcast/models
 $(OUT)/test_model: $(SRCS) dcp_model.c dcp_model.h $(HDRS) ../model/model.c test/test_model.c
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -o $@ $(SRCS) dcp_model.c ../model/model.c test/test_model.c -lm
+	gcc $(CFLAGS_HOST) -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) dcp_model.c ../model/model.c test/test_model.c -lm
 
 model-test: $(OUT)/test_model
 	mkdir -p $(OUT)/model

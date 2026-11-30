@@ -6,13 +6,15 @@
 #   make dc         compile all sources with kos-cc -Wall -Wextra -Werror into $(OUT)/dc/
 #   make link       KOS link test (cutscene + model + engine render/input/audio + sound + a test main)
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/cutscene
 SPRITES ?= $(ROOT)/build/dreamcast/sprites/bac
 MODELS ?= $(ROOT)/build/dreamcast/models
 DUMP ?=
 SRCS = cs_core.c cs_draw.c cs_3d.c cs_sound.c cs_main.c cs_talk.c cs_script.c cs_player.c cs_trans.c cs_ending.c
 HDRS = cutscene.h cs_internal.h ../model/model.h ../model/model_format.h
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -DCS_HOST
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -DCS_HOST -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 
 all: host-test
 
@@ -22,7 +24,7 @@ data:
 
 $(OUT)/test_cutscene: $(SRCS) $(HDRS) test/test_cutscene.c test/cs_raster.h ../model/model.c
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -o $@ $(SRCS) ../model/model.c test/test_cutscene.c -lm
+	gcc $(CFLAGS_HOST) -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) ../model/model.c test/test_cutscene.c -lm  # model.c/zonefx.c/bgm.c guard weak symbols that are absent here: bind them to null (macOS)
 
 host-test: $(OUT)/test_cutscene
 	$(if $(DUMP),mkdir -p $(DUMP))

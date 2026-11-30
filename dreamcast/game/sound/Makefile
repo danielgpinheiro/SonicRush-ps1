@@ -4,11 +4,13 @@
 #   make dc         compile all sources with kos-cc -Werror into $(OUT)/dc/
 #   make cdi        Flycast test disc: $(OUT)/sndtest.cdi (test/dc_sndtest.c + z1s bank)
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/audio/sfxbank
 SRCS = snd_bank.c snd_drv.c snd_nns.c sound.c bgm.c
 DC_SRCS = $(SRCS) sound_hooks.c snd_out_kos.c ../engine/audio.c
 HDRS = snd_internal.h snd_nns.h sound.h bgm.h
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -D_POSIX_C_SOURCE=200809L
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -D_POSIX_C_SOURCE=200809L -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 
 all: host-test
 
@@ -18,10 +20,11 @@ bank:
 HOST_STUBS = test/snd_out_host.c test/audio_host.c
 $(OUT)/test_sound: $(SRCS) sound_hooks.c $(HDRS) test/test_sound.c $(HOST_STUBS) test/snd_out_host.h test/audio_host.h
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -I. -Itest -I$(ROOT)/tools/dreamcast/stages -o $@ $(SRCS) sound_hooks.c $(HOST_STUBS) test/test_sound.c -lm
+	gcc $(CFLAGS_HOST) -I. -Itest -I$(ROOT)/tools/dreamcast/stages -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) sound_hooks.c $(HOST_STUBS) test/test_sound.c -lm
+# -Wl,-undefined,dynamic_lookup: bgm.c's weak Stage_GetSplitLineY must bind to null here
 $(OUT)/test_bgm: $(SRCS) sound_hooks.c $(HDRS) test/test_bgm.c $(HOST_STUBS) test/audio_host.h
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -I. -Itest -I$(ROOT)/tools/dreamcast/stages -o $@ $(SRCS) sound_hooks.c $(HOST_STUBS) test/test_bgm.c -lm
+	gcc $(CFLAGS_HOST) -I. -Itest -I$(ROOT)/tools/dreamcast/stages -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) sound_hooks.c $(HOST_STUBS) test/test_bgm.c -lm
 
 # music: needs build/dreamcast/audio/disc_music (tools/dreamcast/audio/musictab.py)
 host-test: $(OUT)/test_sound $(OUT)/test_bgm

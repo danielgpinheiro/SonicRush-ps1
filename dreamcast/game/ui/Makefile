@@ -4,6 +4,8 @@
 #   make host-test  build + run the host test (needs data + build/dreamcast/sprites + player tables)
 #   make dc         compile all sources with kos-cc (-Werror) into $(OUT)/dc/
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/ui
 SPRITES ?= $(ROOT)/build/dreamcast/sprites/bac
 PLAYER_TABLES ?= $(ROOT)/build/dreamcast/player
@@ -16,7 +18,7 @@ SRCS = ui_data.c ui_state.c ui_hud.c ui_titlecard.c ui_pause.c ui_results.c ui_g
        ui_navi.c ui_enemyroom.c ui_bg.c ui_tahud.c
 HDRS = ui.h ui_internal.h
 INC = -I$(ROOT)/tools/dreamcast/stages
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv $(INC)
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv $(INC) -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 
 all: host-test
 
@@ -28,7 +30,7 @@ data:
 # the player and object modules belong to other workers: built without -Werror here
 $(OUT)/test_ui: $(SRCS) $(HDRS) ../save/save.c test/test_ui.c $(PLAYER_SRCS) $(OBJ_SRCS)
 	mkdir -p $(OUT)/host
-	for f in $(PLAYER_SRCS) $(OBJ_SRCS); do gcc -std=gnu99 -O2 -w -fwrapv $(INC) -c $$f -o $(OUT)/host/$$(basename $${f%.c}).o || exit 1; done
+	for f in $(PLAYER_SRCS) $(OBJ_SRCS); do gcc -std=gnu99 -O2 -w -fwrapv $(INC) $(SAN) -c $$f -o $(OUT)/host/$$(basename $${f%.c}).o || exit 1; done
 	gcc $(CFLAGS_HOST) -o $@ $(SRCS) ../save/save.c test/test_ui.c $(OUT)/host/*.o -lm
 
 host-test: $(OUT)/test_ui

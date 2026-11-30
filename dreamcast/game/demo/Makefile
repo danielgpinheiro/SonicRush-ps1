@@ -3,9 +3,11 @@
 #   make host-test  build + run the host test on that data
 #   make dc         compile with kos-cc -Werror into $(OUT)/dc/
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/demo
 SRCS = demo.c
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 
 all: host-test
 

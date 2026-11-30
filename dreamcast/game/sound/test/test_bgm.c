@@ -223,6 +223,7 @@ static void test_restart_and_gravity(void) {
     g_dcp_hooks.restart(NULL, &p);
     CHECK(g_ah.gen[0] == g, "VS respawn: no restart");
     g_dcp_world.mode = 0;
+    bgm_stage_end();   /* s_pl points at the stack player above: drop it before the scope ends */
 }
 
 /* trace build: requests that produce no sound are counted (snd MISS lines) */

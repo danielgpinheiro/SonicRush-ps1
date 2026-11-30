@@ -3,6 +3,8 @@
 #   make host-test   build + run test/test_camera on stages of every zone
 #   make dc          compile camera.c and ../zonefx/zonefx.c with kos-cc into $(OUT)/dc/
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/camera
 ZFX ?= $(ROOT)/build/dreamcast/zonefx/zonefx.bin
 OBJ_DIR = ../objects
@@ -16,7 +18,7 @@ OBJ_SRCS = $(addprefix $(OBJ_DIR)/,obj_anim.c obj_rect.c obj_colmap.c obj_manage
        obj_palanim.c obj_peffect.c obj_vs.c)
 SRCS = camera.c ../zonefx/zonefx.c
 HDRS = camera.h ../zonefx/zonefx.h
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 STAGES_DIR ?= $(ROOT)/build/dreamcast/stages
 TEST_STAGES ?= z11 z12 z21 z22 z31 z32 z41 z42 z51 z52 z61 z62 z71 z72 z81 z82 z91 z92
 
@@ -27,7 +29,7 @@ data:
 
 $(OUT)/test_camera: $(SRCS) $(HDRS) test/test_camera.c $(OBJ_SRCS) $(PLAYER_SRCS)
 	mkdir -p $(OUT)
-	gcc $(CFLAGS_HOST) -o $@ $(SRCS) $(OBJ_SRCS) $(PLAYER_SRCS) test/test_camera.c -lm
+	gcc $(CFLAGS_HOST) -Wl,-undefined,dynamic_lookup -o $@ $(SRCS) $(OBJ_SRCS) $(PLAYER_SRCS) test/test_camera.c -lm  # the weak drawing/camera symbols the module guards are absent here: bind them to null (macOS)
 
 host-test: $(OUT)/test_camera
 	$(OUT)/test_camera $(STAGES_DIR) $(ROOT)/build/dreamcast/player $(ROOT)/build/dreamcast/objects \

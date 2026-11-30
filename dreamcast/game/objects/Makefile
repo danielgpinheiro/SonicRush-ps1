@@ -6,6 +6,8 @@
 #   make preload    $(OUT)/preload.txt: the sprite resources objects_init loads per stage (disc stage packs)
 #   make dc         compile all sources with the KOS toolchain (kos-cc) into $(OUT)/dc/
 ROOT ?= ../../..
+# SAN: host-test sanitizers, e.g. make host-test SAN='-fsanitize=address,undefined -g'
+SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/objects
 DATA ?= $(OUT)
 SPRITES ?= $(ROOT)/build/dreamcast/sprites/bac
@@ -18,7 +20,7 @@ SRCS = obj_anim.c obj_rect.c obj_colmap.c obj_manager.c obj_player.c obj_ring.c 
        obj_carnival.c obj_pcarnival.c obj_crisis.c obj_pcrisis.c obj_altitude.c obj_paltitude.c obj_deadline.c obj_pdeadline.c obj_enemy2.c obj_palanim.c obj_peffect.c obj_vs.c
 DC_SRCS = $(SRCS) obj_draw.c
 HDRS = obj_types.h obj_internal.h obj_zone.h objects.h $(PLAYER_DIR)/dcp_player.h $(ROOT)/tools/dreamcast/stages/level_format.h
-CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv
+CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 Z11 ?= $(ROOT)/build/dreamcast/stages/z11/level.bin
 Z12 ?= $(ROOT)/build/dreamcast/stages/z12/level.bin
 PLAYER_TABLES ?= $(ROOT)/build/dreamcast/player
