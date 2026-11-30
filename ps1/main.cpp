@@ -224,9 +224,9 @@ psyqo::Coroutine<> SrApp::boot() {
         }
         const bool probe = ok && srPakProbe(img, psize, scratch, 64 * 1024);
         test(sr::kTestPak, probe);
-        printf("SRUSH pak: %u B at LBA %u, sections %u, crc %08x, vram %08x, clut %08x, mism %u\n",
+        printf("SRUSH pak: %u B at LBA %u, sections %u, crc %08x, vram %08x, clut %08x, bg %08x, mism %u\n",
                (unsigned)psize, (unsigned)plba, (unsigned)g_srPakSections, (unsigned)g_srPakCrc,
-               (unsigned)g_srPakVramCrc, (unsigned)g_srPakClutCrc, (unsigned)g_srPakMismatch);
+               (unsigned)g_srPakVramCrc, (unsigned)g_srPakClutCrc, (unsigned)g_srPakBgCrc, (unsigned)g_srPakMismatch);
         sr::g_arena[sr::kArPack].reset();
     }
 #endif

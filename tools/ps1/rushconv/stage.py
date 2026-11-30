@@ -30,7 +30,7 @@ import hashlib
 import struct
 from pathlib import Path
 
-from . import nds, pak
+from . import bg, nds, pak
 
 MAP_EXT = ["at", "bk", "ca", "ch", "df", "di", "pl", "a", "b"]
 MAP_AT, MAP_BK, MAP_CA, MAP_CH, MAP_DF, MAP_DI, MAP_PL, MAP_A, MAP_B = range(9)
@@ -47,6 +47,9 @@ VRAM_KIND_CLUT = 1
 # the two 320x240 framebuffers (P02 WP2): 8bpp page 128 words wide.
 CHR_RECT = ("CHR0", 320, 0, 128, 256, 8, VRAM_KIND_TEXTURE)
 PAL_RECT = ("CLUT", 320, 480, 256, 1, 8, VRAM_KIND_CLUT)
+# 4bpp page right of the 8bpp stage page; its 16 CLUT banks after the stage CLUT
+BG_CHR_RECT = ("BGCH", 448, 0, 64, 256, 4, VRAM_KIND_TEXTURE)
+BG_PAL_RECT = ("BGPL", 576, 480, 256, 1, 4, VRAM_KIND_CLUT)
 
 
 def slots() -> list[tuple[int, int, int, str]]:
@@ -218,12 +221,20 @@ def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
     ring = b"".join(struct.pack("<HH", x, y) for _r, x, y in placements["rings"])
     decor = b"".join(struct.pack("<HHHH", x, y, typ, 0) for _r, x, y, typ in placements["decor"])
 
-    vram = struct.pack(VRAM_FMT, CHR_RECT[0].encode(), *CHR_RECT[1:], 0) \
-        + struct.pack(VRAM_FMT, PAL_RECT[0].encode(), *PAL_RECT[1:], 0)
+    uploads = [CHR_RECT, PAL_RECT]
+    tail: list[tuple[str, bytes]] = [("CLUT", ps1_palette(m["pl"])), ("CHR0", m["ch"])]
+    bg_sections: list[tuple[str, bytes]] = []
+    if e["bbg"] is not None:
+        bg_sections = bg.sections(e["bbg"], [raw for _name, raw in e["extra_bbg"]])
+        uploads += [BG_CHR_RECT, BG_PAL_RECT]
+        # BGPL/BGCH are VRAM uploads too: keep them after the stage uploads
+        tail += [sec for sec in bg_sections if sec[0] in ("BGPL", "BGCH")]
+        bg_sections = [sec for sec in bg_sections if sec[0] not in ("BGPL", "BGCH")]
+    vram = b"".join(struct.pack(VRAM_FMT, tag.encode(), *rect, 0)
+                    for tag, *rest in uploads for rect in [rest])
 
     return [
         ("INFO", info),
-        ("CLUT", ps1_palette(m["pl"])),
         ("BLKS", m["bk"]),
         ("LAYA", m["a"]),
         ("LAYB", m["b"]),
@@ -237,8 +248,9 @@ def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
         ("RNGR", placements["ring_prefix"]),
         ("DECO", decor),
         ("DECR", placements["decor_prefix"]),
+        *bg_sections,
         ("VRAM", vram),
-        ("CHR0", m["ch"]),
+        *tail,
     ]
 
 

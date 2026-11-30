@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
 
-from rushconv import pak, stage  # noqa: E402
+from rushconv import bac, bg, pak, stage  # noqa: E402
 
 MANIFEST = "manifest.json"
 
@@ -39,9 +39,12 @@ def _rom_sha1(rom: Path) -> str | None:
         return None
 
 
-def write_manifest(out: Path, rom: Path, packs: list[dict], seconds: float) -> dict:
+def write_manifest(out: Path, rom: Path, packs: list[dict], seconds: float,
+                   assets: dict | None = None) -> dict:
     man = {"magic": "RPAK-MANIFEST", "version": 1, "rom_sha1": _rom_sha1(rom),
            "packs": packs, "seconds": round(seconds, 2)}
+    if assets:
+        man["assets"] = assets
     (out / MANIFEST).write_text(json.dumps(man, indent=1) + "\n")
     return man
 
@@ -62,7 +65,20 @@ def cmd_all(args) -> int:
         print("%-3s %7d B  blocks %4d  objs %4d  rings %4d  decor %4d"
               % (sid, record["bytes"], record["num_blocks"], record["counts"]["objects"],
                  record["counts"]["rings"], record["counts"]["decorations"]))
-    man = write_manifest(out, rom, packs, time.time() - t0)
+    bac_result = bac.convert(ROOT / "build" / "dreamcast" / "sprites")
+    bac_image = pak.build(bac_result["sections"])
+    (out / "BAC.PAK").write_bytes(bac_image)
+    bac_record = {"bytes": len(bac_image), "sha256": hashlib.sha256(bac_image).hexdigest(),
+                  "bacs": len(bac_result["bacs"]), "pages": bac_result["pages"],
+                  "palettes": bac_result["palettes"], "images": bac_result["images"],
+                  "anims": bac_result["anims"], "frames": bac_result["frames"],
+                  "events": bac_result["events"], "aliases": bac_result["aliases"]}
+    if bac_record["sha256"] != hashlib.sha256(pak.build(bac_result["sections"])).hexdigest():
+        raise SystemExit("BAC.pak: converter is not deterministic")
+    print("BAC %d BACs, %d pages, %d images, %d frames, %d events, %d B"
+          % (bac_record["bacs"], bac_record["pages"], bac_record["images"], bac_record["frames"],
+             bac_record["events"], bac_record["bytes"]))
+    man = write_manifest(out, rom, packs, time.time() - t0, {"BAC.PAK": bac_record})
     print("rushconv: %d packs, %.1f s, manifest %s" % (len(packs), man["seconds"], out / MANIFEST))
     return 0
 
@@ -118,13 +134,36 @@ def _check_prefix(tag: str, table: bytes, counts: list[int]) -> None:
         raise ValueError("%s: prefix table is not monotonic" % tag)
 
 
+def _check_bg_palette(tag: str, pal: bytes) -> None:
+    if len(pal) != 512:
+        raise ValueError("%s: background palette is %d bytes, expected 512" % (tag, len(pal)))
+    values = struct.unpack("<256H", pal)
+    for i, value in enumerate(values):
+        if i % 16 == 0:
+            if value != 0:
+                raise ValueError("%s: bank %d index 0 is not transparent" % (tag, i // 16))
+        elif not value & 0x8000:
+            raise ValueError("%s: bank %d index %d is not opaque" % (tag, i // 16, i % 16))
+
+
 def check_pack(sid: str, rom: Path, image: bytes) -> dict:
     p = pak.parse(image)
     tags = [s["tag"] for s in p["sections"]]
-    required = ["INFO", "CLUT", "BLKS", "LAYA", "LAYB", "COLH", "COLA", "COLX", "SPLT", "OBJS",
-                "OBJR", "RNGS", "RNGR", "DECO", "DECR", "VRAM", "CHR0"]
-    if tags != required:
-        raise ValueError("%s: section order %s is not %s" % (sid, tags, required))
+    core = ["INFO", "BLKS", "LAYA", "LAYB", "COLH", "COLA", "COLX", "SPLT", "OBJS", "OBJR",
+            "RNGS", "RNGR", "DECO", "DECR"]
+    has_bg = "BGPT" in tags
+    if tags[:len(core)] != core:
+        raise ValueError("%s: section order does not start with %s" % (sid, core))
+    pos = len(core)
+    if has_bg:
+        middle = ["BGPT", "BGMP"] + (["BGAP"] if "BGAP" in tags else [])
+        if tags[pos:pos + len(middle)] != middle:
+            raise ValueError("%s: background section order is wrong" % sid)
+        pos += len(middle)
+        if tags[pos:] != ["VRAM", "CLUT", "CHR0", "BGPL", "BGCH"]:
+            raise ValueError("%s: upload section order is wrong: %s" % (sid, tags[pos:]))
+    elif tags[pos:] != ["VRAM", "CLUT", "CHR0"]:
+        raise ValueError("%s: upload section order is wrong: %s" % (sid, tags[pos:]))
     sec = p["by_tag"]
     m = stage.load_map(rom, sid)
     e = stage.load_eve(rom, sid)
@@ -149,12 +188,40 @@ def check_pack(sid: str, rom: Path, image: bytes) -> dict:
             raise ValueError("%s: %s is not identical to the DS file" % (sid, tag))
     _check_palette(sid, sec["CLUT"]["data"])
     rects = _check_vram(sid, sec["VRAM"]["data"])
-    if [r[0] for r in rects] != ["CHR0", "CLUT"]:
-        raise ValueError("%s: upload table does not name CHR and PAL" % sid)
+    want_rects = ["CHR0", "CLUT"] + (["BGCH", "BGPL"] if has_bg else [])
+    if [r[0] for r in rects] != want_rects:
+        raise ValueError("%s: upload table names %s, expected %s" % (sid, [r[0] for r in rects], want_rects))
     if rects[0][5] != 8 or rects[0][3] != 128 or rects[0][4] != 256:
-        raise ValueError("%s: CHR is not a 256x256 8bpp page" % sid)
+        raise ValueError("%s: CHR0 is not a 256x256 8bpp page" % sid)
     if rects[1][5] != 8 or rects[1][3] != 256 or rects[1][6] != stage.VRAM_KIND_CLUT:
-        raise ValueError("%s: PAL is not a 256-entry CLUT" % sid)
+        raise ValueError("%s: CLUT is not a 256-entry CLUT" % sid)
+    if has_bg:
+        if rects[2][5] != 4 or rects[2][3] != 64 or rects[2][4] != 256:
+            raise ValueError("%s: BGCH is not a 256x256 4bpp page" % sid)
+        if rects[3][5] != 4 or rects[3][3] != 256 or rects[3][6] != stage.VRAM_KIND_CLUT:
+            raise ValueError("%s: BGPL is not a 256-entry 4bpp CLUT block" % sid)
+        e_bg = stage.load_eve(rom, sid)
+        if e_bg["bbg"] is None:
+            raise ValueError("%s: has background sections but no BBG" % sid)
+        b = bg.parse(e_bg["bbg"])
+        if sec["BGMP"]["data"] != struct.pack("<HH", b["width"], b["height"]) + b["screen"]:
+            raise ValueError("%s: BGMP is not the decoded tilemap" % sid)
+        if sec["BGCH"]["data"] != bg.ps1_page(b["chars"]):
+            raise ValueError("%s: BGCH is not the 4bpp char page" % sid)
+        _check_bg_palette(sid + " BGPL", sec["BGPL"]["data"])
+        if struct.unpack("<I", sec["BGPT"]["data"])[0] != bg.backdrop(b["palette"]):
+            raise ValueError("%s: BGPT is not palette entry 0" % sid)
+        extras = [raw for _name, raw in e_bg["extra_bbg"]]
+        if extras:
+            data = sec["BGAP"]["data"]
+            if struct.unpack_from("<H", data, 0)[0] != len(extras) or len(data) != 2 + 512 * len(extras):
+                raise ValueError("%s: BGAP count is wrong" % sid)
+            for i, raw in enumerate(extras):
+                expect = bg.ps1_palette(bg.parse(raw)["palette"])
+                if data[2 + i * 512:2 + (i + 1) * 512] != expect:
+                    raise ValueError("%s: BGAP palette %d differs" % (sid, i))
+        elif "BGAP" in sec:
+            raise ValueError("%s: BGAP present without alternate palettes" % sid)
 
     placements = stage._entries(e, sid)
     if (cols, rows) != (placements["cols"], placements["rows"]):
@@ -185,6 +252,89 @@ def _counts(items: list, nreg: int) -> list[int]:
     return counts
 
 
+def _check_bac(image: bytes, record: dict) -> dict:
+    p = pak.parse(image)
+    tags = [s["tag"] for s in p["sections"]]
+    required = ["BCMH", "BCAL", "BCIM", "BCPL", "BCAN", "BCFR", "BCEV", "BCPH", "BCPG"]
+    if tags != required:
+        raise ValueError("BAC: section order %s is not %s" % (tags, required))
+    sec = p["by_tag"]
+    bcmh = sec["BCMH"]["data"]
+    n_bacs = struct.unpack_from("<H", bcmh, 0)[0]
+    if len(bcmh) != 2 + 20 * n_bacs or n_bacs != record["bacs"]:
+        raise ValueError("BAC: BCMH count/size mismatch")
+    spans = []
+    for i in range(n_bacs):
+        h, fi, ni, fa, na, ff, nf, fe, ne = struct.unpack_from("<IHHHHHHHH", bcmh, 2 + i * 20)
+        spans.append((h, fi, ni, fa, na, ff, nf, fe, ne))
+    bcal = sec["BCAL"]["data"]
+    n_alias = struct.unpack_from("<I", bcal, 0)[0]
+    if len(bcal) != 4 + 8 * n_alias or n_alias != record["aliases"]:
+        raise ValueError("BAC: BCAL count/size mismatch")
+    for i in range(n_alias):
+        _h, idx, _pad = struct.unpack_from("<IHH", bcal, 4 + i * 8)
+        if idx >= n_bacs:
+            raise ValueError("BAC: alias %d names BAC %d" % (i, idx))
+    bcim = sec["BCIM"]["data"]
+    n_images = struct.unpack_from("<H", bcim, 0)[0]
+    if len(bcim) != 2 + 20 * n_images or n_images != record["images"]:
+        raise ValueError("BAC: BCIM count/size mismatch")
+    pages = struct.unpack_from("<H", sec["BCPH"]["data"], 0)[0]
+    if pages != record["pages"] or len(sec["BCPG"]["data"]) != pages * bac.PAGE_BYTES:
+        raise ValueError("BAC: page pool size mismatch")
+    for i in range(n_images):
+        page, flags, pal, x, y, w, h, ox, oy, split, _pad = struct.unpack_from("<BBHHHHHhhHH", bcim, 2 + i * 20)
+        if page >= pages or x & 1 or x + w > bac.PAGE or y + h > bac.PAGE:
+            raise ValueError("BAC: image %d rect/page is invalid" % i)
+        if split != bac.NONE:
+            if split >= n_images or bcim[2 + split * 20] != page:
+                raise ValueError("BAC: image %d split target is invalid" % i)
+    bcpl = sec["BCPL"]["data"]
+    n_pal = struct.unpack_from("<H", bcpl, 0)[0]
+    if len(bcpl) != 2 + 32 * n_pal or n_pal != record["palettes"]:
+        raise ValueError("BAC: BCPL count/size mismatch")
+    for pal in range(n_pal):
+        values = struct.unpack_from("<16H", bcpl, 2 + pal * 32)
+        if values[0] != 0:
+            raise ValueError("BAC: palette %d entry 0 is not transparent" % pal)
+        if any(not v & 0x8000 for v in values[1:]):
+            raise ValueError("BAC: palette %d has a non-opaque entry" % pal)
+    bcan = sec["BCAN"]["data"]
+    n_anims = struct.unpack_from("<H", bcan, 0)[0]
+    if len(bcan) != 2 + 10 * n_anims or n_anims != record["anims"]:
+        raise ValueError("BAC: BCAN count/size mismatch")
+    for i in range(n_anims):
+        first, count, loop, nxt, fmt, _pad = struct.unpack_from("<HHhhBB", bcan, 2 + i * 10)
+        if not (loop == -1 or 0 <= loop < count) or not (nxt == -1 or nxt < n_anims):
+            raise ValueError("BAC: animation %d loop/next is invalid" % i)
+    bcfr = sec["BCFR"]["data"]
+    n_frames = struct.unpack_from("<H", bcfr, 0)[0]
+    if len(bcfr) != 2 + 16 * n_frames or n_frames != record["frames"]:
+        raise ValueError("BAC: BCFR count/size mismatch")
+    bcev = sec["BCEV"]["data"]
+    n_events = struct.unpack_from("<H", bcev, 0)[0]
+    if len(bcev) != 2 + 12 * n_events or n_events != record["events"]:
+        raise ValueError("BAC: BCEV count/size mismatch")
+    for i in range(n_frames):
+        img, duration, first_event, count, _pad, l, t, r, b = struct.unpack_from("<HHHBBhhhh", bcfr, 2 + i * 16)
+        if not (img == bac.NONE or img < n_images) or duration == 0:
+            raise ValueError("BAC: frame %d image/duration is invalid" % i)
+        if first_event + count > n_events:
+            raise ValueError("BAC: frame %d event range is invalid" % i)
+    # spans: contiguous and inside the arrays
+    for h, fi, ni, fa, na, ff, nf, fe, ne in spans:
+        if fi + ni > n_images or fa + na > n_anims or ff + nf > n_frames or fe + ne > n_events:
+            raise ValueError("BAC: a BAC's spans run past its arrays")
+    import zlib
+    crcs = sec["BCPH"]["data"][2:]
+    for page in range(pages):
+        body = sec["BCPG"]["data"][page * bac.PAGE_BYTES:(page + 1) * bac.PAGE_BYTES]
+        if (zlib.crc32(body) & 0xFFFFFFFF) != struct.unpack_from("<I", crcs, page * 4)[0]:
+            raise ValueError("BAC: page %d CRC mismatch" % page)
+    return {"bacs": n_bacs, "pages": pages, "images": n_images, "palettes": n_pal,
+            "anims": n_anims, "frames": n_frames, "events": n_events, "aliases": n_alias}
+
+
 def cmd_check(args) -> int:
     rom, out = Path(args.rom), Path(args.out)
     man_path = out / MANIFEST
@@ -212,7 +362,23 @@ def cmd_check(args) -> int:
             checked += 1
             print("ok   %-4s %7d B" % (sid, len(image)))
     present = sorted(p.stem for p in out.glob("*.PAK"))
-    extras = sorted(set(present) - {r["id"] for r in man["packs"]})
+    assets = man.get("assets", {})
+    if "BAC.PAK" in assets:
+        try:
+            image = (out / "BAC.PAK").read_bytes()
+            record = assets["BAC.PAK"]
+            if hashlib.sha256(image).hexdigest() != record["sha256"]:
+                raise ValueError("sha256 differs from the manifest")
+            rebuilt = bac.convert(ROOT / "build" / "dreamcast" / "sprites")
+            if pak.build(rebuilt["sections"]) != image:
+                raise ValueError("a rebuild in memory produced different bytes")
+            info = _check_bac(image, record)
+            print("ok   BAC  %7d B  %d BACs, %d pages, %d images, %d frames, %d events"
+                  % (len(image), info["bacs"], info["pages"], info["images"], info["frames"], info["events"]))
+        except (OSError, ValueError) as exc:
+            errors += 1
+            print("FAIL BAC  %s" % exc)
+    extras = sorted(set(present) - {r["id"] for r in man["packs"]} - {"BAC"})
     if extras:
         print("note: %d pack(s) not in the manifest: %s" % (len(extras), ", ".join(extras)))
     print("rushconv check: %d packs verified, %d failed" % (checked, errors))

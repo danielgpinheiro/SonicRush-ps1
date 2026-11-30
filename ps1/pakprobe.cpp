@@ -11,7 +11,7 @@
 extern psyqo::GPU *g_ps1GPU;
 
 volatile uint32_t g_srPakBytes = 0, g_srPakSections = 0, g_srPakCrc = 0, g_srPakVramCrc = 0;
-volatile uint32_t g_srPakClutCrc = 0, g_srPakMismatch = 0;
+volatile uint32_t g_srPakClutCrc = 0, g_srPakBgCrc = 0, g_srPakMismatch = 0;
 
 namespace {
 
@@ -112,7 +112,7 @@ bool srPakProbe(const uint8_t *image, uint32_t size, uint8_t *scratch, uint32_t 
         const uint32_t x = le16(e + 4), y = le16(e + 6), w = le16(e + 8), h = le16(e + 10);
         const uint8_t bpp = e[12], kind = e[13];
         if (w == 0 || h == 0 || x + w > 1024 || y + h > 512 || (w * h) % 2) return false;
-        if (bpp != 8 || (kind != 0 && kind != 1)) return false;
+        if ((bpp != 4 && bpp != 8) || (kind != 0 && kind != 1)) return false;
         const Section *src = nullptr;
         for (uint32_t i = 0; i < count && i < 32; ++i) {
             const uint8_t *tag = image + 32 + i * 16;
@@ -126,16 +126,24 @@ bool srPakProbe(const uint8_t *image, uint32_t size, uint8_t *scratch, uint32_t 
         for (uint32_t i = 0; i < src->size; ++i)
             if (scratch[i] != src->data[i]) ++bad;
         g_srPakMismatch += bad;
-        if (kind == 1 && w * h == 256) {
-            sawClut       = true;
+        if (same4(e, "CLUT")) {
+            sawClut = true;
             g_srPakClutCrc = crc32(scratch, src->size);
             for (uint32_t i = 0; i < 256; ++i) {
                 const uint16_t c = le16(scratch + i * 2);
                 if ((i == 0 && c != 0) || (i != 0 && !(c & 0x8000))) ++g_srPakMismatch;
             }
-        } else if (w == 128 && h == 256) {
-            sawChr        = true;
+        } else if (same4(e, "BGPL")) {
+            for (uint32_t i = 0; i < 256; ++i) {
+                const uint16_t c = le16(scratch + i * 2);
+                if (i % 16 == 0) { if (c != 0) ++g_srPakMismatch; }
+                else if (!(c & 0x8000)) ++g_srPakMismatch;
+            }
+        } else if (same4(e, "CHR0")) {
+            sawChr = true;
             g_srPakVramCrc = crc32(scratch, src->size);
+        } else if (same4(e, "BGCH")) {
+            g_srPakBgCrc = crc32(scratch, src->size);
         }
     }
     return sawChr && sawClut && g_srPakMismatch == 0;

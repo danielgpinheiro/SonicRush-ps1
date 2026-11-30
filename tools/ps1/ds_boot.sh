@@ -76,17 +76,17 @@ expect = int(sys.argv[3], 16)
 frame, done, ok, fail, ovl, seeks = (u32(n) for n in ('g_srFrame', 'g_srBootDone', 'g_srPass', 'g_srFail',
                                                      'g_srOvlResult', 'g_srDirSeeks'))
 pak = [u32(n) for n in ('g_srPakBytes', 'g_srPakSections', 'g_srPakCrc', 'g_srPakVramCrc', 'g_srPakClutCrc',
-                        'g_srPakMismatch')]
+                        'g_srPakBgCrc', 'g_srPakMismatch')]
 print('ds_boot: frames %d, boot done %d, pass %02x fail %02x, ovl %08x, dir seeks %d, vblanks a frame %d, slow %d, '
       'build lines %d, GPU tail %d, stack free %d, guard %d'
       % (frame, done, ok, fail, ovl, seeks, perf[1], perf[2], perf[3], perf[6], perf[9], perf[10]))
 bad = []
 if done != 1: bad.append('boot not done')
 if ok != expect or fail: bad.append('boot tests')
-if expect == 0xff and (pak[0] == 0 or pak[3] == 0 or pak[5] != 0): bad.append('P04 pack probe')
+if expect == 0xff and (pak[0] == 0 or pak[3] == 0 or pak[6] != 0): bad.append('P04 pack probe')
 if expect == 0xff:
-    print('ds_boot: pak %d B, sections %d, crc %08x, vram %08x, clut %08x, mism %d'
-          % (pak[0], pak[1], pak[2], pak[3], pak[4], pak[5]))
+    print('ds_boot: pak %d B, sections %d, crc %08x, vram %08x, clut %08x, bg %08x, mism %d'
+          % (pak[0], pak[1], pak[2], pak[3], pak[4], pak[5], pak[6]))
 if ovl != 0x48ca01d4 or seeks != 1: bad.append('overlay / FILES.TBL')
 if frame < 30: bad.append('frame counter')
 if perf[1] != 1: bad.append('frame is not 1 vertical blank')
