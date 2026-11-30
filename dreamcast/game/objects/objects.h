@@ -111,6 +111,9 @@ void objects_set_paths(const char *obj_dir, const char *sprite_dir);
  * (g_dcp_col.obj_probe).  Returns 0 on success. */
 int objects_init(const rlvl_map_t *map, const uint8_t *level_data);
 void objects_shutdown(void);
+/* P02 census: preload only the placements of one region set (OBJ_REGION9, see obj_manager.c) */
+void objects_region_select(int set_index);
+int obj_region_ok(const rlvl_header_t *h, int x, int y);
 /* Special stage round trip (gGameState.unk18 & 0x40).
  * objects_save_event_state: StageExit_Main's Stage_DestroyTasks (every object
  *   destructor and RingManager_Destructor write their spawn state back),
@@ -244,6 +247,10 @@ void objects_player_restore_barrier(DcPlayer *w);
 /* KOS: PVR texture bytes the loaded sprite resources hold (VRAM budget probe) */
 u32 objects_vram_used(void);
 int objects_model_count(void);
+/* P02 census: live tasks in the object pool (objects + decorations share it) */
+int objects_task_count(void);
+/* P02 census: live tasks in the object pool (objects + decorations share it) */
+int objects_task_count(void);
 int objects_model_get(int i, ObjModelView *out);
 /* KOS (obj_draw.c): the model views drawn with the model runtime (dcm_*).
  * objects_models_prepare: once per frame outside the PVR lists (loads the models of the

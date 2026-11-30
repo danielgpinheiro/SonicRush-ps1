@@ -104,6 +104,24 @@ int main(int argc, char **argv) {
             continue;
         }
         print_res(argv[a], "preload");
+        if (getenv("COV_SETS") && getenv("OBJ_REGION9")) {
+            /* one preload per region set: the object manager filters by objects_region_select() */
+            int set, nsets = 1;
+            for (const char *q = getenv("OBJ_REGION9"); *q; q++)
+                if (*q == ';')
+                    nsets++;
+            for (set = 0; set < nsets; set++) {
+                char tag[32];
+                objects_region_select(set);
+                if (objects_init(&M, lv) != 0)
+                    break;
+                snprintf(tag, sizeof tag, "set%d", set);
+                print_res(argv[a], tag);
+                objects_shutdown();
+            }
+            objects_region_select(0);
+            continue;
+        }
         memset(tseen, 0, sizeof(tseen));
         memset(tok, 1, sizeof(tok));
         memset(dseen, 0, sizeof(dseen));

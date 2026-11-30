@@ -974,7 +974,7 @@ void dec_preload(const rlvl_header_t *h) {
     memset(seen, 0, sizeof(seen));
     for (i = 0; i < h->num_decor; i++) {
         u16 t = g_obj.lv_dec[i].type;
-        if (t >= 0x100 || seen[t])
+        if (!obj_region_ok(h, g_obj.lv_dec[i].x, g_obj.lv_dec[i].y) || t >= 0x100 || seen[t])
             continue;
         seen[t] = 1;
         n = dec_type_slots(t, sl);

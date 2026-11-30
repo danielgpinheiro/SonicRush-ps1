@@ -1292,6 +1292,15 @@ int objects_model_count(void) {
             n++;
     return n;
 }
+int objects_task_count(void) {
+    int n = 0;
+    const Obj *o;
+    for (o = g_obj.head; o; o = o->next)
+        if (o->used && !(o->h.obj_flags & 4))
+            n++;
+    return n;
+}
+
 int objects_model_get(int i, ObjModelView *out) {
     Obj *o;
     for (o = g_obj.head; o; o = o->next) {

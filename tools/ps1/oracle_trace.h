@@ -5,7 +5,7 @@
  *
  *   # SRT1 <scenario> <stage> <chara> <rom-sha1>
  *   <tick> <rand> <x> <y> <vx> <vy> <gvel> <anim> <rings> <tension> <angle> <grav> <type> <pf> <pf2>
- *         <cam_x> <cam_y> <cam_flags> <objects> <crc8>
+ *         <cam_x> <cam_y> <cam_flags> <objects> <tasks> <crc8>
  *
  * `crc8` is a CRC-32 accumulated over the rows since the last multiple of 8 ticks and reset there, so a
  * reader can check a block without the whole file. All values are what the simulation's own code sees:
@@ -64,21 +64,21 @@ static int sr_trace_open(SrTrace *t, const char *path, const char *scenario, con
     t->f = fopen(path, "w");
     if (t->f == NULL)
         return -1;
-    fprintf(t->f, "# SRT1 %s %s %s %s\n", scenario, stage, chara, rom_sha1);
+    fprintf(t->f, "# SRT2 %s %s %s %s\n", scenario, stage, chara, rom_sha1);
     return 0;
 }
 
 /* one tick; the player is the DcPlayer the scenario follows (see dcp_player.h) */
-#define sr_trace_row(t, tick, pl, cam_x_, cam_y_, cam_flags_, objects_, rand_)                          \
+#define sr_trace_row(t, tick, pl, cam_x_, cam_y_, cam_flags_, objects_, tasks_, rand_)                    \
     do {                                                                                              \
         char line_[256];                                                                              \
         int n_ = snprintf(line_, sizeof line_,                                                        \
-                          "%u %u %d %d %d %d %d %d %d %d %u %u %u %u %u %d %d %u %u",                 \
+                          "%u %u %d %d %d %d %d %d %d %d %u %u %u %u %u %d %d %u %u %u",                 \
                           (unsigned)(tick), (unsigned)(rand_), (pl)->x, (pl)->y, (pl)->vel_x,             \
                           (pl)->vel_y, (pl)->gnd_vel, (pl)->anim, (pl)->rings, (pl)->tension,             \
                           (unsigned)(pl)->angle, (unsigned)(pl)->grav_rot, (unsigned)(pl)->type,          \
                           (unsigned)(pl)->pf, (unsigned)(pl)->pf2, (cam_x_), (cam_y_),                     \
-                          (unsigned)(cam_flags_), (unsigned)(objects_));                                  \
+                          (unsigned)(cam_flags_), (unsigned)(objects_), (unsigned)(tasks_));               \
         (t)->crc = sr_trace_crc32((t)->crc, line_, (size_t)n_);                                       \
         (t)->rows_in_block++;                                                                         \
         fprintf((t)->f, "%s %08x\n", line_, (unsigned)(t)->crc);                                      \

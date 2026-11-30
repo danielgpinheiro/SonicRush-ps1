@@ -947,6 +947,38 @@ int obj_res_ensure(int bac) {
     return 0;
 }
 
+/* P02 census (tools/ps1/vram_regions.py): restrict the preload to map regions.
+ * OBJ_REGION9 = "r r r; r r r; ..." (one set per semicolon), objects_region_select(i) picks the set.
+ * Used only by the coverage harness; a normal run has no OBJ_REGION9 and preloads everything. */
+static int g_region_set = 0;
+
+void objects_region_select(int i) { g_region_set = i; }
+
+int obj_region_ok(const rlvl_header_t *h, int x, int y) {
+    const char *e = getenv("OBJ_REGION9");
+    int rc, idx, k = 0, want = g_region_set;
+    if (!e)
+        return 1;
+    rc = h->region_cols ? h->region_cols : 1;
+    idx = (y / 256) * rc + (x / 256);
+    while (*e) {
+        if (k == want) {
+            while (*e && *e != ';') {
+                char *end;
+                long v = strtol(e, &end, 10);
+                if (end == e) { e++; continue; }
+                if ((int)v == idx) return 1;
+                e = end;
+            }
+            return 0;
+        }
+        while (*e && *e != ';') e++;
+        if (*e == ';') e++;
+        k++;
+    }
+    return 0;
+}
+
 static void preload_resources(const rlvl_header_t *h) {
     static const u8 always[] = { OBJ_BAC_RING, OBJ_BAC_ZAKO_BOMB, OBJ_BAC_HAHEN, OBJ_BAC_PLAYER, OBJ_BAC_EFF_FOUND };
     u8 seen[0x100], sl[8];
@@ -965,7 +997,7 @@ static void preload_resources(const rlvl_header_t *h) {
     }
     for (i = 0; i < h->num_objects; i++) {
         u16 t = g_obj.lv_obj[i].type;
-        if (t >= 0x100 || seen[t])
+        if (!obj_region_ok(h, g_obj.lv_obj[i].x, g_obj.lv_obj[i].y) || t >= 0x100 || seen[t])
             continue;
         seen[t] = 1;
         n = type_slots(t, sl);

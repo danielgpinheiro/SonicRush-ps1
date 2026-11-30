@@ -974,7 +974,7 @@ static int replay(const char *path, const char *trace_path) {
             vs_sim_view(1, &cx, &cy, &cf);
             if (trace_path != NULL)
                 sr_trace_row(&tr, i, &g_sim.p[1], cx, cy, cf, (u32)objects_model_count(),
-                             g_dcp_world.rand_seed);
+                             (u32)objects_task_count(), g_dcp_world.rand_seed);
             if ((g_sim.p[1].x >> 8) != pt[i].x || (g_sim.p[1].y >> 8) != pt[i].y) off++;
             if (vs_sim_finished(1)) { i++; break; }
         }
