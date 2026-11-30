@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
 
-from rushconv import bac, bg, model, pak, stage  # noqa: E402
+from rushconv import audio, bac, bg, model, pak, stage  # noqa: E402
 
 MANIFEST = "manifest.json"
 
@@ -98,6 +98,10 @@ def cmd_all(args) -> int:
         "bytes": len(anim_image), "sha256": hashlib.sha256(anim_image).hexdigest(),
         "anims": anim["anims"], "samples": anim["bytes"], "kinds": anim["kinds"]}
     print("ANIMS %d animations, %d sample bytes, %d B" % (anim["anims"], anim["bytes"], len(anim_image)))
+    music = audio.build()
+    assets["MUSIC"] = music
+    print("MUSIC %d streams, %d sectors, %d loops, %d B" % (music["files"], music["sectors"],
+                                                            music["loops"], music["bytes"]))
     man = write_manifest(out, rom, packs, time.time() - t0, assets)
     print("rushconv: %d packs, %.1f s, manifest %s" % (len(packs), man["seconds"], out / MANIFEST))
     return 0
@@ -400,6 +404,13 @@ def cmd_check(args) -> int:
         except (OSError, ValueError) as exc:
             errors += 1
             print("FAIL %-6s %s" % (name[:4], exc))
+    if "MUSIC" in assets:
+        try:
+            info = audio.check(assets["MUSIC"])
+            print("ok   MUSIC %7d B  %d streams, %d loops" % (info["table"], info["files"], info["loops"]))
+        except (OSError, ValueError) as exc:
+            errors += 1
+            print("FAIL MUSIC %s" % exc)
     if "BAC.PAK" in assets:
         try:
             image = (out / "BAC.PAK").read_bytes()
@@ -514,11 +525,16 @@ def main(argv: list[str] | None = None) -> int:
     one = sub.add_parser("one", help="convert one stage")
     one.add_argument("stage")
     sub.add_parser("check", help="verify determinism, identity and VRAM rules")
+    sub.add_parser("audio", help="convert and verify the XA music streams")
     args = ap.parse_args(argv)
     if args.command == "all":
         return cmd_all(args)
     if args.command == "one":
         return cmd_one(args)
+    if args.command == "audio":
+        print(json.dumps(audio.build(), indent=1))
+        print(json.dumps(audio.check(), indent=1))
+        return 0
     return cmd_check(args)
 
 

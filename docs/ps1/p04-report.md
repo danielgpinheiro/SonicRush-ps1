@@ -19,12 +19,13 @@ autonomous. Every number below is measured on this machine; the packs are regene
 | Console acceptance | Z11.PAK through FILES.TBL, pack CRC, VRAM upload, GP0(C0h) readback, byte compare |
 | Backgrounds | 93 `.bbg` files: 4bpp pages + 16 CLUT16 banks + tilemap (`BGCH`/`BGPL`/`BGPT`) |
 | BAC atlases | 412 BACs, 4,062 images, 5,762 frames, 441 events, 177 4bpp pages, 1 px gutter |
-| Models | 368 DCM files: 1,502 joints, 1,515 palette entries, 1,461 materials, 884 textures, 109,903 vertices, 64,109 faces, 69 4bpp pages, 615 CLUTs |
+| Models | 368 DCM files: 1,502 joints, 1,515 palette entries, 1,461 materials, 884 textures, 3,906 limbs, 110,595 vertices, 64,109 faces, 69 4bpp pages, 615 CLUTs |
 | Animations | 1,598 records: 927 joint, 437 visibility, 146 material colour, 27 texture pattern, 61 texture SRT |
+| Music | 93 XA streams (89 BGM + 4 jingles), 77 looped, 140,936 sectors, 329,226,496 B |
 | Console acceptance for MODELS/ANIMS | not run yet |
-| Not yet | XA/`.SRB` audio, stage super-tile reordering, `son_lod`/`blz_lod` |
+| Not yet | `.SRB` SFX banks, stage super-tile reordering, `son_lod`/`blz_lod` |
 
-P04-C (audio) and the remaining P04-B look items (decimated LOD meshes) are open; super-tiles stay P05's measurement.
+P04-C's XA music is done; the `.SRB` SFX banks and the remaining P04-B look items (decimated LOD meshes) are open. Super-tiles stay P05's measurement.
 
 ## Host conversion
 
@@ -75,6 +76,17 @@ triangle whose indices are inside the limb, every vertex palette is inside the m
 texture rect is inside a page. For `ANIMS.PAK` it checks the record count, kinds, frame/node counts and that every
 blob is inside `ANMB`.
 
+## P04-C music (XA)
+
+The 93 rendered AICA tracks under `build/dreamcast/audio/music` are decoded to PCM by `sseqrender aicadec`, encoded
+to 37.8 kHz stereo 4-bit XA by `psxavenc`, and written to `build/ps1/audio/xa/<sdat>__<name>.XA`. psxavenc leaves 24
+uninitialised bytes at the end of every 2,336-byte sector; `audio.py` zeroes them, which makes the output
+byte-deterministic (re-encoding `SEQ_TITLE` gives the identical file). `MUSIC.TBL` holds 40-byte records: slug hash,
+slug (24 B), file (1..), XA channel (0..31), sector count and loop sector. 77 of the 93 tracks loop; the loop sector
+is the manifest's loop start converted from 32,728 Hz to 37.8 kHz and floored to a sector.
+
+The complete set is 140,936 sectors = 329,226,496 B. The table's file/channel numbering is 32 streams per file.
+
 ## Pack layout (RPAK v1)
 
 ```
@@ -120,7 +132,7 @@ The P03 release gate was re-run after these changes: PCSX `pass 0000007f fail 0`
 
 ## Next
 
-1. Audio (P04-C): 89 BGM tracks + 4 jingles to XA, and the 1,315 SWAVs to FIR-pre-emphasised PS1 `.SRB` banks.
+1. Audio (P04-C): the 1,315 SWAVs to FIR-pre-emphasised PS1 `.SRB` banks (XA music is done).
 2. `son_lod`/`blz_lod`: the 600-polygon battle/split-screen meshes (a P06 renderer-budget decision, like super-tiles).
 3. Stage super-tiles: the char page is currently in DS order (SPRT_8 draws). P05's measurement decides whether the
    2x2 reorder and its SPRT_16 flags are needed.
