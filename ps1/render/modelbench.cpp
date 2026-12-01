@@ -1,5 +1,6 @@
 /* P06: the one-model GTE bench (M06.PAK <= 320 KiB, one read before upload). */
 #include "render/modelbench.hh"
+#include "srbuild.h"
 #include <stdint.h>
 #include <psyqo/cdrom-device.hh>
 #include <psyqo/gpu.hh>
@@ -11,7 +12,11 @@
 
 namespace {
 const uint8_t *s_ftb; uint32_t s_files; psyqo::CDRomDevice *s_cd;
+#if SR_STAGE_BENCH
+uint8_t s_pack[196u * 1024] __attribute__((aligned(64)));
+#else
 uint8_t s_pack[768u * 1024] __attribute__((aligned(64)));
+#endif
 bool s_ok; unsigned s_frame;
 inline uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 uint32_t hash(const char *s) { uint32_t h = 2166136261u; for (; *s; s++) { char c = *s; if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A'); h = (h ^ (uint8_t)c) * 16777619u; } return h; }
@@ -24,11 +29,28 @@ bool readFile(const char *name, uint8_t *dst, uint32_t cap, uint32_t *got) {
 }
 }
 namespace sr {
-bool modelBenchStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
+bool modelBenchLoad(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     s_ftb = ftb; s_files = files; s_cd = cd; s_ok = false; s_frame = 0;
     uint32_t got = 0;
     if (!ftb || !cd || !readFile("M06.PAK", s_pack, sizeof(s_pack), &got) || !pm1Load(s_pack, got)) return false;
-    pm1Upload(); s_ok = true; g_srBenchOk = 1; g_srBenchPoseCount = pm1Models() > 1 ? 1 : 61; return true;
+#if SR_STAGE_BENCH
+    /* Share VRAM with P05 stage (x=320..895): place model pages at x=896..1023, CLUTs at y=505..508. */
+    pm1SetVramBase(896, 0, 2, 505);
+#endif
+    return true;
+}
+void modelBenchUpload() {
+    pm1Upload();
+    s_ok = true;
+#if !SR_STAGE_BENCH
+    g_srBenchOk = 1;
+    g_srBenchPoseCount = pm1Models() > 1 ? 1 : 61;
+#endif
+}
+bool modelBenchStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
+    if (!modelBenchLoad(ftb, files, cd)) return false;
+    modelBenchUpload();
+    return true;
 }
 bool modelBenchFrame() {
     if (!s_ok) return false;

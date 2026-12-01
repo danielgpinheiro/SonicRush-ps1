@@ -90,6 +90,21 @@ class Atlas:
         self.items[key] = placed
         return placed
 
+def _wrap_coord(v, dim, repeat, flip):
+    if dim <= 1:
+        return 0
+    if not repeat:
+        return 0 if v < 0 else (dim - 1 if v >= dim else v)
+    if (dim & (dim - 1)) == 0:
+        if flip:
+            period = dim << 1
+            m = v & (period - 1)
+            return (period - 1 - m) if m >= dim else m
+        return v & (dim - 1)
+    m = v % dim
+    return m + dim if m < 0 else m
+
+
 def main():
     args = sys.argv[1:]
     if len(args) < 2: raise SystemExit(__doc__)
@@ -132,10 +147,30 @@ def main():
         firsts = [len(joints), len(palettes), len(materials), len(texes), len(limbs), len(vertices), len(faces)]
         joints += [M["MJNT"][(jf + j) * 64:(jf + j + 1) * 64] for j in range(nj)]
         palettes += [M["MPAL"][(pf + p) * 8:(pf + p + 1) * 8] for p in range(npal)]
-        materials += [M["MMAT"][(mf + m) * 28:(mf + m + 1) * 28] for m in range(nmat)]
-        texes += [bytes(new_tex[t * 12:(t + 1) * 12]) for t in range(ntex)]
-        limbs += [M["MLIM"][(lf + l) * 16:(lf + l + 1) * 16] for l in range(nlimb)]
-        vertices += [M["MVTX"][(vf + v) * 20:(vf + v + 1) * 20] for v in range(nvtx)]
+        m_mats = [M["MMAT"][(mf + m) * 28:(mf + m + 1) * 28] for m in range(nmat)]
+        m_texs = [bytes(new_tex[t * 12:(t + 1) * 12]) for t in range(ntex)]
+        m_limbs = [M["MLIM"][(lf + l) * 16:(lf + l + 1) * 16] for l in range(nlimb)]
+        m_verts = [bytearray(M["MVTX"][(vf + v) * 20:(vf + v + 1) * 20]) for v in range(nvtx)]
+        # Pre-bake final wrapped/clamped atlas (u, v) byte pair into MVTX+14 (unused pad) at build time.
+        for lb in m_limbs:
+            _pi, l_fv, l_nv, _ff, _nf, l_mat = struct.unpack_from("<HHHHHB", lb, 0)
+            if l_mat >= nmat:
+                continue
+            ti, mflags = struct.unpack_from("<HH", m_mats[l_mat], 0)
+            if ti >= ntex:
+                continue
+            _pg, _fl, _pal, tx, ty, tw, th = struct.unpack_from(TEX_FMT, m_texs[ti], 0)
+            rep_s, rep_t = bool(mflags & 1), bool(mflags & 2)
+            flp_s, flp_t = bool(mflags & 4), bool(mflags & 8)
+            for vi in range(l_fv, min(l_fv + l_nv, nvtx)):
+                u_q11, v_q11 = struct.unpack_from("<hh", m_verts[vi], 16)
+                u0 = (_wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
+                v0 = (_wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
+                struct.pack_into("<H", m_verts[vi], 14, (v0 << 8) | u0)
+        materials += m_mats
+        texes += m_texs
+        limbs += m_limbs
+        vertices += [bytes(v) for v in m_verts]
         faces += [M["MFAC"][(ff + f) * 8:(ff + f + 1) * 8] for f in range(nface)]
         h[10:17] = firsts
         headers.append(struct.pack(MODEL_FMT, *h))

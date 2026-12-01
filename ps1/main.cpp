@@ -243,7 +243,13 @@ psyqo::Coroutine<> SrApp::boot() {
                (unsigned)SR_STACK_BYTES, PS1StackGuardBroken() ? "BROKEN" : "OK");
     }
 
-#if SR_MODEL_BENCH
+#if SR_STAGE_BENCH && SR_MODEL_BENCH
+    if (ftbOk) {
+        bool mOk = sr::modelBenchLoad(ftb, files, &m_cdrom);
+        sr::benchStart(ftb, files, &m_cdrom, &gpu());
+        if (mOk) sr::modelBenchUpload();
+    }
+#elif SR_MODEL_BENCH
     if (ftbOk) sr::modelBenchStart(ftb, files, &m_cdrom);
 #elif SR_STAGE_BENCH
     if (ftbOk) sr::benchStart(ftb, files, &m_cdrom, &gpu());

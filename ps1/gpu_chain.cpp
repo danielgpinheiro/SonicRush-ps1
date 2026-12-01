@@ -83,6 +83,21 @@ void sr::chainSpanEnd(ChainSpan &span, unsigned usedWords) {
     span.frag = nullptr;
 }
 
+void sr::chainFastBegin(ChainFast &cf) {
+    cf.arena = s_arena;
+    cf.ot = reinterpret_cast<uint32_t *>(s_ot + 1);
+    cf.used = s_used;
+    cf.cap = kArenaWords;
+    cf.prims = 0;
+    cf.words = 0;
+}
+
+void sr::chainFastEnd(const ChainFast &cf) {
+    s_used = cf.used;
+    g_srChainPrims = g_srChainPrims + cf.prims;
+    g_srChainWords = g_srChainWords + cf.words;
+}
+
 uint32_t sr::chainCrc() {
     uint32_t crc = 0xffffffffu;
     for (unsigned i = 0; i < s_used; i++) {

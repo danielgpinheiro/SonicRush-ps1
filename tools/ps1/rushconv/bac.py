@@ -61,16 +61,23 @@ def dcpal(blob: bytes) -> dict:
             "image_pal": image_pal}
 
 
+def _argb1555_to_bgr555(c: int) -> int:
+    r = (c >> 10) & 0x1F
+    g = (c >> 5) & 0x1F
+    b = c & 0x1F
+    return (b << 10) | (g << 5) | r
+
+
 def _ps1_palette(entries: list[int]) -> bytes:
     out = []
     for i, colour in enumerate(entries[:16]):
-        value = colour & 0x7FFF
+        value = _argb1555_to_bgr555(colour)
         out.append(0x0000 if i == 0 else (value | 0x8000))
     return struct.pack("<16H", *out)
 
 
 def _quantise(pixels: list[int]) -> tuple[list[int], list[int]]:
-    """ARGB1555 pixels -> 16-colour BGR555 palette and indices (deterministic, no dithering)."""
+    """ARGB1555 pixels -> 16-colour ARGB1555 palette and indices (deterministic, no dithering)."""
     colours = {}
     for c in pixels:
         if c & 0x8000:
@@ -84,14 +91,14 @@ def _quantise(pixels: list[int]) -> tuple[list[int], list[int]]:
     rgba = bytearray()
     for c in pixels:
         a = 255 if c & 0x8000 else 0
-        r = (c & 0x1F) << 3
+        r = ((c >> 10) & 0x1F) << 3
         g = ((c >> 5) & 0x1F) << 3
-        b = ((c >> 10) & 0x1F) << 3
+        b = (c & 0x1F) << 3
         rgba += bytes((r | r >> 5, g | g >> 5, b | b >> 5, a))
     img = Image.frombytes("RGBA", (len(pixels), 1), bytes(rgba)).convert("RGB")
     q = img.quantize(colors=16, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     raw = q.getpalette()[:48]
-    pal = [0] + [(raw[i * 3] >> 3) | ((raw[i * 3 + 1] >> 3) << 5) | ((raw[i * 3 + 2] >> 3) << 10) for i in range(15)]
+    pal = [0] + [((raw[i * 3] >> 3) << 10) | ((raw[i * 3 + 1] >> 3) << 5) | (raw[i * 3 + 2] >> 3) for i in range(15)]
     return [0 if not (pixels[i] & 0x8000) else 1 + min(q.getdata()[i], 14) for i in range(len(pixels))], pal
 
 

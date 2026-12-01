@@ -198,7 +198,10 @@ void DemoScene::frame() {
     fill(1023, gpu().getParity() ? 256 : 0, 8, 12, 28);
 
     bool bench = false;
-#if SR_MODEL_BENCH
+#if SR_STAGE_BENCH && SR_MODEL_BENCH
+    bench = sr::benchBuildFrame();
+    if (bench) sr::modelBenchFrame();
+#elif SR_MODEL_BENCH
     bench = sr::modelBenchFrame();
 #elif SR_STAGE_BENCH
     bench = sr::benchBuildFrame();

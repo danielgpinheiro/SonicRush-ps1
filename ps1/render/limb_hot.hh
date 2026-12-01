@@ -1,11 +1,26 @@
-/* P06 WP2: one limb's transformed vertices, shared by the C reference and the assembly path. */
 #pragma once
 #include <stdint.h>
 
-struct SrLimbRec {
-    int32_t sxy;
-    int32_t sz;
+struct SrLimbRec { int32_t sxy, sz; };
+
+struct SrLimbDrawArgs {
+    const uint8_t *verts; /* +0 */
+    const uint8_t *faces; /* +4 */
+    uint32_t nv;          /* +8 */
+    uint32_t nf;          /* +12 */
+    uint32_t pageHi;      /* +16 */
+    uint32_t clutHi;      /* +20 */
+    uint32_t cullMode;    /* +24: 0=none, 1=back(cull >=0), 2=front(cull <=0) */
+    uint32_t *arena;      /* +28 */
+    uint32_t *ot;         /* +32 */
+    uint32_t used;        /* +36 (in/out) */
+    uint32_t cap;         /* +40 */
+    uint32_t prims;       /* +44 (in/out) */
+    uint32_t words;       /* +48 (in/out) */
 };
 
-extern "C" void srLimbTransform(SrLimbRec *out, const uint8_t *vertices, unsigned count);
-extern "C" int srFaceClip(const SrLimbRec *records, const uint8_t *indices, unsigned count);
+extern "C" {
+void srLimbTransform(SrLimbRec *out, const void *verts, unsigned count);
+void srLimbDraw(SrLimbDrawArgs *args);
+int srFaceClip(const SrLimbRec *rec, const uint8_t *idx, unsigned n);
+}

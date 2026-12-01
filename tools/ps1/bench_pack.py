@@ -61,10 +61,12 @@ def strip_stage(secs):
 
 
 def main():
-    packs, bacp, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-    poses = Path(sys.argv[4]) if len(sys.argv) > 4 else None
+    args = [a for a in sys.argv[1:] if a != "--z11-only"]
+    z11_only = "--z11-only" in sys.argv[1:]
+    packs, bacp, out = Path(args[0]), Path(args[1]), Path(args[2])
+    poses = Path(args[3]) if len(args) > 3 else None
     items = []
-    for stage in ("Z11", "Z21", "Z41"):
+    for stage in (("Z11",) if z11_only else ("Z11", "Z21", "Z41")):
         items.append((stage, strip_stage(read_pak(packs / (stage + ".PAK")))))
     if poses:
         items.append(("POSES", poses.read_bytes()))

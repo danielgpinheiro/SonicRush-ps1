@@ -32,6 +32,17 @@ struct ChainSpan {
 ChainSpan chainSpanBegin(unsigned maxWords, int z);
 void chainSpanEnd(ChainSpan &span, unsigned usedWords);
 
+struct ChainFast {
+    uint32_t *arena;
+    uint32_t *ot;
+    uint32_t used;
+    uint32_t cap;
+    uint32_t prims;
+    uint32_t words;
+};
+void chainFastBegin(ChainFast &cf);
+void chainFastEnd(const ChainFast &cf);
+
 uint32_t chainCrc();                   /* CRC-32 of the words queued since chainBegin (CHAINCRC builds) */
 void chainSubmit();                    /* DMA it and poll until the GPU took it */
 void chainWait();                      /* poll a previous chain out (the frame's GPU-tail measurement) */

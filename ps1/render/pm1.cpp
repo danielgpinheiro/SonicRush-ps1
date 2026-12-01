@@ -1,6 +1,6 @@
-/* P06 WP2: the GTE model path.  Geometry is P04's MDLH/MJNT/MPAL/MMAT/MTEX/MLIM/MVTX/MFAC; MPOS holds the
- * baked com_walk1 palette matrices (16 frames, 12 Q12 ints each).  The one model is the stock PS1 budget:
- * 36 joints, 19 palettes, 140 limbs, 3,298 vertices, 1,445 faces, 5 pages / 5 CLUTs. */
+/* P06 WP2: the GTE model path.  Geometry is P04's MDLH/MJNT/MPAL/MMAT/MTEX/MLIM/MVTX/MFAC; ANIM holds the
+ * build-time decoded Q12 joint channels (or MPOS holds baked palette matrices). */
+#pragma GCC optimize("O2")
 #include "render/pm1.hh"
 #include "srbuild.h"
 
@@ -17,55 +17,79 @@ namespace {
 constexpr uint32_t kPageBytes = 32768;
 constexpr uint32_t kClutBytes = 32;
 constexpr int kH = 100;
-constexpr int kScreenX = 160, kScreenY = 120;
+constexpr uint16_t kMfRepeatS = 1u, kMfRepeatT = 2u, kMfFlipS = 4u, kMfFlipT = 8u;
+constexpr uint16_t kMfCullBack = 0x100u, kMfCullFront = 0x200u;
+
 struct Section { char tag[4]; const uint8_t *data; uint32_t size; };
-struct Limbs { uint16_t palette, firstV, nV, firstF, nF; uint8_t material, vis, def, flags; };
-struct Tex { uint8_t page, flags; uint16_t pal, x, y, w, h; };
-struct Mat { uint16_t tex, flags; };
-struct Vtx { int16_t x, y, z, pad, nx, ny, nz, np; int16_t u, v; };
-struct Pal { uint8_t kind, num; uint16_t joint, first; };
 struct Header { uint8_t shift; uint16_t nj, np, nm, nt, nl, nv, nf; uint32_t fj, fp, fm, ft, fl, fv, ff; };
+
 Section s_sec[16]; unsigned s_nsec;
 Header s_h, s_models[8]; unsigned s_nmodels;
 const uint8_t *s_img; uint32_t s_size;
 unsigned s_frames, s_pals;
 const uint8_t *s_pos;
-uint16_t s_pageX[8], s_pageY[8];
+uint16_t s_vramBaseX = 320, s_vramBaseY = 0, s_vramCols = 11, s_clutBaseY = 505;
+uint16_t s_pageX[16], s_pageY[16];
 int16_t s_pageMap[256];
-uint16_t s_clutX[8];
+uint16_t s_clutX[64], s_clutY[64];
 int16_t s_clutMap[256];
 unsigned s_npage, s_nclut;
 int s_cx, s_cy, s_cz;
 SrLimbRec s_rec[64];
+uint16_t s_uv[64];
 const uint8_t *s_anim, *s_animBase; unsigned s_animFrames, s_animNodes, s_animModel;
-int32_t s_world[64][12], s_palette[64][12], s_bind[64][12];
+int32_t s_world[64][12], s_palette[64][12];
 
-inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
-inline uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+inline __attribute__((always_inline)) uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+inline __attribute__((always_inline)) uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 const Section *sec(const char *t) {
     for (unsigned i = 0; i < s_nsec; i++)
         if (s_sec[i].tag[0] == t[0] && s_sec[i].tag[1] == t[1] && s_sec[i].tag[2] == t[2] && s_sec[i].tag[3] == t[3])
             return &s_sec[i];
     return nullptr;
 }
-inline uint32_t xy(int x, int y) { return ((uint32_t)(y & 0xffff) << 16) | (uint32_t)(x & 0xffff); }
-inline uint32_t uv(uint32_t u, uint32_t v) { return ((v & 0xff) << 8) | (u & 0xff); }
-inline uint32_t clutuv(uint32_t c, uint32_t u, uint32_t v) { return (c << 16) | uv(u, v); }
-uint32_t texpage(unsigned p) { return 0xE1000000u | (s_pageX[p] / 64u) | (s_pageY[p] ? (1u << 4) : 0u); }
-uint32_t clut(unsigned p) { return (504u << 6) | ((uint32_t)s_clutX[p] >> 4); }
+inline uint32_t texpageAttr(unsigned p) { return (uint32_t)(s_pageX[p] / 64u) | (s_pageY[p] ? (1u << 4) : 0u); }
+inline uint32_t clutAttr(unsigned p) { return ((uint32_t)s_clutY[p] << 6) | ((uint32_t)s_clutX[p] >> 4); }
 
-/* psyqo's GTE accessors (safe nops where the following command needs the write). */
-using namespace psyqo::GTE;
-inline void gteLoad(const int32_t *m) {
-    write<Register::R11R12>((uint32_t)(uint16_t)m[0] | ((uint32_t)(uint16_t)m[1] << 16));
-    write<Register::R13R21>((uint32_t)(uint16_t)m[2] | ((uint32_t)(uint16_t)m[3] << 16));
-    write<Register::R22R23>((uint32_t)(uint16_t)m[4] | ((uint32_t)(uint16_t)m[5] << 16));
-    write<Register::R31R32>((uint32_t)(uint16_t)m[6] | ((uint32_t)(uint16_t)m[7] << 16));
-    write<Register::R33>((uint32_t)(uint16_t)m[8]);
-    write<Register::TRX>(m[9]); write<Register::TRY>(m[10]); write<Register::TRZ>(m[11]);
+inline int wrapCoord(int v, int dim, bool repeat, bool flip) {
+    if (dim <= 1) return 0;
+    if (!repeat) {
+        if (v < 0) return 0;
+        return v >= dim ? dim - 1 : v;
+    }
+    const int mask = dim - 1;
+    if ((dim & mask) == 0) {
+        if (flip) {
+            const int period = dim << 1;
+            int m = v & (period - 1);
+            return m >= dim ? (period - 1 - m) : m;
+        }
+        return v & mask;
+    }
+    int m = v % dim;
+    if (m < 0) m += dim;
+    return m;
 }
-inline int sxOf(int32_t sxy) { return (int32_t)(int16_t)(sxy & 0xffff); }
-inline int syOf(int32_t sxy) { return (int32_t)(int16_t)((sxy >> 16) & 0xffff); }
+
+using namespace psyqo::GTE;
+inline int32_t toVtxScale(int32_t q12, unsigned shift) {
+    return shift >= 12 ? (q12 << (shift - 12)) : (q12 >> (12 - shift));
+}
+inline void gteLoad(const int32_t *m, unsigned shift, int32_t cz) {
+    /* DS 3D (+X right, +Y up, +Z toward camera) -> PS1 GTE (+X right, +Y down, +Z into screen):
+     * negate row 1 (Y) and row 2 (Z) — determinant +1 preserves winding order. */
+    const int16_t r11 = (int16_t)m[0],  r12 = (int16_t)m[1],  r13 = (int16_t)m[2];
+    const int16_t r21 = (int16_t)-m[3], r22 = (int16_t)-m[4], r23 = (int16_t)-m[5];
+    const int16_t r31 = (int16_t)-m[6], r32 = (int16_t)-m[7], r33 = (int16_t)-m[8];
+    write<Register::R11R12>((uint32_t)(uint16_t)r11 | ((uint32_t)(uint16_t)r12 << 16));
+    write<Register::R13R21>((uint32_t)(uint16_t)r13 | ((uint32_t)(uint16_t)r21 << 16));
+    write<Register::R22R23>((uint32_t)(uint16_t)r22 | ((uint32_t)(uint16_t)r23 << 16));
+    write<Register::R31R32>((uint32_t)(uint16_t)r31 | ((uint32_t)(uint16_t)r32 << 16));
+    write<Register::R33>((uint32_t)(uint16_t)r33);
+    write<Register::TRX>(toVtxScale(m[9], shift));
+    write<Register::TRY>(-toVtxScale(m[10], shift));
+    write<Register::TRZ>(-toVtxScale(m[11], shift) + cz);
+}
 
 bool loadHeader() {
     const Section *h = sec("MDLH");
@@ -87,17 +111,140 @@ void prepareMaps() {
     const Section *t = sec("MTEX");
     s_npage = s_nclut = 0;
     for (unsigned i = 0; i < 256; i++) { s_pageMap[i] = -1; s_clutMap[i] = -1; }
-    for (unsigned i = 0; i < s_h.nt; i++) {
-        const uint8_t *e = t->data + (s_h.ft + i) * 12;
-        const uint8_t page = e[0], pal = le16(e + 2);
-        if (s_pageMap[page] < 0) { unsigned k = s_npage++; s_pageMap[page] = (uint8_t)k;
-            s_pageX[k] = (uint16_t)(320 + (k & 1) * 64); s_pageY[k] = (uint16_t)((k >> 1) * 256); }
-        if (s_clutMap[pal] < 0) { unsigned k = s_nclut++; s_clutMap[pal] = (uint8_t)k; s_clutX[k] = (uint16_t)(k * 16); }
+    if (!t) return;
+    for (unsigned mi = 0; mi < s_nmodels; mi++) {
+        const Header &mh = s_models[mi];
+        for (unsigned i = 0; i < mh.nt; i++) {
+            const uint8_t *e = t->data + (mh.ft + i) * 12;
+            const unsigned page = e[0], pal = le16(e + 2);
+            if (page < 256 && s_pageMap[page] < 0 && s_npage < 16) {
+                unsigned k = s_npage++;
+                s_pageMap[page] = (int16_t)k;
+                unsigned col = k % s_vramCols;
+                unsigned row = k / s_vramCols;
+                s_pageX[k] = (uint16_t)(s_vramBaseX + col * 64u);
+                s_pageY[k] = (uint16_t)(s_vramBaseY + row * 256u);
+            }
+            if (pal < 256 && s_clutMap[pal] < 0 && s_nclut < 64) {
+                unsigned k = s_nclut++;
+                s_clutMap[pal] = (int16_t)k;
+                s_clutX[k] = (uint16_t)((k & 15u) * 16u);
+                s_clutY[k] = (uint16_t)(s_clutBaseY + (k >> 4));
+            }
+        }
+    }
+}
+
+inline __attribute__((always_inline)) int32_t qmul(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 12); }
+inline __attribute__((always_inline)) int32_t qmul16(int32_t a, int32_t b) { return (a * b) >> 12; }
+
+void evalAnimation(unsigned frame) {
+    const Section *mj = sec("MJNT"), *pal = sec("MPAL");
+    const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
+    int32_t acc[64][3]; bool one[64];
+    const unsigned f = s_animFrames ? (frame % s_animFrames) : 0;
+    const uint8_t *pool = s_anim ? (s_anim + s_animNodes * 16) : nullptr;
+    for (unsigned j = 0; j < nj; j++) {
+        const uint8_t *je = mj->data + (s_h.fj + j) * 64;
+        const int32_t *je32 = reinterpret_cast<const int32_t *>(je);
+        const int parent = *(const int16_t *)je;
+        int32_t t[3], r[9], sc[3];
+        unsigned tm = 0, rm = 0, sm = 0;
+        uint32_t to = 0, ro = 0, so = 0;
+        if (s_anim && j < s_animNodes) {
+            const uint8_t *ch = s_anim + j * 16;
+            tm = ch[0]; rm = ch[1]; sm = ch[2];
+            to = le32(ch + 4); ro = le32(ch + 8); so = le32(ch + 12);
+        }
+        if (tm == 0) { t[0] = je32[1]; t[1] = je32[2]; t[2] = je32[3]; }
+        else if (tm == 1) { t[0] = t[1] = t[2] = 0; }
+        else {
+            const uint8_t *p = pool + to + (tm == 3 ? f : 0) * 12;
+            t[0] = (int32_t)le32(p); t[1] = (int32_t)le32(p + 4); t[2] = (int32_t)le32(p + 8);
+        }
+        if (sm == 0) { sc[0] = je32[13]; sc[1] = je32[14]; sc[2] = je32[15]; }
+        else if (sm == 1) { sc[0] = sc[1] = sc[2] = 4096; }
+        else {
+            const uint8_t *p = pool + so + (sm == 3 ? f : 0) * 12;
+            sc[0] = (int32_t)le32(p); sc[1] = (int32_t)le32(p + 4); sc[2] = (int32_t)le32(p + 8);
+        }
+        if (rm == 0) { for (int k = 0; k < 9; k++) r[k] = je32[4 + k]; }
+        else if (rm == 1) { r[0] = r[4] = r[8] = 4096; r[1] = r[2] = r[3] = r[5] = r[6] = r[7] = 0; }
+        else {
+            const uint8_t *p = pool + ro + (rm == 3 ? f : 0) * 18;
+            for (int k = 0; k < 9; k++) r[k] = (int16_t)le16(p + k * 2);
+        }
+        const bool unit = (sc[0] == 4096 && sc[1] == 4096 && sc[2] == 4096);
+        int32_t *w = s_world[j];
+        if (parent >= 0 && (unsigned)parent < nj) {
+            const int32_t *pw = s_world[parent];
+            const bool pone = one[parent];
+            int32_t loc[12];
+            if (pone && unit) {
+                for (int i = 0; i < 9; i++) loc[i] = r[i];
+                loc[9] = t[0]; loc[10] = t[1]; loc[11] = t[2];
+            } else {
+                for (int i = 0; i < 3; i++) {
+                    const int32_t fscale = pone ? sc[i] : qmul(sc[i], acc[parent][i]);
+                    loc[i * 3 + 0] = qmul16(r[i * 3 + 0], fscale);
+                    loc[i * 3 + 1] = qmul16(r[i * 3 + 1], fscale);
+                    loc[i * 3 + 2] = qmul16(r[i * 3 + 2], fscale);
+                    loc[9 + i] = pone ? t[i] : qmul(t[i], acc[parent][i]);
+                }
+            }
+            for (int i = 0; i < 3; i++) {
+                const int32_t l0 = loc[i * 3 + 0], l1 = loc[i * 3 + 1], l2 = loc[i * 3 + 2];
+                w[i * 3 + 0] = (l0 * pw[0] + l1 * pw[3] + l2 * pw[6]) >> 12;
+                w[i * 3 + 1] = (l0 * pw[1] + l1 * pw[4] + l2 * pw[7]) >> 12;
+                w[i * 3 + 2] = (l0 * pw[2] + l1 * pw[5] + l2 * pw[8]) >> 12;
+            }
+            const int32_t lx = loc[9], ly = loc[10], lz = loc[11];
+            w[9]  = pw[9]  + qmul(lx, pw[0]) + qmul(ly, pw[3]) + qmul(lz, pw[6]);
+            w[10] = pw[10] + qmul(lx, pw[1]) + qmul(ly, pw[4]) + qmul(lz, pw[7]);
+            w[11] = pw[11] + qmul(lx, pw[2]) + qmul(ly, pw[5]) + qmul(lz, pw[8]);
+            acc[j][0] = qmul(sc[0], acc[parent][0]);
+            acc[j][1] = qmul(sc[1], acc[parent][1]);
+            acc[j][2] = qmul(sc[2], acc[parent][2]);
+            one[j] = pone && unit;
+        } else {
+            for (int i = 0; i < 3; i++) {
+                if (unit) {
+                    w[i * 3 + 0] = r[i * 3 + 0]; w[i * 3 + 1] = r[i * 3 + 1]; w[i * 3 + 2] = r[i * 3 + 2];
+                } else {
+                    w[i * 3 + 0] = qmul16(r[i * 3 + 0], sc[i]);
+                    w[i * 3 + 1] = qmul16(r[i * 3 + 1], sc[i]);
+                    w[i * 3 + 2] = qmul16(r[i * 3 + 2], sc[i]);
+                }
+                w[9 + i] = t[i];
+                acc[j][i] = sc[i];
+            }
+            one[j] = unit;
+        }
+    }
+    for (unsigned p = 0; p < s_h.np && p < 64; p++) {
+        const uint8_t *pe = pal->data + (s_h.fp + p) * 8;
+        const unsigned kind = pe[0], joint = *(const uint16_t *)(pe + 2);
+        const int32_t *w = (kind == 0 && joint < nj) ? s_world[joint] : nullptr;
+        int32_t *dst = s_palette[p];
+        if (w) {
+            dst[0] = w[0]; dst[1] = w[3]; dst[2] = w[6];
+            dst[3] = w[1]; dst[4] = w[4]; dst[5] = w[7];
+            dst[6] = w[2]; dst[7] = w[5]; dst[8] = w[8];
+            dst[9] = w[9]; dst[10] = w[10]; dst[11] = w[11];
+        } else {
+            for (int k = 0; k < 12; k++) dst[k] = 0;
+            dst[0] = dst[4] = dst[8] = 4096;
+        }
     }
 }
 }  // namespace
 
 namespace sr {
+void pm1SetVramBase(uint16_t pageX0, uint16_t pageY0, uint16_t pageCols, uint16_t clutY0) {
+    s_vramBaseX = pageX0; s_vramBaseY = pageY0; s_vramCols = pageCols ? pageCols : 1; s_clutBaseY = clutY0;
+    if (s_nmodels) prepareMaps();
+}
+
 bool pm1Load(const uint8_t *image, uint32_t size) {
     s_img = image; s_size = size;
     if (!image || size < 32 || image[0] != 'R' || image[1] != 'P' || image[2] != 'A' || image[3] != 'K') return false;
@@ -120,7 +267,7 @@ bool pm1Load(const uint8_t *image, uint32_t size) {
         s_pos = pos->data + 4;
     }
     const Section *an = sec("ANIM");
-    s_anim = s_animBase = nullptr; s_animModel = 0;
+    s_anim = s_animBase = nullptr; s_animModel = 0; s_animFrames = 0; s_animNodes = 0;
     if (an && an->size >= 12) {
         s_animFrames = le16(an->data); s_animNodes = le16(an->data + 2); s_animModel = le16(an->data + 4);
         if (s_animFrames && s_animNodes <= 64 && an->size >= 12 + s_animNodes * 16)
@@ -130,100 +277,20 @@ bool pm1Load(const uint8_t *image, uint32_t size) {
     return s_h.nj && s_h.nv && s_h.nf;
 }
 
-/* P06 WP1: integer .pa1 channel evaluation.  The pack's rotations are already Q12 row-vector
- * matrices (the quaternion decode is build time), translations/scales are Q12.  The hierarchy
- * follows dcm.py's row-vector Si3d rule, then each palette matrix is transposed for the GTE. */
-inline int32_t qmul(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 12); }
-inline int32_t qdiv(int32_t a, int32_t) { return a; } /* p_acc is 1.0 in the ported player/boss rigs */
-
-void evalAnimation(unsigned frame) {
-    const Section *mj = sec("MJNT"), *pal = sec("MPAL");
-    const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
-    int32_t acc[64][3]; bool one[64];
-    frame %= s_animFrames ? s_animFrames : 1;
-    const unsigned f = frame;
-    const uint8_t *pool = s_anim + s_animNodes * 16;
-    for (unsigned j = 0; j < nj; j++) {
-        const uint8_t *je = mj->data + (s_h.fj + j) * 64;
-        const int parent = (int16_t)le16(je);
-        int32_t t[3] = {(int32_t)le32(je + 4), (int32_t)le32(je + 8), (int32_t)le32(je + 12)};
-        int32_t r[9]; for (int k = 0; k < 9; k++) r[k] = (int32_t)le32(je + 16 + 4 * k);
-        int32_t sc[3] = {(int32_t)le32(je + 52), (int32_t)le32(je + 56), (int32_t)le32(je + 60)};
-        if (s_anim && j < s_animNodes) {
-            const uint8_t *ch = s_anim + j * 16;
-            const unsigned tm = ch[0], rm = ch[1], sm = ch[2];
-            const uint32_t to = le32(ch + 4), ro = le32(ch + 8), so = le32(ch + 12);
-            for (int k = 0; k < 3; k++) {
-                if (tm == 0) { } else if (tm == 1) t[k] = 0;
-                else { const uint8_t *p = pool + to + (tm == 3 ? f : 0) * 12 + k * 4; t[k] = (int32_t)le32(p); }
-                if (sm == 0) { } else if (sm == 1) sc[k] = 4096;
-                else { const uint8_t *p = pool + so + (sm == 3 ? f : 0) * 12 + k * 4; sc[k] = (int32_t)le32(p); }
-            }
-            if (rm == 1) { for (int k = 0; k < 9; k++) r[k] = 0; r[0] = r[4] = r[8] = 4096; }
-            else if (rm >= 2) {
-                const uint8_t *p = pool + ro + (rm == 3 ? f : 0) * 18;
-                for (int k = 0; k < 9; k++) r[k] = (int16_t)le16(p + k * 2);
-            }
-        }
-        int32_t pw[12]; bool pone = true; int32_t pacc[3] = {4096, 4096, 4096};
-        if (parent >= 0 && (unsigned)parent < nj) {
-            for (int k = 0; k < 12; k++) pw[k] = s_world[parent][k];
-            pone = one[parent]; for (int k = 0; k < 3; k++) pacc[k] = acc[parent][k];
-        } else {
-            for (int k = 0; k < 12; k++) pw[k] = 0;
-            pw[0] = pw[4] = pw[8] = 4096;
-        }
-        int32_t loc[12];
-        for (int i = 0; i < 3; i++) {
-            int32_t n = s_h.shift >= 0 ? sc[i] : sc[i];
-            for (int k = 0; k < 3; k++) {
-                int32_t v = r[i * 3 + k];
-                if (pone) v = qmul(v, sc[i]);
-                else v = qmul(qmul(v, qmul(sc[i], pacc[i])), qdiv(4096, pacc[k]));
-                loc[i * 3 + k] = v;
-            }
-            loc[9 + i] = pone ? t[i] : qmul(t[i], pacc[i]);
-        }
-        /* world = local * parent (row vectors) */
-        int32_t w[12];
-        for (int i = 0; i < 3; i++)
-            for (int k = 0; k < 3; k++) {
-                int32_t sum = 0;
-                for (int m = 0; m < 3; m++) sum += qmul(loc[i * 3 + m], pw[m * 3 + k]);
-                w[i * 3 + k] = sum;
-            }
-        for (int k = 0; k < 3; k++) {
-            int32_t sum = pw[9 + k];
-            for (int m = 0; m < 3; m++) sum += qmul(loc[9 + m], pw[m * 3 + k]);
-            w[9 + k] = sum;
-        }
-        for (int k = 0; k < 12; k++) s_world[j][k] = w[k];
-        for (int k = 0; k < 3; k++) acc[j][k] = qmul(sc[k], pacc[k]);
-        bool unit = sc[0] == 4096 && sc[1] == 4096 && sc[2] == 4096;
-        one[j] = pone && unit;
-    }
-    for (unsigned p = 0; p < s_h.np && p < 64; p++) {
-        const uint8_t *pe = pal->data + (s_h.fp + p) * 8;
-        const unsigned kind = pe[0], joint = le16(pe + 2);
-        const int32_t *w = (kind == 0 && joint < nj) ? s_world[joint] : nullptr;
-        for (int i = 0; i < 3; i++)
-            for (int k = 0; k < 3; k++) s_palette[p][i * 3 + k] = w ? w[k * 3 + i] : (i == k ? 4096 : 0);
-        for (int k = 0; k < 3; k++) s_palette[p][9 + k] = w ? w[9 + k] : 0;
-    }
-}
-
 void pm1Upload() {
     const Section *tp = sec("MTPG"), *tc = sec("MTPL");
-    for (unsigned p = 0; p < s_npage && p < 8; p++) {
+    if (!tp || !tc) return;
+    for (unsigned p = 0; p < s_npage && p < 16; p++) {
         const uint8_t *src = tp->data + p * kPageBytes;
         g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(src),
                                {.pos = {{.x = (int16_t)s_pageX[p], .y = (int16_t)s_pageY[p]}},
                                 .size = {{.w = 64, .h = 256}}});
     }
-    for (unsigned p = 0; p < s_nclut && p < 8; p++) {
+    for (unsigned p = 0; p < s_nclut && p < 64; p++) {
         const uint8_t *src = tc->data + p * kClutBytes;
         g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(src),
-                               {.pos = {{.x = (int16_t)s_clutX[p], .y = 504}}, .size = {{.w = 16, .h = 1}}});
+                               {.pos = {{.x = (int16_t)s_clutX[p], .y = (int16_t)s_clutY[p]}},
+                                .size = {{.w = 16, .h = 1}}});
     }
 }
 
@@ -233,7 +300,6 @@ void pm1Select(unsigned model) {
     if (model >= s_nmodels) model = 0;
     s_h = s_models[model];
     s_anim = (s_animBase && model == s_animModel) ? s_animBase : nullptr;
-    if (!s_anim) { s_animFrames = 1; s_animNodes = 0; }
 }
 
 void pm1Draw(unsigned frame, int screenX, int screenY, int z) { pm1DrawModel(0, frame, screenX, screenY, z); }
@@ -248,78 +314,114 @@ void pm1DrawModel(unsigned model, unsigned frame, int screenX, int screenY, int 
     }
     const Section *pal = sec("MPAL"), *lim = sec("MLIM"), *vtx = sec("MVTX"), *fac = sec("MFAC"),
                   *mat = sec("MMAT"), *tex = sec("MTEX");
-    s_cx = screenX; s_cy = screenY; s_cz = z << 12;
+    s_cx = screenX; s_cy = screenY; s_cz = z << s_h.shift;
     write<Register::OFX>((uint32_t)(screenX + 160) << 16);
     write<Register::OFY>((uint32_t)(screenY + 120) << 16);
     write<Register::H>((uint32_t)kH);
+#if SR_LIMB_ASM
+    ChainFast cf;
+    chainFastBegin(cf);
+    SrLimbDrawArgs da;
+    da.arena = cf.arena;
+    da.ot = cf.ot;
+    da.used = cf.used;
+    da.cap = cf.cap;
+    da.prims = 0;
+    da.words = 0;
+#endif
+    unsigned lastPi = 0xffffffffu;
     for (unsigned li = 0; li < s_h.nl; li++) {
         const uint8_t *le = lim->data + (s_h.fl + li) * 16;
-        const unsigned pi = le16(le), fv = le16(le + 2), nv = le16(le + 4), ff = le16(le + 6), nf = le16(le + 8);
+        if (!le[12]) continue;  /* default visibility off (spin-ball / alt meshes) */
+        const unsigned pi = *(const uint16_t *)le;
+        const unsigned fv = *(const uint16_t *)(le + 2), nv = *(const uint16_t *)(le + 4);
+        const unsigned ff = *(const uint16_t *)(le + 6), nf = *(const uint16_t *)(le + 8);
         const unsigned material = le[10];
-        const uint8_t *pe = pal->data + (s_h.fp + pi) * 8;
-        if (pe[0] != 0) continue;
-        const unsigned joint = le16(pe + 2);
-        int32_t mm[12];
-        if (s_anim) { for (int i = 0; i < 12; i++) mm[i] = s_palette[pi][i]; }
-        else { const int32_t *jm = m + joint * 12; for (int i = 0; i < 12; i++) mm[i] = jm[i]; }
-        /* model packs store positions scaled 2^shift; matrices are pre-divided by 2^shift */
-        mm[11] += s_cz;
-        gteLoad(mm);
+        if (pi != lastPi) {
+            const uint8_t *pe = pal->data + (s_h.fp + pi) * 8;
+            if (pe[0] != 0) continue;
+            const unsigned joint = *(const uint16_t *)(pe + 2);
+            const int32_t *jm = !s_pos ? s_palette[pi] : (m + joint * 12);
+            gteLoad(jm, s_h.shift, s_cz);
+            lastPi = pi;
+        }
         const uint8_t *me = mat->data + (s_h.fm + material) * 28;
         const unsigned ti = le16(me);
+        const uint16_t mflags = le16(me + 2);
         if (ti >= s_h.nt) continue;
         const uint8_t *te = tex->data + (s_h.ft + ti) * 12;
-        const unsigned page = s_pageMap[te[0]], cl = s_clutMap[le16(te + 2)];
-        const int tw = le16(te + 8), th = le16(te + 10), tx = le16(te + 4), ty = le16(te + 6);
-        const uint32_t pageAttr = texpage(page), clutAddr = clut(cl);
+        const int16_t page = s_pageMap[te[0]], cl = s_clutMap[le16(te + 2)];
+        if (page < 0 || cl < 0) continue;
+        const uint32_t pageHi = texpageAttr((unsigned)page) << 16;
+        const uint32_t clutHi = clutAttr((unsigned)cl) << 16;
         const uint8_t *baseV = vtx->data + (s_h.fv + fv) * 20;
+        const unsigned countV = nv > 64 ? 64 : nv;
+        const bool cullBack = (mflags & kMfCullBack) != 0;
+        const bool cullFront = (mflags & kMfCullFront) != 0;
+        const unsigned cullMode = (cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u);
 #if SR_LIMB_ASM
-        srLimbTransform(s_rec, baseV, nv);
+        da.verts = baseV;
+        da.faces = fac->data + (s_h.ff + ff) * 8;
+        da.nv = countV;
+        da.nf = nf;
+        da.pageHi = pageHi;
+        da.clutHi = clutHi;
+        da.cullMode = cullMode;
+        srLimbDraw(&da);
 #else
-        for (unsigned k = 0; k < nv; k++) {
+        for (unsigned k = 0; k < countV; k++) {
             const uint8_t *vk = baseV + k * 20;
             write<Register::VXY0>((uint32_t)le16(vk) | ((uint32_t)le16(vk + 2) << 16));
             write<Register::VZ0>(le16(vk + 4));
+            asm volatile("nop\nnop" ::: "memory");
             Kernels::rtps();
-            asm volatile("nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop;nop" ::: "memory");
             s_rec[k].sxy = (int32_t)readRaw<Register::SXY2>();
-            s_rec[k].sz = (int32_t)readRaw<Register::SZ2>();
+            s_rec[k].sz = (int32_t)(uint16_t)readRaw<Register::SZ3>();
+            s_uv[k] = le16(vk + 14);
         }
-#endif
         for (unsigned fi = 0; fi < nf; fi++) {
             const uint8_t *fe = fac->data + (s_h.ff + ff + fi) * 8;
-            const unsigned kind = fe[0];
-            const unsigned idx[4] = {fe[4], fe[5], fe[6], fe[7]};
-            const unsigned n = kind == 4 ? 4 : 3;
-            if (!srFaceClip(s_rec, fe + 4, n)) continue;
-            const uint8_t *v0 = baseV + idx[0] * 20;
-            const uint8_t *v1 = baseV + idx[1] * 20;
-            const uint8_t *v2 = baseV + idx[2] * 20;
-            const uint8_t *v3 = n == 4 ? baseV + idx[3] * 20 : nullptr;
-            const int sz0 = s_rec[idx[0]].sz, sz1 = s_rec[idx[1]].sz, sz2 = s_rec[idx[2]].sz;
-            int dz = (sz0 + sz1 + sz2) / 3;
-            int b = 900 - (dz >> 16) * 2;
-            if (b < 128) b = 128; if (b > 900) b = 900;
-            const int b0 = b;
-            auto texuv = [&](const uint8_t *vv) {
-                return uv((uint32_t)((int32_t)(int16_t)le16(vv + 16) * tw >> 11) + tx,
-                          (uint32_t)((int32_t)(int16_t)le16(vv + 18) * th >> 11) + ty);
-            };
-            auto emit3 = [&](const uint8_t *a, const uint8_t *b, const uint8_t *c, int ri0, int ri1, int ri2) {
-                uint32_t *p = chainPrim(7, b0);
-                if (!p) return;
-                p[0] = 0x24808080u;
-                p[1] = s_rec[ri0].sxy; p[2] = clutuv(clutAddr, texuv(a) & 0xff, (texuv(a) >> 8) & 0xff);
-                p[3] = s_rec[ri1].sxy; p[4] = (pageAttr << 16) | texuv(b);
-                p[5] = s_rec[ri2].sxy; p[6] = texuv(c);
-            };
+            const unsigned n = fe[0] == 4 ? 4 : 3;
+            const unsigned i0 = fe[4], i1 = fe[5], i2 = fe[6];
+            if (s_rec[i0].sz < 16 || s_rec[i1].sz < 16 || s_rec[i2].sz < 16) continue;
+            const int32_t sxy0 = s_rec[i0].sxy, sxy1 = s_rec[i1].sxy, sxy2 = s_rec[i2].sxy;
+            if (cullMode) {
+                const int x0 = (int16_t)sxy0, y0 = sxy0 >> 16;
+                const int x1 = (int16_t)sxy1, y1 = sxy1 >> 16;
+                const int x2 = (int16_t)sxy2, y2 = sxy2 >> 16;
+                const int cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+                if (cullMode == 1 && cross >= 0) continue;
+                if (cullMode == 2 && cross <= 0) continue;
+            }
+            const unsigned i3 = (n == 4) ? fe[7] : i2;
+            if (n == 4 && s_rec[i3].sz < 16) continue;
+            int dz = (s_rec[i0].sz + s_rec[i1].sz + s_rec[i2].sz + s_rec[i3].sz) >> 2;
+            int b = 128 + (dz >> 7);
+            if (b < 128) b = 128; else if (b > 900) b = 900;
             if (n == 4) {
-                emit3(v0, v1, v2, idx[0], idx[1], idx[2]);
-                emit3(v1, v2, v3, idx[1], idx[2], idx[3]);
+                uint32_t *p = chainPrim(9, b);
+                if (!p) break;
+                p[0] = 0x2C808080u;
+                p[1] = (uint32_t)sxy0;          p[2] = clutHi | s_uv[i0];
+                p[3] = (uint32_t)sxy1;          p[4] = pageHi | s_uv[i1];
+                p[5] = (uint32_t)s_rec[i3].sxy; p[6] = s_uv[i3];
+                p[7] = (uint32_t)sxy2;          p[8] = s_uv[i2];
             } else {
-                emit3(v0, v1, v2, idx[0], idx[1], idx[2]);
+                uint32_t *p = chainPrim(7, b);
+                if (!p) break;
+                p[0] = 0x24808080u;
+                p[1] = (uint32_t)sxy0; p[2] = clutHi | s_uv[i0];
+                p[3] = (uint32_t)sxy1; p[4] = pageHi | s_uv[i1];
+                p[5] = (uint32_t)sxy2; p[6] = s_uv[i2];
             }
         }
+#endif
     }
+#if SR_LIMB_ASM
+    cf.used = da.used;
+    cf.prims = da.prims;
+    cf.words = da.words;
+    chainFastEnd(cf);
+#endif
 }
 }  // namespace sr

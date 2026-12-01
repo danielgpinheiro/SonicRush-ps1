@@ -40,7 +40,11 @@ struct Pose {
 uint8_t s_poses[8 + sr::kBenchPoses * kPoseBytes];
 #if SR_STAGE_BENCH
 /* one CD read: BNCH v1 holds the three stripped stage packs, POSES, BAC metadata and the eight BAC pages */
+#if SR_MODEL_BENCH
+constexpr uint32_t kBenchPackCap = 1056u * 1024u;
+#else
 constexpr uint32_t kBenchPackCap = 1280u * 1024u;
+#endif
 uint8_t s_benchPack[kBenchPackCap] __attribute__((aligned(64)));
 uint32_t s_benchPackSize;
 sr::StagePack s_stages[kStages];
@@ -165,13 +169,19 @@ bool benchStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd, psyq
     const Item poses = item("POSES");
     const Item z11 = item("Z11"), z21 = item("Z21"), z41 = item("Z41");
     const Item bcmh = item("BCMH"), bcim = item("BCIM"), bcpl = item("BCPL"), pgid = item("PGID"), bcpg = item("BCPG");
-    if (!poses.data || !z11.data || !z21.data || !z41.data || !bcmh.data || !bcim.data || !bcpl.data || !pgid.data ||
-        !bcpg.data ||
-        !sr::stageParse(s_stages[0], z11.data, z11.size) || !sr::stageParse(s_stages[1], z21.data, z21.size) ||
-        !sr::stageParse(s_stages[2], z41.data, z41.size) ||
+    if (!poses.data || !z11.data || !bcmh.data || !bcim.data || !bcpl.data || !pgid.data || !bcpg.data ||
+        !sr::stageParse(s_stages[0], z11.data, z11.size) ||
         !sr::bacStartMem(bcmh.data, bcmh.size, bcim.data, bcim.size, bcpl.data, bcpl.size, pgid.data, pgid.size,
                          bcpg.data, bcpg.size))
         return false;
+    if (z21.data && sr::stageParse(s_stages[1], z21.data, z21.size)) {
+    } else {
+        s_stages[1] = s_stages[0];
+    }
+    if (z41.data && sr::stageParse(s_stages[2], z41.data, z41.size)) {
+    } else {
+        s_stages[2] = s_stages[0];
+    }
     if (poses.size > sizeof(s_poses)) return false;
     for (uint32_t i = 0; i < poses.size; i++) s_poses[i] = poses.data[i];
     const uint32_t got = poses.size;

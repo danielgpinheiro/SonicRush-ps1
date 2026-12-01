@@ -60,6 +60,12 @@ endif
 ifeq ($(BOSSF),1)
 KIND := bossf
 endif
+ifeq ($(Z11M),1)
+KIND := z11m
+endif
+ifeq ($(Z11MLOD),1)
+KIND := z11mlod
+endif
 
 OUT := $(ROOT)/build/ps1/$(KIND)
 STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nogit)$(shell test -n "$$(git -C $(ROOT) status --porcelain -- ps1 tools/ps1 2>/dev/null)" && echo +)

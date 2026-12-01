@@ -95,11 +95,12 @@ def _alpha(pixel: int, fmt: int) -> int:
 
 
 def _rgb555(pixel: int, fmt: int) -> tuple[int, int, int]:
-    if fmt == 1:  # RGB565
-        return (pixel >> 11) & 0x1F, (pixel >> 5) & 0x3F, pixel & 0x1F
-    if fmt == 2:  # ARGB4444
+    if fmt == 1:  # Dreamcast PVR RGB565
+        return (pixel >> 11) & 0x1F, (pixel >> 6) & 0x1F, pixel & 0x1F
+    if fmt == 2:  # Dreamcast PVR ARGB4444
         return ((pixel >> 8) & 0xF) * 2, ((pixel >> 4) & 0xF) * 2, (pixel & 0xF) * 2
-    return pixel & 0x1F, (pixel >> 5) & 0x1F, (pixel >> 10) & 0x1F
+    # Dreamcast PVR ARGB1555: A=15, R=10..14, G=5..9, B=0..4
+    return (pixel >> 10) & 0x1F, (pixel >> 5) & 0x1F, pixel & 0x1F
 
 
 def _median_cut(hist: dict, count: int) -> list[tuple[int, int, int]]:
@@ -146,7 +147,7 @@ def quantize(pixels: list[int], fmt: int) -> tuple[list[int], list[int]]:
         chosen = sorted(hist)
     else:
         chosen = _median_cut(hist, 15)
-    colours = [_bgr555(*c) for c in chosen]
+    colours = [0x0000] + [_bgr555(*c) for c in chosen]
     colours += [0x0000] * (16 - len(colours))
     if len(hist) <= 15:
         index = {c: i + 1 for i, c in enumerate(chosen)}

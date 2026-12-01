@@ -29,6 +29,8 @@ model) FLAGS="MODEL_BENCH=1" ;;
 modeltest) FLAGS="MODEL_BENCH=1 TEST=1" ;;
 boss1) FLAGS="MODEL_BENCH=1 BOSS=1" ;;
 bossf) FLAGS="MODEL_BENCH=1 BOSSF=1" ;;
+z11m) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11M=1" ;;
+z11mlod) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11MLOD=1" ;;
 benchc) FLAGS="STAGE_BENCH=1 STAGE_ASM=0" ;;
 perfdbg) FLAGS="PERF=1 DEBUG_OVERLAY=1" ;;
 *) echo "mkdisc.sh: unknown kind $KIND" >&2; exit 4 ;;
@@ -38,7 +40,7 @@ OUT=build/ps1/$KIND
 ISO=$OUT/iso
 mkdir -p "$ISO"
 
-if ! make -s --no-print-directory -C ps1 $FLAGS >"$OUT/make.log" 2>&1; then
+if ! make -s --no-print-directory -C ps1 $FLAGS LIMB_ASM="${LIMB_ASM:-1}" >"$OUT/make.log" 2>&1; then
     echo "mkdisc.sh: build failed:" >&2
     grep -E 'error|Error' -A4 "$OUT/make.log" | head -40 >&2
     exit 1
@@ -65,12 +67,21 @@ if [ "$KIND" = pakt ]; then
     cp build/ps1/packs/z11.PAK "$ISO/Z11.PAK"
     PAK_LINE="<file name=\"Z11.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z11.PAK\" date=\"$DATE\"/>"
 fi
-if [ "$KIND" = bench ] || [ "$KIND" = benchc ]; then
+if [ "$KIND" = bench ] || [ "$KIND" = benchc ] || [ "$KIND" = z11m ] || [ "$KIND" = z11mlod ]; then
     [ -f build/ps1/packs/BAC.PAK ] || {
         echo "mkdisc.sh: build/ps1/packs/BAC.PAK is missing; run tools/ps1/rushconv/cli.py all" >&2; exit 1; }
     python3 -I tools/ps1/bench_poses.py "$ISO/POSES.BIN"
-    python3 -I tools/ps1/bench_pack.py build/ps1/packs build/ps1/packs/BAC.PAK "$ISO/BENCH.PAK" "$ISO/POSES.BIN" >/dev/null
+    BPFLAG=""; [ "$KIND" = z11m ] || [ "$KIND" = z11mlod ] && BPFLAG="--z11-only"
+    python3 -I tools/ps1/bench_pack.py $BPFLAG build/ps1/packs build/ps1/packs/BAC.PAK "$ISO/BENCH.PAK" "$ISO/POSES.BIN" >/dev/null
     PAK_LINE="<file name=\"BENCH.PAK\" type=\"data\" source=\"$ROOT/$ISO/BENCH.PAK\" date=\"$DATE\"/>"
+fi
+if [ "$KIND" = z11m ] || [ "$KIND" = z11mlod ]; then
+    [ -f build/ps1/packs/MODELS.PAK ] || { echo "mkdisc.sh: MODELS.PAK missing" >&2; exit 1; }
+    ZMOD=son; [ "$KIND" = z11mlod ] && ZMOD=son_lod
+    python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --model "$ZMOD" \
+        --anim "$ROOT/build/dreamcast/models/narc__player_lz7__son.dca:com_walk1:$ZMOD" >/dev/null
+    PAK_LINE="$PAK_LINE
+<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
 fi
 if [ "$KIND" = boss1 ] || [ "$KIND" = bossf ]; then
     [ -f build/ps1/packs/MODELS.PAK ] || { echo "mkdisc.sh: MODELS.PAK missing" >&2; exit 1; }

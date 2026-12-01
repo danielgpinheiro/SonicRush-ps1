@@ -4,6 +4,7 @@
 namespace psyqo { class CDRomDevice; class GPU; }
 namespace sr {
 bool pm1Load(const uint8_t *image, uint32_t size);
+void pm1SetVramBase(uint16_t pageX0, uint16_t pageY0, uint16_t pageCols, uint16_t clutY0);
 void pm1Upload();
 unsigned pm1Models();
 void pm1Select(unsigned model);
