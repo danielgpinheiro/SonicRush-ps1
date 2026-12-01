@@ -187,6 +187,126 @@ def _entries(eve: dict, sid: str) -> dict:
             "decor_prefix": prefix(dc_counts)}
 
 
+def supertiles(blocks: bytes, page: bytes) -> tuple[bytes, bytes, bytes, bytes, bytes, dict]:
+    """Pack frequent 2x2 char quads into aligned SPRT_16 slots and rewrite the blocks.
+
+    Returns (BLKS, page, SPR1 flags, isEmpty, isOpaque, stats).  A block is 64
+    u16 tiles (8x8); a quad is one of its 16 2x2 cells.  Only quads whose four
+    tiles share the flip/palette bits are packed.  Chars used outside a chosen
+    quad get one loose copy; the page always has at most 1,024 chars.
+    """
+    if len(blocks) % 128 or len(page) != 65536:
+        raise ValueError("supertiles: bad block or page size")
+    nblocks = len(blocks) // 128
+    words = [list(struct.unpack_from("<64H", blocks, b * 128)) for b in range(nblocks)]
+    quads: dict[tuple, int] = {}
+    for block in words:
+        for y in range(4):
+            for x in range(4):
+                i = (y * 2) * 8 + x * 2
+                ws = (block[i], block[i + 1], block[i + 8], block[i + 9])
+                if any((w & 0x3FF) >= 1024 for w in ws):
+                    continue
+                if len({w >> 10 for w in ws}) != 1:
+                    continue
+                quads[tuple(ws)] = quads.get(tuple(ws), 0) + 1
+    ranked = sorted(quads.items(), key=lambda e: (-e[1], e[0]))
+    # Pack the most frequent quads while 4*Q + uncovered chars fits 1,024.
+    chosen = []
+    for key, _count in ranked:
+        if 4 * (len(chosen) + 1) > 1024:
+            break
+        chosen.append(key)
+    while True:
+        packed = {key: i for i, key in enumerate(chosen)}
+        covered = set()
+        for block in words:
+            for y in range(4):
+                for x in range(4):
+                    i = (y * 2) * 8 + x * 2
+                    key = (block[i], block[i + 1], block[i + 8], block[i + 9])
+                    if key in packed:
+                        covered.update(key)
+        loose = []
+        for block in words:
+            for w in block:
+                ch = w & 0x3FF
+                if ch < 1024 and ch not in covered and ch not in loose:
+                    loose.append(ch)
+        if 4 * len(chosen) + len(loose) <= 1024:
+            break
+        if not chosen:
+            loose = sorted({w & 0x3FF for block in words for w in block if (w & 0x3FF) < 1024})
+            break
+        chosen.pop()
+    packed = {key: i for i, key in enumerate(chosen)}
+    new_page = bytearray(65536)
+    new_id: dict[tuple, int] = {}
+    char_map: dict[int, int] = {}
+    for key, slot in packed.items():
+        sx, sy = (slot % 16) * 2, (slot // 16) * 2
+        base = sy * 32 + sx
+        for k, ch in enumerate(key):
+            dx, dy = k % 2, k // 2
+            dst = base + (dx + dy * 32)
+            src = (ch & 0x3FF) * 64
+            new_page[dst * 64:(dst + 1) * 64] = page[src:src + 64]
+            char_map[ch & 0x3FF] = dst
+        new_id[key] = base
+    # loose chars into the remaining char slots (single cells, any position)
+    occupied = set()
+    for key in packed:
+        slot = packed[key]
+        sx, sy = (slot % 16) * 2, (slot // 16) * 2
+        base = sy * 32 + sx
+        occupied.update((base, base + 1, base + 32, base + 33))
+    loose_map: dict[int, int] = {}
+    free = [i for i in range(1024) if i not in occupied]
+    loose_chars = []
+    for block in words:
+        for w in block:
+            ch = w & 0x3FF
+            if ch < 1024 and ch not in covered and ch not in loose_chars:
+                loose_chars.append(ch)
+    if len(free) < len(loose_chars):
+        raise ValueError("supertiles: no room for loose chars")
+    for ch, slot in zip(loose_chars, free):
+        loose_map[ch] = slot
+        char_map[ch] = slot
+        new_page[slot * 64:(slot + 1) * 64] = page[ch * 64:(ch + 1) * 64]
+    # rewrite tiles
+    spr = bytearray()
+    for block in words:
+        flags = 0
+        for y in range(4):
+            for x in range(4):
+                i = (y * 2) * 8 + x * 2
+                key = (block[i], block[i + 1], block[i + 8], block[i + 9])
+                if key in packed:
+                    base = new_id[key]
+                    high = block[i] & 0xFC00
+                    block[i], block[i + 1] = base | high, (base + 1) | high
+                    block[i + 8], block[i + 9] = (base + 32) | high, (base + 33) | high
+                    flags |= 1 << (y * 4 + x)
+                else:
+                    for j in (i, i + 1, i + 8, i + 9):
+                        ch = block[j] & 0x3FF
+                        if ch in char_map:
+                            block[j] = (block[j] & 0xFC00) | char_map[ch]
+        spr += struct.pack("<H", flags)
+    empty = bytearray(128)
+    opaque = bytearray(128)
+    for ch in range(1024):
+        cell = new_page[ch * 64:(ch + 1) * 64]
+        if not any(cell):
+            empty[ch >> 3] |= 1 << (ch & 7)
+        if all(cell):
+            opaque[ch >> 3] |= 1 << (ch & 7)
+    out = b"".join(struct.pack("<64H", *block) for block in words)
+    return (out, bytes(new_page), bytes(spr), bytes(empty), bytes(opaque),
+            {"quads": len(packed), "loose": len(loose_chars)})
+
+
 def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
     """Convert one stage from the extracted ROM tree; returns RPAK sections."""
     stage, zone, act, known = slot_for(sid)
@@ -222,7 +342,9 @@ def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
     decor = b"".join(struct.pack("<HHHH", x, y, typ, 0) for _r, x, y, typ in placements["decor"])
 
     uploads = [CHR_RECT, PAL_RECT]
-    tail: list[tuple[str, bytes]] = [("CLUT", ps1_palette(m["pl"])), ("CHR0", m["ch"])]
+    blks, chr0, spr1, empty, opaque, st = supertiles(m["bk"], m["ch"])
+    tail: list[tuple[str, bytes]] = [("CLUT", ps1_palette(m["pl"])), ("CHR0", chr0),
+                                     ("CHRE", empty), ("CHRO", opaque)]
     bg_sections: list[tuple[str, bytes]] = []
     if e["bbg"] is not None:
         bg_sections = bg.sections(e["bbg"], [raw for _name, raw in e["extra_bbg"]])
@@ -235,7 +357,8 @@ def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
 
     return [
         ("INFO", info),
-        ("BLKS", m["bk"]),
+        ("BLKS", blks),
+        ("SPR1", spr1),
         ("LAYA", m["a"]),
         ("LAYB", m["b"]),
         ("COLH", m["df"]),

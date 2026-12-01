@@ -178,8 +178,8 @@ def _check_bg_palette(tag: str, pal: bytes) -> None:
 def check_pack(sid: str, rom: Path, image: bytes) -> dict:
     p = pak.parse(image)
     tags = [s["tag"] for s in p["sections"]]
-    core = ["INFO", "BLKS", "LAYA", "LAYB", "COLH", "COLA", "COLX", "SPLT", "OBJS", "OBJR",
-            "RNGS", "RNGR", "DECO", "DECR"]
+    core = ["INFO", "BLKS", "SPR1", "LAYA", "LAYB", "COLH", "COLA", "COLX", "SPLT", "OBJS",
+            "OBJR", "RNGS", "RNGR", "DECO", "DECR"]
     has_bg = "BGPT" in tags
     if tags[:len(core)] != core:
         raise ValueError("%s: section order does not start with %s" % (sid, core))
@@ -189,9 +189,9 @@ def check_pack(sid: str, rom: Path, image: bytes) -> dict:
         if tags[pos:pos + len(middle)] != middle:
             raise ValueError("%s: background section order is wrong" % sid)
         pos += len(middle)
-        if tags[pos:] != ["VRAM", "CLUT", "CHR0", "BGPL", "BGCH"]:
+        if tags[pos:] != ["VRAM", "CLUT", "CHR0", "CHRE", "CHRO", "BGPL", "BGCH"]:
             raise ValueError("%s: upload section order is wrong: %s" % (sid, tags[pos:]))
-    elif tags[pos:] != ["VRAM", "CLUT", "CHR0"]:
+    elif tags[pos:] != ["VRAM", "CLUT", "CHR0", "CHRE", "CHRO"]:
         raise ValueError("%s: upload section order is wrong: %s" % (sid, tags[pos:]))
     sec = p["by_tag"]
     m = stage.load_map(rom, sid)
@@ -208,6 +208,23 @@ def check_pack(sid: str, rom: Path, image: bytes) -> dict:
         raise ValueError("%s: block count does not match the block set" % sid)
     if nchars != 1024 or len(sec["CHR0"]["data"]) != 65536:
         raise ValueError("%s: char page is not 1024 chars x 64 bytes" % sid)
+    if len(sec["SPR1"]["data"]) != nblocks * 2 or len(sec["CHRE"]["data"]) != 128 \
+            or len(sec["CHRO"]["data"]) != 128:
+        raise ValueError("%s: supertile or opacity section size is wrong" % sid)
+    blocks = sec["BLKS"]["data"]
+    for b in range(nblocks):
+        flags = struct.unpack_from("<H", sec["SPR1"]["data"], b * 2)[0]
+        words = struct.unpack_from("<64H", blocks, b * 128)
+        for bit in range(16):
+            if not flags & (1 << bit):
+                continue
+            i = ((bit // 4) * 2) * 8 + (bit % 4) * 2
+            ws = (words[i], words[i + 1], words[i + 8], words[i + 9])
+            low = [w & 0x3FF for w in ws]
+            base = low[0]
+            if len({w >> 10 for w in ws}) != 1 or base & 1 or base % 64 >= 32 \
+                    or low[1] != base + 1 or low[2] != base + 32 or low[3] != base + 33:
+                raise ValueError("%s: block %d SPR1 bit %d is not a 2x2 quad" % (sid, b, bit))
     if map_w != w * 64 or map_h != h * 64:
         raise ValueError("%s: INFO pixel size is wrong" % sid)
     if sec["LAYA"]["data"] != m["a"] or sec["LAYB"]["data"] != m["b"]:
