@@ -142,7 +142,7 @@ def prefix(counts: list[int]) -> bytes:
     return struct.pack("<%dI" % len(starts), *starts)
 
 
-def ps1_palette(pl: bytes) -> bytes:
+def ps1_palette(pl: bytes, tint: tuple[int, int, int] | None = None) -> bytes:
     """BGR555 -> PS1 BGR555 with the STP policy the brief fixes.
 
     Index 0 stays 0x0000 (transparent).  Every other entry is opaque: bit 15
@@ -154,7 +154,16 @@ def ps1_palette(pl: bytes) -> bytes:
     out = []
     for i in range(256):
         colour = struct.unpack_from("<H", pl, i * 2)[0] & 0x7FFF
-        out.append(0x0000 if i == 0 else (colour | 0x8000))
+        if i == 0:
+            out.append(0x0000)
+            continue
+        if tint is not None:
+            r, g, b = colour & 0x1F, (colour >> 5) & 0x1F, (colour >> 10) & 0x1F
+            r = max(0, min(31, r + tint[0]))
+            g = max(0, min(31, g + tint[1]))
+            b = max(0, min(31, b + tint[2]))
+            colour = r | (g << 5) | (b << 10)
+        out.append(colour | 0x8000)
     return struct.pack("<256H", *out)
 
 
@@ -344,6 +353,8 @@ def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
     uploads = [CHR_RECT, PAL_RECT]
     blks, chr0, spr1, empty, opaque, st = supertiles(m["bk"], m["ch"])
     tail: list[tuple[str, bytes]] = [("CLUT", ps1_palette(m["pl"])), ("CHR0", chr0),
+    tint = (-10, -1, 0) if zone == 1 else None   # the brief's Water Palace CLUT tint
+    tail: list[tuple[str, bytes]] = [("CLUT", ps1_palette(m["pl"], tint)), ("CHR0", chr0),
                                      ("CHRE", empty), ("CHRO", opaque)]
     bg_sections: list[tuple[str, bytes]] = []
     if e["bbg"] is not None:

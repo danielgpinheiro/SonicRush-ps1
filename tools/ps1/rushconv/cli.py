@@ -40,9 +40,10 @@ def _rom_sha1(rom: Path) -> str | None:
 
 
 def write_manifest(out: Path, rom: Path, packs: list[dict], seconds: float,
+def write_manifest(out: Path, rom: Path, packs: list[dict],
                    assets: dict | None = None) -> dict:
     man = {"magic": "RPAK-MANIFEST", "version": 1, "rom_sha1": _rom_sha1(rom),
-           "packs": packs, "seconds": round(seconds, 2)}
+           "packs": packs}
     if assets:
         man["assets"] = assets
     (out / MANIFEST).write_text(json.dumps(man, indent=1) + "\n")
@@ -108,7 +109,8 @@ def cmd_all(args) -> int:
                                             sum(v["bytes"] for k, v in sfx.items()
                                                 if isinstance(v, dict))))
     man = write_manifest(out, rom, packs, time.time() - t0, assets)
-    print("rushconv: %d packs, %.1f s, manifest %s" % (len(packs), man["seconds"], out / MANIFEST))
+    man = write_manifest(out, rom, packs, assets)
+    print("rushconv: %d packs, %.1f s, manifest %s" % (len(packs), time.time() - t0, out / MANIFEST))
     return 0
 
 
