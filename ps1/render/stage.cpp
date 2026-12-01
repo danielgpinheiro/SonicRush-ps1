@@ -34,13 +34,16 @@ static uint8_t s_bgRun[kBgCacheMax];
 static const uint8_t *s_bgRunMap;
 static unsigned s_bgRunTiles;
 
-/* P05: static 64x64 block prim templates, relocated per frame.  A miss rebuilds one block. */
-constexpr unsigned kBlkCacheSlots = 64;
-constexpr unsigned kBlkMaxWords = 64 * 14;
-static uint32_t s_blkWords[kBlkCacheSlots][kBlkMaxWords];
-static uint16_t s_blkId[kBlkCacheSlots];
-static uint16_t s_blkCount[kBlkCacheSlots];
-static uint8_t s_blkValid[kBlkCacheSlots];
+/* P05b: one 64x64 8bpp texture per block, composed from the resident CHR0 page and uploaded once.
+ * The layer pass then queues one variable-size sprite (plus its texture-page command) per block. */
+constexpr unsigned kVramSlots = 32;
+constexpr unsigned kVramPageX = 768;
+constexpr uint32_t kVramPage0 = 0xE1000000u | (kVramPageX / 64u) | (1u << 7); /* 8bpp */
+constexpr uint32_t kVramPage1 = kVramPage0 | (1u << 4);                       /* y 256 */
+static uint16_t s_texKey[kVramSlots]; /* 0 = empty, else block id + 1 */
+static uint8_t s_texNext;
+static uint8_t s_texPix[64 * 64] __attribute__((aligned(4)));
+static uint16_t s_texWords[64 * 32] __attribute__((aligned(4)));
 
 inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 inline uint32_t le32(const uint8_t *p) {
@@ -338,7 +341,8 @@ bool stageParse(StagePack &out, const uint8_t *image, uint32_t size) {
 
 bool stageUpload(StagePack &pack) {
     s_bgRunMap = nullptr; /* a reloaded pack may land at the same address */
-    for (unsigned i = 0; i < kBlkCacheSlots; i++) s_blkValid[i] = 0;
+    for (unsigned i = 0; i < kVramSlots; i++) s_texKey[i] = 0;
+    s_texNext = 0;
     const StageSection *vram = stageSection(pack, "VRAM");
     if (!vram || (vram->size % 16)) return false;
     for (uint32_t off = 0; off + 16 <= vram->size; off += 16) {
@@ -376,13 +380,64 @@ extern "C" unsigned srStageBlockFallback(const StagePack *pack, unsigned blockId
     return pack ? stageBlockC(*pack, blockId, baseX, baseY, out, maxWords) : 0;
 }
 
+static unsigned texFind(unsigned id) {
+    for (unsigned i = 0; i < kVramSlots; i++)
+        if (s_texKey[i] == (uint16_t)(id + 1)) return i;
+    return kVramSlots;
+}
+
+static unsigned texAlloc(unsigned id) {
+    for (unsigned i = 0; i < kVramSlots; i++)
+        if (!s_texKey[i]) { s_texKey[i] = (uint16_t)(id + 1); return i; }
+    const unsigned i = s_texNext++ & (kVramSlots - 1);
+    s_texKey[i] = (uint16_t)(id + 1);
+    return i;
+}
+
+/* Compose the block from the pack's CHR0 page (PS1 256-byte rows) and upload it as a 64x64 8bpp
+ * texture.  Two pixels share one VRAM word, matching the page format CHR0 already uses. */
+static bool texUploadBlock(const StagePack &pack, unsigned id, unsigned slot) {
+    const StageSection *blk = stageSection(pack, "BLKS");
+    const StageSection *chr = stageSection(pack, "CHR0");
+    if (!blk || !chr || chr->size < 65536 || id * 128u + 128u > blk->size) return false;
+    const uint8_t *tiles = blk->data + id * 128;
+    const uint8_t *chrPage = chr->data;
+    for (unsigned i = 0; i < 64 * 64; i++) s_texPix[i] = 0;
+    for (unsigned ty = 0; ty < 8; ty++) {
+        for (unsigned tx = 0; tx < 8; tx++) {
+            const uint16_t w = le16(tiles + (ty * 8 + tx) * 2);
+            const unsigned ch = w & 0x3FF;
+            if (emptyChar(ch)) continue;
+            const bool hf = (w & 0x400) != 0, vf = (w & 0x800) != 0;
+            const uint8_t *src = chrPage + (ch / 32) * 8 * 256 + (ch % 32) * 8;
+            for (unsigned py = 0; py < 8; py++) {
+                const unsigned sy = vf ? 7 - py : py;
+                for (unsigned px = 0; px < 8; px++) {
+                    const unsigned sx = hf ? 7 - px : px;
+                    s_texPix[(ty * 8 + py) * 64 + tx * 8 + px] = src[sy * 256 + sx];
+                }
+            }
+        }
+    }
+    for (unsigned i = 0; i < 2048; i++)
+        s_texWords[i] = (uint16_t)(s_texPix[i * 2] | (s_texPix[i * 2 + 1] << 8));
+    const unsigned page = slot >> 4, cell = slot & 15;
+    const int x = (int)kVramPageX + (int)(cell & 3) * 32;
+    const int y = (int)page * 256 + (int)(cell >> 2) * 64;
+    g_ps1GPU->uploadToVRAM(s_texWords,
+                           {.pos = {{.x = (int16_t)x, .y = (int16_t)y}},
+                            .size = {{.w = 32, .h = 64}}});
+    return true;
+}
+
 void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
     g_srBenchLayerBlocks = 0;
     g_srBenchLayerWords = 0;
-    if (uint32_t *tp = chainPrim(1, 980)) *tp = kStageTexpage;
     drawBg(pack, camX, camY, frame);
     const StageSection *la = stageSection(pack, "LAYA");
     const StageSection *lb = stageSection(pack, "LAYB");
+    unsigned ids[64];
+    unsigned nids = 0;
     for (int layer = 0; layer < 2; layer++) {
         const StageSection *map = layer ? la : lb;
         if (!map || map->size < 4) continue;
@@ -396,56 +451,45 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
                 if (!id) continue;
                 const int baseX = bx * 64 - camX, baseY = by * 64 - camY;
                 if (baseX >= kScreenW || baseY >= kScreenH || baseX + 64 <= 0 || baseY + 64 <= 0) continue;
-                const unsigned slot = id & (kBlkCacheSlots - 1);
-                if (!s_blkValid[slot] || s_blkId[slot] != id) {
-                    /* STAGE_ASM=1 is not wired to an asm walker yet; both builds use the C reference. */
-                    s_blkCount[slot] = (uint16_t)stageBlockC(pack, id, 0, 0, s_blkWords[slot], kBlkMaxWords);
-                    s_blkId[slot] = (uint16_t)id;
-                    s_blkValid[slot] = 1;
+                bool known = false;
+                for (unsigned k = 0; k < nids; k++) if (ids[k] == id) { known = true; break; }
+                if (!known && nids < 64) ids[nids++] = id;
+            }
+        }
+    }
+    /* Warm every visible block before the layer list; the upload is blocking and happens only on a
+     * stage change or when scrolling reveals a block. */
+    for (unsigned k = 0; k < nids; k++) {
+        if (texFind(ids[k]) != kVramSlots) continue;
+        const unsigned slot = texAlloc(ids[k]);
+        if (!texUploadBlock(pack, ids[k], slot)) s_texKey[slot] = 0;
+    }
+    for (int layer = 0; layer < 2; layer++) {
+        const StageSection *map = layer ? la : lb;
+        if (!map || map->size < 4) continue;
+        const unsigned w = le16(map->data), h = le16(map->data + 2);
+        if (!w || !h || map->size < 4 + w * h * 2) continue;
+        const int bx0 = camX >> 6, bx1 = (camX + kScreenW - 1) >> 6;
+        const int by0 = camY >> 6, by1 = (camY + kScreenH - 1) >> 6;
+        for (int by = by0; by <= by1; by++) {
+            for (int bx = bx0; bx <= bx1; bx++) {
+                const unsigned id = layerId(*map, w, h, bx, by);
+                if (!id) continue;
+                const int baseX = bx * 64 - camX, baseY = by * 64 - camY;
+                if (baseX >= kScreenW || baseY >= kScreenH || baseX + 64 <= 0 || baseY + 64 <= 0) continue;
+                const unsigned slot = texFind(id);
+                if (slot == kVramSlots) continue;
+                const unsigned page = slot >> 4, cell = slot & 15;
+                const unsigned sx = (cell & 3) * 64, sy = (cell >> 2) * 64;
+                if (uint32_t *p = chainPrim(5, kLayerZ[layer])) {
+                    p[0] = page ? kVramPage1 : kVramPage0;
+                    p[1] = 0x64808080u;
+                    p[2] = xy(baseX, baseY);
+                    p[3] = clutuv(kStageClut, sx, sy);
+                    p[4] = (64u << 16) | 64u;
                 }
-                const uint32_t *tmp = s_blkWords[slot];
-                const unsigned used = s_blkCount[slot];
-                const uint32_t pos = xy(baseX, baseY);
                 g_srBenchLayerBlocks = g_srBenchLayerBlocks + 1;
-                g_srBenchLayerWords = g_srBenchLayerWords + used;
-                unsigned off = 0;
-                while (off < used) {
-                    ChainSpan span = chainSpanBegin(240, kLayerZ[layer]);
-                    if (!span.frag) break;
-                    unsigned n = 0;
-                    while (off < used) {
-                        const uint32_t cmd = tmp[off];
-                        const unsigned top = (unsigned)(cmd >> 24);
-                        const unsigned plen = top == 0x24 ? 14 : (top == 0x2C ? 9 : (top == 0x64 ? 4 : 3));
-                        if (n + plen > 240) break;
-                        span.data[n] = cmd;
-                        if (plen == 4) {
-                            span.data[n + 1] = tmp[off + 1] + pos;
-                            span.data[n + 2] = tmp[off + 2];
-                            span.data[n + 3] = tmp[off + 3];
-                        } else if (plen == 14) {
-                            for (unsigned k = 0; k < 14; k++) span.data[n + k] = tmp[off + k];
-                            span.data[n + 1] += pos;
-                            span.data[n + 3] += pos;
-                            span.data[n + 5] += pos;
-                            span.data[n + 8] += pos;
-                            span.data[n + 10] += pos;
-                            span.data[n + 12] += pos;
-                        } else if (plen == 9) {
-                            for (unsigned k = 0; k < 4; k++) {
-                                span.data[n + 1 + k * 2] = tmp[off + 1 + k * 2] + pos;
-                                span.data[n + 2 + k * 2] = tmp[off + 2 + k * 2];
-                            }
-                        } else {
-                            span.data[n + 1] = tmp[off + 1] + pos;
-                            span.data[n + 2] = tmp[off + 2];
-                        }
-                        n += plen;
-                        off += plen;
-                    }
-                    chainSpanEnd(span, n);
-                    if (n == 0) break;
-                }
+                g_srBenchLayerWords = g_srBenchLayerWords + 5;
             }
         }
     }

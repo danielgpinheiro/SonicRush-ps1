@@ -135,7 +135,7 @@ void SrApp::prepare() {
 }
 
 void SrApp::createScene() {
-    m_font.uploadSystemFont(gpu(), {{.x = 960, .y = 0}}); /* the system slot */
+    m_font.uploadSystemFont(gpu(), {{.x = 704, .y = 0}}); /* 64-word slot between CHR0 and the block textures */
     m_pad.initialize();
     m_pad.setPollPort2(true); /* P03 WP4: poll port 2 every frame (edge latching) */
     g_scene.m_font = &m_font;
