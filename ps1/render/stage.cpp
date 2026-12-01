@@ -35,7 +35,7 @@ static const uint8_t *s_bgRunMap;
 static unsigned s_bgRunTiles;
 
 /* P05: static 64x64 block prim templates, relocated per frame.  A miss rebuilds one block. */
-constexpr unsigned kBlkCacheSlots = 32;
+constexpr unsigned kBlkCacheSlots = 64;
 constexpr unsigned kBlkMaxWords = 64 * 14;
 static uint32_t s_blkWords[kBlkCacheSlots][kBlkMaxWords];
 static uint16_t s_blkId[kBlkCacheSlots];
