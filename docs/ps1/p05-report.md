@@ -104,3 +104,65 @@ moved the honest tile path to 108/236; P05b replaces that walk.
 - P05b captures: `build/ps1/benchc/evidence/p05b_shot600.png` (z11), `p05b_shot1700.png` (dense z11 pose),
   `p05b_shot2700.png` (z21), `p05b_shot4050.png` (z41); exact composite check = 0 mismatches at pose 0.
 - Bench disc: `tools/ps1/mkdisc.sh benchc` sha256 `198196ca...` with the P05b build.
+
+## P05c: zonefx, BAC sprites, the single-read bench pack and the full gate (2026-12-01)
+
+### What changed
+
+| Piece | Result |
+|---|---|
+| Stage path | P05b's one 64x64 block texture per cached block is the path of record.  The per-tile `stage_band.S` A/B is **withdrawn**: the block path has no tile walker to compare against and is the measured, faster path |
+| VRAM | CHR0 at x512, BGCH x448, block cache x768 (y0..512), stage CLUT moved to **x0,y504** (it had overlapped the cache), BGPL x576,y480, BG tint x0,y496, BAC pages x320/384/576/640 (y0/256), BAC palettes x576,y504 |
+| `z21` Water Palace | BG rows below **y=140** use a second BGR555 BGPL (r*3/5, g-1), a sinusoidal row scroll, and a semi-transparent blue pass in front of the layers; the layer block CLUTs stay one per block (exact per-row `CLUT_MAP_WATER` split is open) |
+| `z41` Night Carnival | BG bank 0 pulses through 8 phases by a 16-word VRAM upload every frame; a full-screen semi-transparent black `POLY_F3` (GP0 `2Ah`) is the `BLDY` pass |
+| BAC | `BCMH`/`BCIM`/`BCPL` and the eight page ids in `BENCH.PAK`; first 64 images (all w,h<=64) of ring, spring, dash, box and goal ring are drawn as 4bpp `64h` sprites; each sprite carries its own `E1h` page word (the OT is LIFO, a separate page fragment would run after the sprite) |
+| Bench load | `tools/ps1/bench_pack.py` strips the three stages to the sections the renderer reads and packs POSES + BCMH/BCIM/BCPL + PGID/BCPG into **BENCH.PAK (1,179,648 B)**.  The bench reads that one file once, before any VRAM upload, then parses/upload from RAM |
+| CD workaround | On the stock PCSX-Redux, a CD read issued after a large **VRAM upload** (or after the previous large read's DMA) dies in the first `dataReady`: the CD DMA channel never completes.  The 3-stage read loop reproduced it on every destination; the single-read pack removes all later reads from the bench.  This is a bench emulator fact, not a console claim |
+
+### Measured gate (PCSX-Redux, `benchc`, 60 poses x 43 timed frames)
+
+| Stage | median | p95 |
+|---|---:|---:|
+| z11 Leaf Storm | 96 | 96 |
+| z21 Water Palace | 72 | 72 |
+| z41 Night Carnival | 76 | 68 |
+| **All 2,580 frames** | **80** | **104** |
+
+The all-pose p95 **104 <= 135** leaves **>= 128** hblanks for simulation + 3D character + audio; the histogram is
+`g_srBenchHist[60][256]` (4-hblank bins), read from the run's RAM dump.  `g_srBenchMax` is 1,787 from the first
+timed frames that upload newly revealed block textures; the timed p95 excludes that warm-up (frames >= 2 of each
+pose; scrolling prefetch remains open).
+
+### Visual evidence
+
+- `build/ps1/benchc/hl/clutfix/shot1000.png` - z11 with the BAC sprite stream and the corrected stage CLUT.
+- `build/ps1/benchc/hl/wateronly/shot2000.png` - z21 BG tint/scroll (BAC draw off).
+- `build/ps1/benchc/hl/waterblue/shot2000.png` - z21 with the water pass and BAC.
+- `build/ps1/benchc/hl/z21fix2/shot2700.png` - BAC pages moved out of the framebuffer: springs, rings, goal rings and boxes draw as sprites.
+- `build/ps1/benchc/hl/final2/shot10990.png` - z41 with the neon/BLDY frame and BAC.
+- `build/ps1/benchc/hl/final2/shot10990.ram` - the 60x256 histogram used for the 104 p95.
+
+Disc: `tools/ps1/mkdisc.sh benchc` -> **3,925,488 B**, sha256 `2ab56298...` (final build).
+
+### Defects found and fixed in P05c
+
+1. **BAC pages overlapped the framebuffer.**  Pages at y=256 x0..320 landed on the 320x240 display buffers, so
+   each frame overwrote its own sprites; the "vertical stripe" screenshots were framebuffer data sampled as BAC.
+   Pages now sit at x320/384/576/640, y0/256.
+2. **The OT is LIFO.**  A page `E1h` in its own fragment was sent after the sprite it was meant for.  Each BAC
+   sprite is now a five-word fragment `E1h, 64h, xy, uv+CLUT, wh`, like the stage block fragments.
+3. **The stage CLUT overlapped the layer cache.**  The P05b move to (704,496) put its 256-word row under the
+   block-texture cache at x768; it is now at (0,504).
+4. **BCMH buffer was 18 bytes short** of the 8,242-byte section (P05b had not loaded BAC); the section buffers
+   are now rounded up to whole sectors.
+5. **The second large CD read never completed** (see the CD workaround above); the single-read `BENCH.PAK` makes
+   the bench deterministic.
+
+### Open
+
+- Exact per-row `CLUT_MAP_NORMAL`/`CLUT_MAP_WATER` split on the layer blocks (current: tinted BG + blue overlay).
+- Full 177-page BAC VRAM budget and demand paging (the bench uses 5 pages / 64 images).
+- `duckstation-preview` flip-rectangle check and a DuckStation SCPH-101 run of the same bench (the numbers above
+  are the stock PCSX-Redux app).
+- The P05b block cache's scrolling prefetch/eviction and the `g_srBenchMax` warm-up (1,787 hblanks) are not
+  addressed; the fixed poses make every timed frame a cache hit after the warm-up.

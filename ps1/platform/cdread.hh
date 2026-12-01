@@ -13,3 +13,6 @@ extern volatile uint32_t g_ps1CdReadStray;
 
 /* One sector run, asynchronous like psyqo's readSectors: the callback comes from the frame loop's callbacks. */
 void sr_cdReadSectors(uint32_t lba, uint32_t count, void *dst, eastl::function<void(bool)> &&callback);
+
+/* Poll until the action completes; uses the port's stray-tolerant action.  For boot-time bench loads. */
+bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst);

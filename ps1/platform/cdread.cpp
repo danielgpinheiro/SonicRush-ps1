@@ -23,6 +23,8 @@
 
 #include "platform/cdread.hh"
 
+#include <psyqo/kernel.hh>
+
 extern psyqo::CDRomDevice *g_ps1CDRom; /* main.cpp */
 
 volatile uint32_t g_ps1CdReadStray;
@@ -130,4 +132,18 @@ SrReadAction s_read;
 void sr_cdReadSectors(uint32_t lba, uint32_t count, void *dst, eastl::function<void(bool)> &&callback) {
     psyqo::Kernel::assert(g_ps1CDRom && g_ps1CDRom->isIdle(), "sr_cdReadSectors called with a pending action");
     s_read.start(g_ps1CDRom, lba, count, dst, eastl::move(callback));
+}
+
+bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst) {
+    bool done = false, success = false;
+    sr_cdReadSectors(lba, count, dst, [&done, &success](bool ok) {
+        success = ok;
+        done = true;
+    });
+    while (!done) psyqo::Kernel::Internal::pumpCallbacks();
+    /* The Pause Complete can arrive before the last sector's CD DMA has drained; a following read that
+     * reprograms CD DMA while channel 3 is busy dies in its first dataReady (bench, 2026-12-01). */
+    while (DMA_CTRL[DMA_CDROM].CHCR & 0x01000000) {
+    }
+    return success;
 }

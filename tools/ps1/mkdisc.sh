@@ -62,14 +62,11 @@ if [ "$KIND" = pakt ]; then
     PAK_LINE="<file name=\"Z11.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z11.PAK\" date=\"$DATE\"/>"
 fi
 if [ "$KIND" = bench ] || [ "$KIND" = benchc ]; then
-    for STAGE in Z11 Z21 Z41; do
-        [ -f "build/ps1/packs/$STAGE.PAK" ] || {
-            echo "mkdisc.sh: build/ps1/packs/$STAGE.PAK is missing; run tools/ps1/rushconv/cli.py all" >&2; exit 1; }
-        cp "build/ps1/packs/$STAGE.PAK" "$ISO/$STAGE.PAK"
-        PAK_LINE="$PAK_LINE<file name=\"$STAGE.PAK\" type=\"data\" source=\"$ROOT/$ISO/$STAGE.PAK\" date=\"$DATE\"/>"
-    done
+    [ -f build/ps1/packs/BAC.PAK ] || {
+        echo "mkdisc.sh: build/ps1/packs/BAC.PAK is missing; run tools/ps1/rushconv/cli.py all" >&2; exit 1; }
     python3 -I tools/ps1/bench_poses.py "$ISO/POSES.BIN"
-    PAK_LINE="$PAK_LINE<file name=\"POSES.BIN\" type=\"data\" source=\"$ROOT/$ISO/POSES.BIN\" date=\"$DATE\"/>"
+    python3 -I tools/ps1/bench_pack.py build/ps1/packs build/ps1/packs/BAC.PAK "$ISO/BENCH.PAK" "$ISO/POSES.BIN" >/dev/null
+    PAK_LINE="<file name=\"BENCH.PAK\" type=\"data\" source=\"$ROOT/$ISO/BENCH.PAK\" date=\"$DATE\"/>"
 fi
 python3 -I tools/ps1/filetable.py blank "$ISO/FILES.TBL"
 python3 - "$ISO/PAD.BIN" <<'PY'

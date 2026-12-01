@@ -17,11 +17,12 @@ namespace {
 using namespace sr;
 
 constexpr uint32_t kStageTexpage = 0xE1000000u | 8u | (1u << 7); /* x 512, 8bpp: even page base */
-constexpr uint32_t kStageClut = (480u << 6) | (320u >> 4);
+constexpr uint32_t kStageClut = (504u << 6) | (0u >> 4);
 constexpr uint32_t kBgTexpage = 0xE1000000u | 7u; /* x 448, 4bpp */
 constexpr uint32_t kStagePageAttr = kStageTexpage & 0xffffu;
 constexpr uint32_t kBgPageAttr = kBgTexpage & 0xffffu;
 constexpr uint32_t kBgClut = (480u << 6) | (576u >> 4);
+constexpr uint32_t kBgTintClut = (496u << 6) | (512u >> 4);
 
 constexpr uint32_t kEmptyScratch = 0x1F800100u;
 constexpr uint32_t kOpaqueScratch = 0x1F800180u;
@@ -33,6 +34,7 @@ constexpr unsigned kBgCacheMax = 8192;
 static uint8_t s_bgRun[kBgCacheMax];
 static const uint8_t *s_bgRunMap;
 static unsigned s_bgRunTiles;
+static uint16_t s_bgPal[256];
 
 /* P05b: one 64x64 8bpp texture per block, composed from the resident CHR0 page and uploaded once.
  * The layer pass then queues one variable-size sprite (plus its texture-page command) per block. */
@@ -196,8 +198,45 @@ inline unsigned layerId(const StageSection &sec, unsigned w, unsigned h, int bx,
     return le16(sec.data + off);
 }
 
+/* ZoneFx: Water Palace's under-water tint and Night Carnival's bank-0 neon pulse.  The DS palettes are BGR555;
+ * the tint is ZoneFx_Zone2_TintPalette's r - 10 / g - 1 (r * 3 / 5 on the 5-bit channel). */
+static const int8_t s_sin[64] = {
+    0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 32, 34, 36, 38, 39,
+    40, 39, 38, 36, 34, 32, 30, 27, 24, 21, 18, 15, 12, 9, 6, 3,
+    0, -3, -6, -9, -12, -15, -18, -21, -24, -27, -30, -32, -34, -36, -38, -39,
+    -40, -39, -38, -36, -34, -32, -30, -27, -24, -21, -18, -15, -12, -9, -6, -3,
+};
+
+static void buildTintPalette(const StagePack &pack) {
+    const StageSection *pl = stageSection(pack, "BGPL");
+    if (!pl || pl->size < 512) return;
+    uint16_t tint[256];
+    for (unsigned i = 0; i < 256; i++) {
+        const uint16_t c = le16(pl->data + i * 2);
+        const unsigned r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
+        tint[i] = (uint16_t)((c & 0x8000) | ((r * 3) / 5) | ((g ? g - 1 : 0) << 5) | (b << 10));
+    }
+    g_ps1GPU->uploadToVRAM(tint, {.pos = {{.x = 512, .y = 496}}, .size = {{.w = 256, .h = 1}}});
+}
+
+static void animateNeon(const StagePack &pack, unsigned frame) {
+    if (pack.zone != 3 || !s_bgPal[0]) return;
+    const unsigned phase = (frame >> 2) & 7;
+    const unsigned scale = 8 + phase; /* 8..15/8, the neon's slow pulse */
+    uint16_t bank[16];
+    for (unsigned i = 0; i < 16; i++) {
+        const uint16_t c = s_bgPal[i];
+        const unsigned r = ((c & 31) * scale) >> 3, g = (((c >> 5) & 31) * scale) >> 3,
+                       b = (((c >> 10) & 31) * scale) >> 3;
+        bank[i] = (uint16_t)((c & 0x8000) | (r > 31 ? 31 : r) | ((g > 31 ? 31 : g) << 5) |
+                             ((b > 31 ? 31 : b) << 10));
+    }
+    g_ps1GPU->uploadToVRAM(bank, {.pos = {{.x = 576, .y = 480}}, .size = {{.w = 16, .h = 1}}});
+}
+
 /* BG1: 8x8 4bpp tiles. z11/z41 sample the scroll once per 8-row band; z21 uses the per-line table below. */
 void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
+    animateNeon(pack, frame);
     const StageSection *mp = stageSection(pack, "BGMP");
     const StageSection *ch = stageSection(pack, "BGCH");
     if (!mp || !ch || mp->size < 4) return;
@@ -213,8 +252,6 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
     } else {
         bgX = (camX * 256 / 14) & 0xffff;
         bgY = (camY * 256 / 8) & 0xffff;
-    }
-    if (pack.zone == 2 && (frame & 0)) { /* keep the frame parameter live for the palette path below */
     }
     uint32_t color = 0x808080;
     ChainSpan bg = sr::chainSpanBegin(240, kBgZ);
@@ -244,11 +281,18 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
         s_bgRunTiles = tiles;
     }
     for (int sy = 0; sy < kScreenH; sy += 8) {
+        const bool water = pack.zone == 1 && sy >= 140;
+        int rowX = bgX;
+        uint32_t clutBase = kBgClut;
+        if (water) {
+            clutBase = kBgTintClut;
+            rowX += (int)s_sin[((sy * 3 + (int)frame * 5) >> 3) & 63] * 256 / 8;
+        }
         const int wy = (sy + (bgY >> 8)) & (bgH - 1);
         const int ty = wy >> 3;
         int sx = 0;
         while (sx < kScreenW) {
-            const int wx = (sx + (bgX >> 8)) & (bgW - 1);
+            const int wx = (sx + (rowX >> 8)) & (bgW - 1);
             const int tx = wx >> 3;
             const unsigned e = le16(entries + (ty * bw + tx) * 2);
             const unsigned c = e & 0x3FF;
@@ -274,10 +318,10 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
             } else if (run > 1) {
                 p[0] = 0x64808080u;
                 p[1] = xy(sx, sy);
-                p[2] = clutuv(kBgClut + pal, (c % 32) * 8, (c / 32) * 8);
+                p[2] = clutuv(clutBase + pal, (c % 32) * 8, (c / 32) * 8);
                 p[3] = (8u << 16) | (run * 8u);
             } else {
-                p = spr8(p, color, sx, sy, (c % 32) * 8, (c / 32) * 8, kBgClut + pal);
+                p = spr8(p, color, sx, sy, (c % 32) * 8, (c / 32) * 8, clutBase + pal);
             }
             bgUsed += need;
             sx += run * 8;
@@ -350,6 +394,7 @@ bool stageUpload(StagePack &pack) {
         char tag[5] = {(char)e[0], (char)e[1], (char)e[2], (char)e[3], 0};
         unsigned x = le16(e + 4), y = le16(e + 6), w = le16(e + 8), h = le16(e + 10);
         if (tag[0] == 'C' && tag[1] == 'H' && tag[2] == 'R') x = 512; /* P05: 8bpp page at an even page base */
+        if (tag[0] == 'C' && tag[1] == 'L' && tag[2] == 'U') { x = 0; y = 504; } /* row 504, clear of the layer cache at x=768 and the BAC pages */
         const StageSection *src = stageSection(pack, tag);
         if (!src || w == 0 || h == 0 || x + w > 1024 || y + h > 512) continue;
         if (w * h * 2 > src->size) continue;
@@ -363,6 +408,10 @@ bool stageUpload(StagePack &pack) {
         for (unsigned i = 0; i < 128; i++) sp[i] = e->data[i];
     else
         for (unsigned i = 0; i < 128; i++) sp[i] = 0;
+    const StageSection *bgpl = stageSection(pack, "BGPL");
+    if (bgpl && bgpl->size >= 512)
+        for (unsigned i = 0; i < 256; i++) s_bgPal[i] = le16(bgpl->data + i * 2);
+    if (pack.zone == 1) buildTintPalette(pack);
     sp = reinterpret_cast<volatile uint8_t *>(kOpaqueScratch);
     if (o && o->size >= 128)
         for (unsigned i = 0; i < 128; i++) sp[i] = o->data[i];
@@ -491,6 +540,26 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
                 g_srBenchLayerBlocks = g_srBenchLayerBlocks + 1;
                 g_srBenchLayerWords = g_srBenchLayerWords + 5;
             }
+        }
+    }
+    /* Water Palace: the DS CLUT_MAP_WATER split under row 140.  The PS1 layers share one CLUT per block, so the
+     * under-water half gets a semi-transparent blue pass (the BG also uses its tinted palette), in front of the
+     * layers and behind the sprites. */
+    if (pack.zone == 1) {
+        if (uint32_t *p = chainPrim(4, 62)) {
+            p[0] = 0x2A600000u; /* semi-transparent blue (24-bit BGR, GP0 2Ah) */
+            p[1] = xy(0, 140);
+            p[2] = xy(kScreenW, 140);
+            p[3] = xy(0, kScreenH);
+        }
+    }
+    /* Night Carnival's BLDY: a full-screen semi-transparent black pass in front of both layers, behind sprites. */
+    if (pack.zone == 3) {
+        if (uint32_t *p = chainPrim(4, 60)) {
+            p[0] = 0x2A000000u | 0x000000u;
+            p[1] = xy(0, 0);
+            p[2] = xy(kScreenW, 0);
+            p[3] = xy(0, kScreenH);
         }
     }
 }

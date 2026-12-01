@@ -27,6 +27,7 @@ platform/pad.cpp \
 platform/perf.cpp \
 platform/stack.cpp \
 render/stage.cpp \
+render/bac.cpp \
 render/bench.cpp
 
 # P03 WP3: .testovl is linked at the top-of-RAM slot and copied out as Overlay.testovl (TEST.OVL on the disc)

@@ -2,13 +2,16 @@
 #include "render/bench.hh"
 
 #include <stdint.h>
+#include <psyqo/xprintf.h>
 
 #include <psyqo/cdrom-device.hh>
 #include <psyqo/gpu.hh>
 
 #include "gpu_chain.hh"
 #include "platform/arena.hh"
+#include "platform/cdread.hh"
 #include "platform/perf.hh"
+#include "render/bac.hh"
 #include "render/stage.hh"
 
 extern psyqo::GPU *g_ps1GPU;
@@ -35,10 +38,17 @@ struct Pose {
 };
 
 uint8_t s_poses[8 + sr::kBenchPoses * kPoseBytes];
+#if SR_STAGE_BENCH
+/* one CD read: BNCH v1 holds the three stripped stage packs, POSES, BAC metadata and the eight BAC pages */
+constexpr uint32_t kBenchPackCap = 1280u * 1024u;
+uint8_t s_benchPack[kBenchPackCap] __attribute__((aligned(64)));
+uint32_t s_benchPackSize;
+sr::StagePack s_stages[kStages];
+#endif
 Pose s_parsed[sr::kBenchPoses];
 unsigned s_poseCount;
 unsigned s_pose, s_frame;
-bool s_ok, s_loading;
+bool s_ok;
 unsigned s_loadedStage = 0xffffffffu;
 sr::StagePack s_pack;
 const uint8_t *s_ftb;
@@ -72,13 +82,39 @@ bool ftbFind(const uint8_t *table, uint32_t files, const char *name, uint32_t *l
 }
 
 bool readChunks(uint32_t lba, uint32_t sectors, uint8_t *dst) {
-    for (uint32_t s = 0; s < sectors; s += 16) {
-        const uint32_t n = sectors - s < 16 ? sectors - s : 16;
-        if (!s_cd->readSectorsBlocking(lba + s, n, dst + s * 2048, *g_ps1GPU)) return false;
+    for (uint32_t s = 0; s < sectors; s += 8) {
+        const uint32_t n = sectors - s < 8 ? sectors - s : 8;
+        if (!sr_cdReadBlocking(lba + s, n, dst + s * 2048)) return false;
     }
     return true;
 }
 
+#if SR_STAGE_BENCH
+bool readWhole(const char *name, uint8_t *dst, uint32_t cap, uint32_t *got) {
+    uint32_t lba = 0, size = 0;
+    if (!ftbFind(s_ftb, s_files, name, &lba, &size) || !lba || !size || size > cap) return false;
+    if (!sr_cdReadBlocking(lba, (size + 2047) / 2048, dst)) return false;
+    *got = size;
+    return true;
+}
+struct Item {
+    const uint8_t *data;
+    uint32_t size;
+};
+Item item(const char *tag) {
+    if (s_benchPackSize < 32) return {};
+    const unsigned n = le16(s_benchPack + 6);
+    for (unsigned i = 0; i < n; i++) {
+        const uint8_t *e = s_benchPack + 32 + i * 16;
+        if (e[0] != (uint8_t)tag[0] || e[1] != (uint8_t)tag[1] || e[2] != (uint8_t)tag[2] ||
+            e[3] != (uint8_t)tag[3]) continue;
+        const uint32_t off = le32(e + 8), len = le32(e + 12);
+        if (off > s_benchPackSize || len > s_benchPackSize - off) return {};
+        return {s_benchPack + off, len};
+    }
+    return {};
+}
+#else
 bool readFile(const char *name, uint8_t *dst, uint32_t cap, uint32_t *got) {
     uint32_t lba = 0, size = 0;
     if (!ftbFind(s_ftb, s_files, name, &lba, &size) || !lba || !size || size > cap) return false;
@@ -86,9 +122,13 @@ bool readFile(const char *name, uint8_t *dst, uint32_t cap, uint32_t *got) {
     *got = size;
     return true;
 }
+#endif
 
 bool loadStage(unsigned index) {
     if (index >= kStages) return false;
+#if SR_STAGE_BENCH
+    s_pack = s_stages[index];
+#else
     uint32_t lba = 0, size = 0;
     if (!ftbFind(s_ftb, s_files, kStageFiles[index], &lba, &size) || !lba || !size) return false;
     if (size > SR_ARENA_PACK_BYTES) return false;
@@ -98,6 +138,7 @@ bool loadStage(unsigned index) {
     if (!readChunks(lba, (size + 2047) / 2048, dst)) return false;
     if (!sr::stageParse(s_pack, dst, size)) return false;
     s_packData = dst;
+#endif
     if (!sr::stageUpload(s_pack)) return false;
     s_loadedStage = index;
     return true;
@@ -119,8 +160,25 @@ bool benchStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd, psyq
     g_srBenchDoneFlag = 0;
     g_srBenchOk = 0;
     if (!ftb || !cd) return false;
+#if SR_STAGE_BENCH
+    if (!readWhole("BENCH.PAK", s_benchPack, sizeof(s_benchPack), &s_benchPackSize)) return false;
+    const Item poses = item("POSES");
+    const Item z11 = item("Z11"), z21 = item("Z21"), z41 = item("Z41");
+    const Item bcmh = item("BCMH"), bcim = item("BCIM"), bcpl = item("BCPL"), pgid = item("PGID"), bcpg = item("BCPG");
+    if (!poses.data || !z11.data || !z21.data || !z41.data || !bcmh.data || !bcim.data || !bcpl.data || !pgid.data ||
+        !bcpg.data ||
+        !sr::stageParse(s_stages[0], z11.data, z11.size) || !sr::stageParse(s_stages[1], z21.data, z21.size) ||
+        !sr::stageParse(s_stages[2], z41.data, z41.size) ||
+        !sr::bacStartMem(bcmh.data, bcmh.size, bcim.data, bcim.size, bcpl.data, bcpl.size, pgid.data, pgid.size,
+                         bcpg.data, bcpg.size))
+        return false;
+    if (poses.size > sizeof(s_poses)) return false;
+    for (uint32_t i = 0; i < poses.size; i++) s_poses[i] = poses.data[i];
+    const uint32_t got = poses.size;
+#else
     uint32_t got = 0;
     if (!readFile("POSES.BIN", s_poses, sizeof(s_poses), &got) || got < 4) return false;
+#endif
     if (le32(s_poses) != kPosesMagic || le16(s_poses + 4) != 1) return false;
     unsigned count = le16(s_poses + 6);
     if (count == 0 || count > kBenchPoses || got < 8 + count * kPoseBytes) return false;
@@ -137,6 +195,9 @@ bool benchStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd, psyq
         g_srBenchChainCrc[i] = 0;
         for (unsigned b = 0; b < kBenchHistBins; b++) g_srBenchHist[i][b] = 0;
     }
+#if !SR_STAGE_BENCH
+    if (!sr::bacStart(s_ftb, s_files, s_cd)) return false;
+#endif
     if (!loadStage(s_parsed[0].stage)) return false;
     s_ok = true;
     g_srBenchOk = 1;
@@ -153,11 +214,13 @@ bool benchBuildFrame() {
     if (!s_ok) return false;
     if (g_srBenchDoneFlag) {
         sr::stageDraw(s_pack, s_parsed[s_pose].camX >> 8, s_parsed[s_pose].camY >> 8, s_frame);
+        sr::bacDraw(s_frame);
         return true;
     }
     const Pose &p = s_parsed[s_pose];
     const uint16_t l0 = sr::lines();
     sr::stageDraw(s_pack, p.camX >> 8, p.camY >> 8, s_frame);
+    sr::bacDraw(s_frame);
     const uint32_t dt = (uint16_t)(sr::lines() - l0);
     unsigned bin = dt / 4;
     if (bin >= sr::kBenchHistBins) bin = sr::kBenchHistBins - 1;
