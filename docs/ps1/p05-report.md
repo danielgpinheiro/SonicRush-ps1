@@ -1,8 +1,8 @@
 # P05 report - the 2D stage renderer (stage packs on the console)
 
-Status: active (P05 in progress: static `LAYA`/`LAYB` + `BGMP` stage rendering is correct on all three bench
-stages; line-scroll `zonefx`, `BAC` sprites, the assembly block walker, hardware flip rectangles and the
-DuckStation 95th-percentile gate are still open).
+Status: active (P05b block textures are in: the static `LAYA`/`LAYB` + `BGMP` stage path is one 64x64
+sprite per cached block and runs at **median 56 / p95 72 / max 76** stage-only hblanks on DuckStation; the
+full P05 gate still needs `zonefx`, `BAC` sprites, the assembly walker and the hardware flip check).
 Scope: sonic-rush
 
 Phase: [P05](p05-2d-stage-renderer.md). Master: `docs/ports/sonic-rush/81-sonic-rush-ps1-port-plan.md` §9. Work
@@ -17,6 +17,7 @@ Phase: [P05](p05-2d-stage-renderer.md). Master: `docs/ports/sonic-rush/81-sonic-
 | Layer walk | visible 64x64 blocks of both layers, `layerId` bounds checks, screen clipping |
 | Tile emitter | `SPRT_8` (74h) for unflipped tiles, two `POLY_FT3` (24h) for flipped tiles, `SPRT_16` (7Ch) for packed unflipped quads; `CHRE` emptiness skip |
 | Background | `BGMP`/`BGCH` 8x8 4bpp tiles, per-zone scroll, 16 CLUT banks |
+| **P05b block textures** | Each visible block is composed from the resident `CHR0` page into a 64x64 8bpp texture (CHRE empties skipped, flips baked), uploaded once into a 32-slot VRAM cache at x=768 (two 256x256 pages), then drawn as one variable-size sprite plus its `E1h` page command. Cache invalidated on stage upload and when a block is evicted. `CHR0` stays as the upload source; the system font moved to the free x=704 page slot. |
 | Poses | 60 P01 camera poses (3 stages x 20) from `tools/ps1/bench_poses.py`, driven by `ps1/render/bench.cpp` |
 | Visual proof | `z11` Leaf Storm, `z21` Water Palace and `z41` Night Carnival draw correct art on PCSX-Redux `-2mb`; no striped or missing regions remain |
 
@@ -44,29 +45,32 @@ Phase: [P05](p05-2d-stage-renderer.md). Master: `docs/ports/sonic-rush/81-sonic-
    use two explicit `POLY_FT3` (24h) triangles, each carrying CLUT on its first UV and page on its second,
    instead of a single textured quad.
 
-## Current cost (not the P05 gate)
+## Current cost (P05b block textures)
 
-**Corrected 2026-12-01:** the earlier 92/196 numbers were measured with a wrong primitive length. The flipped
-tile path emits **two `POLY_FT3` primitives, 14 words** (`tri8` returns `p + 14`), but the span copier advanced
-`0x24` by **7** words, so every second triangle was parsed as a new primitive and flipped tiles lost the second
-half of their geometry. Fixed in `stageDraw` (`plen == 14`, XY at words 1/3/5/8/10/12). With the fix the
-`benchc` histogram over 59 poses on DuckStation SCPH-101 is **median 108, p95 236, max 264** stage-only CPU
-hblanks; the gate (<=135 including `BAC`) is therefore further away than the old (broken) measurement said.
-Disabling the background still removes about 48 from the median.
+DuckStation SCPH-101 headless, `benchc`, 59 poses x 43 timed frames, stage-only CPU hblanks:
 
-The rest of the 92/196 history is kept as the record of the layout work:
+| Path | median | p95 | max |
+|---|---:|---:|---:|
+| Tile walk (14-word `tri8`, 64 template slots) | 108 | 236 | 264 |
+| **P05b block textures** | **56** | **72** | **76** |
 
-- `drawBg` caches, per world tile, the length of the horizontal run of contiguous 4bpp chars with the same
-  palette and no flips, and emits one variable-size textured rectangle (`64h`) per run; the cache is
-  invalidated on every stage upload. This removed the repeated neighbour scan.
-- `blockWalk` coalesces horizontal runs of unflipped, contiguous 8bpp chars inside a 64x64 block into one
-  `64h` rectangle (the chain copier handles its four-word form).
-- 64 block prim templates are cached in BSS and relocated by adding one 32-bit position word per XY word;
-  a miss rebuilds one block. The cache is invalidated on stage upload. This is the step that took the median
-  from 144 to 92; increasing the cache from 16 to 32 to 64 slots took the max from 228 to 216 to 196.
+The stage-only part of the P05 gate (`<=135` hblanks at p95 for the static layers plus BG) now passes with
+margin. Exactness: at z11 pose 0, 16,956 opaque screen pixels from the pack's `LAYA`/`LAYB` composite (CHRE
+empties and both flips included) match the PCSX-Redux capture with **0 mismatches**; the three stage captures
+are `build/ps1/benchc/evidence/p05b_shot{600,1700,2700,4050}.png`.
 
-A `-O2` stage.cpp build measured identical (the hot path is memory-bound prim emission and the trampoline
-copy), so the remaining speed work is the WP1 assembly walker/relocator, not compiler flags.
+The implementation:
+- `texUploadBlock` reads `BLKS` + `CHR0` from the pack, composes the 64x64 8bpp block (two pixels per
+  VRAM word), and calls psyqo's blocking `uploadToVRAM` once.
+- 32 cache slots: page 0/1 at (768,0)/(768,256), four by four 64x64 cells each; the cache key is the block id.
+- The layer pass emits `E1h` (x=768, 8bpp, page Y bit for slot >=16) and one `64h` 64x64 sprite per block;
+  five words per block. The font was moved to x=704, the 64-word slot after `CHR0`.
+- A miss happens only at stage load or when scrolling reveals a block; at the fixed bench poses the timed
+  frames are all hits. Scrolling prefetch is not in this phase.
+
+The earlier tile path's history remains useful: BG run coalescing, horizontal tile strips and the 64-slot
+template cache took the (then corrupt) copy from 180/384 to 92/196. Correcting the 14-word `0x24` advance
+moved the honest tile path to 108/236; P05b replaces that walk.
 
 ## Tried on 2026-12-01 (not landed)
 
@@ -86,8 +90,9 @@ copy), so the remaining speed work is the WP1 assembly walker/relocator, not com
 - `BG1` 192-row coalesced line-scroll and `zonefx` (`z21` split/wave, `z41` neon cyclers, `BLDY`).
 - `BAC` sprite fast and rotozoom paths.
 - `stage_band.S` (`srStageBlockAsm`) and `CHAINCRC=1` A/B parity with the C walker over all 60 poses.
-- DuckStation `SCPH-101` 95th-percentile measurement; `duckstation-preview` flip-rectangle check.
-- `STAGE_ASM=1` link and pixel parity; release-size and `make test` gates.
+- Scrolling prefetch/eviction measurement for the block texture cache (the bench poses are fixed).
+- `duckstation-preview` flip-rectangle check; release-size and `make test` gates.
+- `STAGE_ASM=1` still compiles the C reference; the asm walker is not written.
 
 ## Evidence
 
@@ -96,4 +101,6 @@ copy), so the remaining speed work is the WP1 assembly walker/relocator, not com
 - Pack regeneration: `python3 tools/ps1/rushconv/cli.py --rom extract/eur --out build/ps1/packs all` ->
   `26 packs, 99.9 s`.
 - Page readback: 0 mismatching 32-bit words over the 64 KiB `CHR0` page at (512,0) (temporary probe, removed).
-- Bench disc: `tools/ps1/mkdisc.sh benchc` sha256 `270f2d4d...` after the all-pack rebuild.
+- P05b captures: `build/ps1/benchc/evidence/p05b_shot600.png` (z11), `p05b_shot1700.png` (dense z11 pose),
+  `p05b_shot2700.png` (z21), `p05b_shot4050.png` (z41); exact composite check = 0 mismatches at pose 0.
+- Bench disc: `tools/ps1/mkdisc.sh benchc` sha256 `198196ca...` with the P05b build.
