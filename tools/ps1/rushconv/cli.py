@@ -484,7 +484,7 @@ def _check_models(image: bytes, record: dict) -> str:
                 raise ValueError("model %d limb %d names a missing table entry" % (i, l))
             for f in range(nf):
                 kind, _p, _p2, a, b, c, d = struct.unpack_from(model.FACE_FMT, faces, (ff + first_f + f) * 8)
-                if kind != 3 or max(a, b, c) >= nv:
+                if kind not in (3, 4) or max(a, b, c) >= nv or (kind == 4 and d >= nv):
                     raise ValueError("model %d limb %d face %d is malformed" % (i, l, f))
         for v in range(nverts):
             _x, _y, _z, pal, _nx, _ny, _nz, _pad, _u, _w = struct.unpack_from(

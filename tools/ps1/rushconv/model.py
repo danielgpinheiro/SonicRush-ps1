@@ -81,7 +81,17 @@ def _q12(value: float) -> int:
 
 
 def _bgr555(r: int, g: int, b: int) -> int:
+    if r == 0 and g == 0 and b == 0:
+        return 0x8000  # opaque black; 0x0000 is the transparent index
     return (b & 0x1F) << 10 | (g & 0x1F) << 5 | (r & 0x1F)
+
+
+def _alpha(pixel: int, fmt: int) -> int:
+    if fmt == 0:
+        return (pixel >> 15) & 1
+    if fmt == 2:
+        return (pixel >> 12) & 0xF
+    return 1
 
 
 def _rgb555(pixel: int, fmt: int) -> tuple[int, int, int]:
@@ -126,20 +136,25 @@ def _median_cut(hist: dict, count: int) -> list[tuple[int, int, int]]:
 
 
 def quantize(pixels: list[int], fmt: int) -> tuple[list[int], list[int]]:
+    """Index 0 is transparent; 1..15 are opaque (black maps to 0x8000)."""
     hist: dict = {}
     for p in pixels:
-        c = _rgb555(p, fmt)
-        hist[c] = hist.get(c, 0) + 1
-    if len(hist) <= 16:
-        palette = sorted(hist)[:16]
-        while len(palette) < 16:
-            palette.append((0, 0, 0))
-        index = {c: i for i, c in enumerate(palette)}
-        return [_bgr555(*c) for c in palette], [index[_rgb555(p, fmt)] for p in pixels]
-    palette = _median_cut(hist, 16)
-    lookup = {c: min(range(16), key=lambda i: sum(abs(c[a] - palette[i][a]) for a in range(3)))
-              for c in hist}
-    return [_bgr555(*c) for c in palette], [lookup[_rgb555(p, fmt)] for p in pixels]
+        if _alpha(p, fmt):
+            c = _rgb555(p, fmt)
+            hist[c] = hist.get(c, 0) + 1
+    if len(hist) <= 15:
+        chosen = sorted(hist)
+    else:
+        chosen = _median_cut(hist, 15)
+    colours = [_bgr555(*c) for c in chosen]
+    colours += [0x0000] * (16 - len(colours))
+    if len(hist) <= 15:
+        index = {c: i + 1 for i, c in enumerate(chosen)}
+    else:
+        index = {c: min(range(15), key=lambda i: sum(abs(c[a] - chosen[i][a]) for a in range(3))) + 1
+                 for c in hist}
+    out = [0 if not _alpha(p, fmt) else index[_rgb555(p, fmt)] for p in pixels]
+    return colours, out
 
 
 class Pages:
@@ -249,6 +264,117 @@ def _pack_textures(textures: list[dict]) -> tuple[Pages, list[dict], bytes]:
     return pages, records, b"".join(cluts)
 
 
+def _decimate(verts: list[dict], tris: list[tuple[int, int, int]], target: int) -> tuple[list[dict], list[tuple[int, int, int]]]:
+    """Shortest-edge collapse in one limb; deterministic, no cross-limb merges."""
+    tris = [list(t) for t in tris]
+    alive = [dict(v) for v in verts]
+    while len(tris) > target:
+        edges = set()
+        for a, b, c in tris:
+            edges.add((min(a, b), max(a, b)))
+            edges.add((min(b, c), max(b, c)))
+            edges.add((min(a, c), max(a, c)))
+        if not edges:
+            break
+        def score(edge):
+            a, b = edge
+            va, vb = alive[a], alive[b]
+            d = sum((va[k] - vb[k]) ** 2 for k in ("x", "y", "z"))
+            return (d, a, b)
+        a, b = min(edges, key=score)
+        va, vb = alive[a], alive[b]
+        for k in ("x", "y", "z", "nx", "ny", "nz", "u", "v"):
+            va[k] = (va[k] + vb[k]) // 2
+        for tri in tris:
+            for i, idx in enumerate(tri):
+                if idx == b:
+                    tri[i] = a
+        kept = []
+        seen = set()
+        for tri in tris:
+            if len(set(tri)) < 3:
+                continue
+            key = tuple(sorted(tri))
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(tri)
+        tris = kept
+        if len(tris) == 0:
+            break
+    used = sorted({i for tri in tris for i in tri})
+    remap = {old: new for new, old in enumerate(used)}
+    out_verts = [alive[i] for i in used]
+    out_tris = [(remap[a], remap[b], remap[c]) for a, b, c in tris]
+    return out_verts, out_tris
+
+
+def _lod_model(name: str, headers: list, limbs: list[bytes], vertices: list[bytes],
+               faces: list[bytes]) -> tuple[tuple, list[bytes], list[bytes], list[bytes]]:
+    """Build a ~615-face LOD from a converted model, reusing its joint/palette tables."""
+    index = next(i for i, h in enumerate(headers)
+                 if h[1].split(b"\0")[0].decode() == name)
+    h = headers[index]
+    first_limb, first_vert, first_face = h[14], h[15], h[16]
+    n_limbs, n_verts, n_faces = h[7], h[8], h[9]
+    base_limbs = limbs[first_limb:first_limb + n_limbs]
+    base_verts = vertices[first_vert:first_vert + n_verts]
+    base_faces = faces[first_face:first_face + n_faces]
+    limbs_in = []
+    for raw in base_limbs:
+        palette, fv, nv, ff, nf, material, vis, default, flags, _pad = struct.unpack(LIMB_FMT, raw)
+        vs = []
+        for i in range(nv):
+            x, y, z, pal, nx, ny, nz, _p, u, v = struct.unpack_from(VTX_FMT, base_verts[fv + i], 0)
+            vs.append({"x": x, "y": y, "z": z, "nx": nx, "ny": ny, "nz": nz,
+                       "u": u, "v": v, "pal": pal})
+        triangles = []
+        for i in range(nf):
+            kind, _p, _p2, a, b, c, d = struct.unpack_from(FACE_FMT, base_faces[ff + i], 0)
+            triangles.append((a, b, c))
+            if kind == 4:
+                triangles.append((a, c, d))
+        limbs_in.append((palette, material, vis, default, flags, vs, triangles))
+
+    target = 600
+    best = None
+    scale = target / max(1, sum(len(t) for *_, t in limbs_in))
+    for _ in range(60):
+        total, built = 0, []
+        for palette, material, vis, default, flags, vs, tris in limbs_in:
+            want = max(1, round(len(tris) * scale))
+            out_v, out_t = _decimate(vs, tris, want)
+            total += len(out_t)
+            built.append((palette, material, vis, default, flags, out_v, out_t))
+        if best is None or abs(total - target) < abs(best[0] - target):
+            best = (total, built)
+        if 580 <= total <= 620:
+            break
+        scale *= 0.94 if total > 620 else 1.06
+        if scale <= 0 or scale > 4:
+            break
+    total, built = best
+    new_limbs, new_verts, new_faces = [], [], []
+    for palette, material, vis, default, flags, vs, tris in built:
+        if not tris:
+            continue
+        used = sorted({i for t in tris for i in t})
+        remap = {old: new for new, old in enumerate(used)}
+        fv, ff = len(new_verts), len(new_faces)
+        for i in used:
+            v = vs[i]
+            new_verts.append(struct.pack(VTX_FMT, v["x"], v["y"], v["z"], v["pal"],
+                                         v["nx"], v["ny"], v["nz"], 0, v["u"], v["v"]))
+        for a, b, c in tris:
+            new_faces.append(struct.pack(FACE_FMT, 3, 0, 0, remap[a], remap[b], remap[c], 0))
+        new_limbs.append(struct.pack(LIMB_FMT, palette, fv, len(used), ff, len(tris),
+                                     material, vis, default, flags, 0))
+    header = (_hash(name + "_lod"), (name + "_lod").encode()[:16].ljust(16, b"\0"), h[2],
+              h[3], h[4], h[5], h[6], len(new_limbs), len(new_verts), len(new_faces),
+              h[10], h[11], h[12], h[13], len(limbs), len(vertices), len(faces))
+    return header, new_limbs, new_verts, new_faces
+
+
 def convert_models(models_dir: Path) -> dict:
     files = sorted(models_dir.glob("*.dcm"))
     if not files:
@@ -311,11 +437,22 @@ def convert_models(models_dir: Path) -> dict:
                 raise ValueError("%s: strip %d runs past the vertex table"
                                  % (model["name"], strip_index))
             material, vis_node, vis_default = by_strip.get(strip_index, (0, 0xFFFF, 1))
-            # The Dreamcast renders every strip as a triangle strip (PVR), so
-            # the PS1 gets the same triangles with alternating winding.
-            for k in range(count - 2):
-                tri = (first + k, first + k + 1, first + k + 2) if k % 2 == 0 else \
-                      (first + k + 1, first + k, first + k + 2)
+            # Quad-first: DS quads stay GT4 where the source is a quad or the
+            # even vertices of a quad strip; triangle strips become GT3.
+            poly = []
+            if _prim == 1 and count == 4:
+                poly.append((first, first + 1, first + 2, first + 3, 4))
+            elif _prim == 3 and count >= 4 and count % 2 == 0:
+                for i in range(count // 2 - 1):
+                    poly.append((first + 2 * i, first + 2 * i + 1, first + 2 * i + 3,
+                                 first + 2 * i + 2, 4))
+            else:
+                for k in range(count - 2):
+                    tri = (first + k, first + k + 1, first + k + 2) if k % 2 == 0 else \
+                          (first + k + 1, first + k, first + k + 2)
+                    poly.append((*tri, 3))
+            for face in poly:
+                tri, kind = face[:-1], face[-1]
                 palette = model["vertices"][tri[0]][8]
                 key = (palette, material, vis_node, vis_default)
                 if active is None or active["key"] != key:
@@ -334,12 +471,13 @@ def convert_models(models_dir: Path) -> dict:
                         active["map"][ds] = len(active["verts"])
                         packed = struct.pack(
                             VTX_FMT, int(round(x * scale)), int(round(y * scale)),
-                            int(round(z * scale)), pal, nx, ny, nz, 0,
+                            int(round(z * scale)), pal, nx >> 2, ny >> 2, nz >> 2, 0,
                             int(round(u * UV_ONE)), int(round(v * UV_ONE)))
                         active["verts"].append(packed)
                         model_vertices.append(packed)
                     indices.append(active["map"][ds])
-                model_faces.append(struct.pack(FACE_FMT, 3, 0, 0, *indices, 0))
+                model_faces.append(struct.pack(FACE_FMT, kind, 0, 0,
+                                               *(indices + [0] * (4 - kind))))
                 active["faces"].append(0)
         flush()
         vertices += model_vertices
@@ -350,6 +488,13 @@ def convert_models(models_dir: Path) -> dict:
                         len(model_faces), joint_cursor, first_palette, first_material,
                         first_texture, first_limb, first_vertex, first_face))
         joint_cursor += len(model["joints"])
+    for lod_name in ("son", "blz"):
+        header, lod_limbs, lod_vertices, lod_faces = _lod_model(
+            lod_name, headers, limbs, vertices, faces)
+        limbs += lod_limbs
+        vertices += lod_vertices
+        faces += lod_faces
+        headers.append(header)
     sections = [
         ("MDLH", b"".join(struct.pack(MODEL_FMT, *h) for h in headers)),
         ("MJNT", b"".join(joints)),
@@ -362,7 +507,7 @@ def convert_models(models_dir: Path) -> dict:
         ("MTPG", b"".join(pages.pages)),
         ("MTPL", cluts),
     ]
-    return {"sections": sections, "models": len(parsed), "pages": len(pages.pages),
+    return {"sections": sections, "models": len(headers), "pages": len(pages.pages),
             "textures": len(texes), "materials": len(materials), "vertices": len(vertices),
             "faces": len(faces), "joints": len(joints), "palettes": len(palettes), "cluts": len(cluts) // CLUT_SIZE,
             "limbs": len(limbs)}
