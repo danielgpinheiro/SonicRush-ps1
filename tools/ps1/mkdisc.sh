@@ -24,6 +24,8 @@ testperf) FLAGS="TEST=1 PERF=1" ;;
 dbg) FLAGS="DEBUG_OVERLAY=1" ;;
 testdbg) FLAGS="TEST=1 DEBUG_OVERLAY=1" ;;
 pakt) FLAGS="TEST=1 PAK=1" ;;
+bench) FLAGS="STAGE_BENCH=1 STAGE_ASM=1" ;;
+benchc) FLAGS="STAGE_BENCH=1 STAGE_ASM=0" ;;
 perfdbg) FLAGS="PERF=1 DEBUG_OVERLAY=1" ;;
 *) echo "mkdisc.sh: unknown kind $KIND" >&2; exit 4 ;;
 esac
@@ -58,6 +60,16 @@ if [ "$KIND" = pakt ]; then
         echo "mkdisc.sh: build/ps1/packs/z11.PAK is missing; run tools/ps1/rushconv/cli.py all" >&2; exit 1; }
     cp build/ps1/packs/z11.PAK "$ISO/Z11.PAK"
     PAK_LINE="<file name=\"Z11.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z11.PAK\" date=\"$DATE\"/>"
+fi
+if [ "$KIND" = bench ] || [ "$KIND" = benchc ]; then
+    for STAGE in Z11 Z21 Z41; do
+        [ -f "build/ps1/packs/$STAGE.PAK" ] || {
+            echo "mkdisc.sh: build/ps1/packs/$STAGE.PAK is missing; run tools/ps1/rushconv/cli.py all" >&2; exit 1; }
+        cp "build/ps1/packs/$STAGE.PAK" "$ISO/$STAGE.PAK"
+        PAK_LINE="$PAK_LINE<file name=\"$STAGE.PAK\" type=\"data\" source=\"$ROOT/$ISO/$STAGE.PAK\" date=\"$DATE\"/>"
+    done
+    python3 -I tools/ps1/bench_poses.py "$ISO/POSES.BIN"
+    PAK_LINE="$PAK_LINE<file name=\"POSES.BIN\" type=\"data\" source=\"$ROOT/$ISO/POSES.BIN\" date=\"$DATE\"/>"
 fi
 python3 -I tools/ps1/filetable.py blank "$ISO/FILES.TBL"
 python3 - "$ISO/PAD.BIN" <<'PY'

@@ -25,7 +25,9 @@ platform/arena.cpp \
 platform/cdread.cpp \
 platform/pad.cpp \
 platform/perf.cpp \
-platform/stack.cpp
+platform/stack.cpp \
+render/stage.cpp \
+render/bench.cpp
 
 # P03 WP3: .testovl is linked at the top-of-RAM slot and copied out as Overlay.testovl (TEST.OVL on the disc)
 OVERLAYSCRIPT := $(ROOT)/ps1/overlay.ld

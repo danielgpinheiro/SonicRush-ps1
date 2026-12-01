@@ -218,6 +218,8 @@ def supertiles(blocks: bytes, page: bytes) -> tuple[bytes, bytes, bytes, bytes, 
                     continue
                 if len({w >> 10 for w in ws}) != 1:
                     continue
+                if ws[0] >> 10:
+                    continue  # a flipped quad cannot be one 16x16 SPRT_16; keep it loose
                 quads[tuple(ws)] = quads.get(tuple(ws), 0) + 1
     ranked = sorted(quads.items(), key=lambda e: (-e[1], e[0]))
     # Pack the most frequent quads while 4*Q + uncovered chars fits 1,024.
@@ -252,14 +254,26 @@ def supertiles(blocks: bytes, page: bytes) -> tuple[bytes, bytes, bytes, bytes, 
     new_page = bytearray(65536)
     new_id: dict[tuple, int] = {}
     char_map: dict[int, int] = {}
+
+    def copy_char(dst: int, src: int) -> None:
+        """De-tile one 8x8 char from the DS char-linear page into PS1 page rows.
+
+        The source page stores char c as 64 contiguous bytes (8 rows of 8);
+        the GPU samples a 256-wide page, so char c lives at (c%32)*8,
+        (c//32)*8 with a 256-byte row stride.  A straight 64-byte copy puts
+        each row 56 bytes too far right (the P05 stripe bug).
+        """
+        dx, dy = (dst % 32) * 8, (dst // 32) * 8
+        for row in range(8):
+            new_page[(dy + row) * 256 + dx:(dy + row) * 256 + dx + 8] = \
+                page[src * 64 + row * 8:src * 64 + row * 8 + 8]
     for key, slot in packed.items():
         sx, sy = (slot % 16) * 2, (slot // 16) * 2
         base = sy * 32 + sx
         for k, ch in enumerate(key):
             dx, dy = k % 2, k // 2
             dst = base + (dx + dy * 32)
-            src = (ch & 0x3FF) * 64
-            new_page[dst * 64:(dst + 1) * 64] = page[src:src + 64]
+            copy_char(dst, ch & 0x3FF)
             char_map[ch & 0x3FF] = dst
         new_id[key] = base
     # loose chars into the remaining char slots (single cells, any position)
@@ -271,6 +285,13 @@ def supertiles(blocks: bytes, page: bytes) -> tuple[bytes, bytes, bytes, bytes, 
         occupied.update((base, base + 1, base + 32, base + 33))
     loose_map: dict[int, int] = {}
     free = [i for i in range(1024) if i not in occupied]
+    # A loose char used with a flip samples v..v+8; v=248 wraps to 0 on the
+    # GPU, so keep flipped loose chars off the last page row.
+    flipped_chars = set()
+    for block in words:
+        for w in block:
+            if w & 0xC00:
+                flipped_chars.add(w & 0x3FF)
     loose_chars = []
     for block in words:
         for w in block:
@@ -279,10 +300,21 @@ def supertiles(blocks: bytes, page: bytes) -> tuple[bytes, bytes, bytes, bytes, 
                 loose_chars.append(ch)
     if len(free) < len(loose_chars):
         raise ValueError("supertiles: no room for loose chars")
-    for ch, slot in zip(loose_chars, free):
+    safe = [i for i in free if i // 32 < 31 and i % 32 < 31]
+    edge = [i for i in free if i not in set(safe)]
+    flipped_loose = [ch for ch in loose_chars if ch in flipped_chars]
+    plain_loose = [ch for ch in loose_chars if ch not in flipped_chars]
+    slot_iter = iter(safe[:len(flipped_loose)] + safe[len(flipped_loose):] + edge)
+    assigned = {}
+    for ch in flipped_loose:
+        assigned[ch] = next(slot_iter)
+    for ch in plain_loose:
+        assigned[ch] = next(slot_iter)
+    for ch in loose_chars:
+        slot = assigned[ch]
         loose_map[ch] = slot
         char_map[ch] = slot
-        new_page[slot * 64:(slot + 1) * 64] = page[ch * 64:(ch + 1) * 64]
+        copy_char(slot, ch)
     # rewrite tiles
     spr = bytearray()
     for block in words:
@@ -306,7 +338,8 @@ def supertiles(blocks: bytes, page: bytes) -> tuple[bytes, bytes, bytes, bytes, 
     empty = bytearray(128)
     opaque = bytearray(128)
     for ch in range(1024):
-        cell = new_page[ch * 64:(ch + 1) * 64]
+        cx, cy = (ch % 32) * 8, (ch // 32) * 8
+        cell = b"".join(new_page[(cy + row) * 256 + cx:(cy + row) * 256 + cx + 8] for row in range(8))
         if not any(cell):
             empty[ch >> 3] |= 1 << (ch & 7)
         if all(cell):

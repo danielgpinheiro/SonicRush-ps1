@@ -1,0 +1,365 @@
+/* P05: stage pack parsing, VRAM uploads and the C reference layer/BG walk. */
+#include "render/stage.hh"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <psyqo/gpu.hh>
+#include <psyqo/hardware/gpu.hh>
+
+#include "gpu_chain.hh"
+
+extern psyqo::GPU *g_ps1GPU;
+volatile uint32_t g_srBenchBgWords, g_srBenchLayerBlocks, g_srBenchLayerWords;
+volatile uint32_t g_dbg368Used, g_dbg368[400];
+
+namespace {
+
+using namespace sr;
+
+constexpr uint32_t kStageTexpage = 0xE1000000u | 8u | (1u << 7); /* x 512, 8bpp: even page base */
+constexpr uint32_t kStageClut = (480u << 6) | (320u >> 4);
+constexpr uint32_t kBgTexpage = 0xE1000000u | 7u; /* x 448, 4bpp */
+constexpr uint32_t kStagePageAttr = kStageTexpage & 0xffffu;
+constexpr uint32_t kBgPageAttr = kBgTexpage & 0xffffu;
+constexpr uint32_t kBgClut = (480u << 6) | (576u >> 4);
+
+constexpr uint32_t kEmptyScratch = 0x1F800100u;
+constexpr uint32_t kOpaqueScratch = 0x1F800180u;
+
+constexpr int kScreenW = 320, kScreenH = 240;
+constexpr int kLayerZ[2] = {960, 64}; /* layer B behind, layer A in front */
+constexpr int kBgZ = 990;
+
+inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+inline uint32_t le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+inline bool tagIs(const StageSection &s, const char *t) {
+    return s.tag[0] == t[0] && s.tag[1] == t[1] && s.tag[2] == t[2] && s.tag[3] == t[3];
+}
+inline bool emptyChar(unsigned c) {
+    const volatile uint8_t *m = reinterpret_cast<const volatile uint8_t *>(kEmptyScratch);
+    return (m[c >> 3] >> (c & 7)) & 1;
+}
+inline bool opaqueChar(unsigned c) {
+    const volatile uint8_t *m = reinterpret_cast<const volatile uint8_t *>(kOpaqueScratch);
+    return (m[c >> 3] >> (c & 7)) & 1;
+}
+inline uint32_t xy(int x, int y) { return ((uint32_t)(y & 0xffff) << 16) | (uint32_t)(x & 0xffff); }
+inline uint32_t uv(uint32_t u, uint32_t v) { return ((v & 0xff) << 8) | (u & 0xff); }
+inline uint32_t clutuv(uint32_t clut, uint32_t u, uint32_t v) { return (clut << 16) | uv(u, v); }
+
+uint32_t *spr8(uint32_t *p, uint32_t color, int x, int y, uint32_t u, uint32_t v, uint32_t clut) {
+    p[0] = 0x74000000u | (color & 0xffffff);
+    p[1] = xy(x, y);
+    p[2] = clutuv(clut, u, v);
+    return p + 3;
+}
+uint32_t *spr16(uint32_t *p, uint32_t color, int x, int y, uint32_t u, uint32_t v, uint32_t clut) {
+    p[0] = 0x7C000000u | (color & 0xffffff);
+    p[1] = xy(x, y);
+    p[2] = clutuv(clut, u, v);
+    return p + 3;
+}
+/* Two flat textured triangles: the quad's own page bits are ignored by the
+ * second triangle on some GPUs, so each triangle carries CLUT (first UV) and
+ * page (second UV) explicitly. */
+uint32_t *tri8(uint32_t *p, uint32_t color, int x, int y, uint32_t u, uint32_t v, bool hf, bool vf,
+               uint32_t clut, uint32_t page) {
+    const uint32_t u0 = hf ? u + 8 : u, u1 = hf ? u : u + 8;
+    const uint32_t v0 = vf ? v + 8 : v, v1 = vf ? v : v + 8;
+    p[0] = 0x24808080u;
+    p[1] = xy(x, y); p[2] = clutuv(clut, u0, v0);
+    p[3] = xy(x + 8, y); p[4] = (page << 16) | uv(u1, v0);
+    p[5] = xy(x, y + 8); p[6] = uv(u0, v1);
+    p[7] = 0x24808080u;
+    p[8] = xy(x + 8, y); p[9] = clutuv(clut, u1, v0);
+    p[10] = xy(x, y + 8); p[11] = (page << 16) | uv(u0, v1);
+    p[12] = xy(x + 8, y + 8); p[13] = uv(u1, v1);
+    return p + 14;
+}
+
+unsigned blockWalk(const StagePack &pack, unsigned blockId, int baseX, int baseY, uint32_t *out, unsigned maxWords,
+                   uint32_t color) {
+    if (blockId == 0 || blockId >= pack.numBlocks) return 0;
+    const StageSection *blk = stageSection(pack, "BLKS");
+    const StageSection *spr = stageSection(pack, "SPR1");
+    if (!blk || !spr || blockId * 128u + 128u > blk->size || blockId * 2u + 2u > spr->size) return 0;
+    const uint8_t *tiles = blk->data + blockId * 128;
+    const uint16_t flags = le16(spr->data + blockId * 2);
+    uint32_t *p = out;
+    const uint32_t *end = out + maxWords;
+    unsigned char seen[8] = {}; /* row mask of cells inside a packed SPRT_16 */
+    for (int ty = 0; ty < 8; ty++) {
+        for (int tx = 0; tx < 8; tx++) {
+            if (seen[ty] & (1u << tx)) continue;
+            const uint8_t *hw = tiles + (ty * 8 + tx) * 2;
+            const uint16_t w = le16(hw);
+            const unsigned ch = w & 0x3FF;
+            const bool hf = (w & 0x400) != 0, vf = (w & 0x800) != 0;
+            const bool quad = ((tx & 1) == 0 && (ty & 1) == 0 && ((flags >> ((ty >> 1) * 4 + (tx >> 1))) & 1)) != 0;
+            if (quad && tx < 7 && ty < 7) {
+                const uint16_t b0 = le16(tiles + (ty * 8 + tx) * 2);
+                const uint16_t b1 = le16(tiles + (ty * 8 + tx + 1) * 2);
+                const uint16_t b2 = le16(tiles + ((ty + 1) * 8 + tx) * 2);
+                const uint16_t b3 = le16(tiles + ((ty + 1) * 8 + tx + 1) * 2);
+                const unsigned c0 = b0 & 0x3FF;
+                if (emptyChar(c0) && emptyChar(b1 & 0x3FF) && emptyChar(b2 & 0x3FF) && emptyChar(b3 & 0x3FF)) {
+                    seen[ty] |= 3u << tx;
+                    seen[ty + 1] |= 3u << tx;
+                    continue;
+                }
+                if (p + 3 > end) return (unsigned)(p - out);
+                const uint32_t u = (c0 % 32) * 8, v = (c0 / 32) * 8;
+                const uint32_t col = color;
+                if (b0 & 0xC00) {
+                    /* A packed quad may carry flip bits.  A 16x16 rectangle cannot apply them, and a
+                     * single 8x8 quad would leave the other three cells undiscovered, so draw the
+                     * four packed chars individually (one tri each when flipped). */
+                    const uint16_t qw[4] = {b0, b1, b2, b3};
+                    for (int k = 0; k < 4; k++) {
+                        const unsigned qc = qw[k] & 0x3FF;
+                        if (emptyChar(qc)) continue;
+                        const uint32_t qu = (qc % 32) * 8, qv = (qc / 32) * 8;
+                        const int qx = baseX + tx * 8 + (k & 1) * 8;
+                        const int qy = baseY + ty * 8 + (k >> 1) * 8;
+                        if (qw[k] & 0xC00) {
+                            if (p + 14 > end) return (unsigned)(p - out);
+                            p = tri8(p, col, qx, qy, qu, qv, (qw[k] & 0x400) != 0, (qw[k] & 0x800) != 0,
+                                     kStageClut, kStagePageAttr);
+                        } else {
+                            if (p + 3 > end) return (unsigned)(p - out);
+                            p = spr8(p, col, qx, qy, qu, qv, kStageClut);
+                        }
+                    }
+                } else {
+                    p = spr16(p, col, baseX + tx * 8, baseY + ty * 8, u, v, kStageClut);
+                }
+                seen[ty] |= 3u << tx;
+                seen[ty + 1] |= 3u << tx;
+                tx++;
+                continue;
+            }
+            if (emptyChar(ch)) continue;
+            const uint32_t u = (ch % 32) * 8, v = (ch / 32) * 8;
+            if (hf || vf) {
+                if (p + 14 > end) return (unsigned)(p - out);
+                p = tri8(p, color, baseX + tx * 8, baseY + ty * 8, u, v, hf, vf, kStageClut, kStagePageAttr);
+            } else {
+                if (p + 3 > end) return (unsigned)(p - out);
+                p = spr8(p, color, baseX + tx * 8, baseY + ty * 8, u, v, kStageClut);
+            }
+        }
+    }
+    return (unsigned)(p - out);
+}
+
+/* the layer's block id at (x,y), or 0 outside the map */
+inline unsigned layerId(const StageSection &sec, unsigned w, unsigned h, int bx, int by) {
+    if (bx < 0 || by < 0 || (unsigned)bx >= w || (unsigned)by >= (unsigned)h) return 0;
+    const uint32_t off = 4 + ((uint32_t)by * w + (uint32_t)bx) * 2;
+    if (off + 2 > sec.size) return 0;
+    return le16(sec.data + off);
+}
+
+/* BG1: 8x8 4bpp tiles. z11/z41 sample the scroll once per 8-row band; z21 uses the per-line table below. */
+void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
+    const StageSection *mp = stageSection(pack, "BGMP");
+    const StageSection *ch = stageSection(pack, "BGCH");
+    if (!mp || !ch || mp->size < 4) return;
+    const unsigned bw = le16(mp->data), bh = le16(mp->data + 2);
+    if (bw == 0 || bh == 0 || mp->size < 4 + bw * bh * 2) return;
+    const uint8_t *entries = mp->data + 4;
+    const unsigned bgW = bw * 8, bgH = bh * 8;
+    if (uint32_t *tp = sr::chainPrim(1, 1000)) *tp = kBgTexpage;
+    int bgX = 0, bgY = 0;
+    if (pack.zone == 1) { /* Water Palace: still above the water, x/4, y ratio like the DS */
+        bgX = (camX * 256 / 4) & 0xffff;
+        bgY = (camY * 256 / 8) & 0xffff;
+    } else {
+        bgX = (camX * 256 / 14) & 0xffff;
+        bgY = (camY * 256 / 8) & 0xffff;
+    }
+    if (pack.zone == 2 && (frame & 0)) { /* keep the frame parameter live for the palette path below */
+    }
+    uint32_t color = 0x808080;
+    ChainSpan bg = sr::chainSpanBegin(240, kBgZ);
+    if (!bg.frag) return;
+    unsigned bgUsed = 0;
+    const int rowStart = 0;
+    for (int sy = 0; sy < kScreenH; sy += 8) {
+        const int wy = (sy + (bgY >> 8)) & (bgH - 1);
+        const int ty = wy >> 3;
+        for (int sx = 0; sx < kScreenW; sx += 8) {
+            const int wx = (sx + (bgX >> 8)) & (bgW - 1);
+            const int tx = wx >> 3;
+            const unsigned e = le16(entries + (ty * bw + tx) * 2);
+            const unsigned c = e & 0x3FF;
+            if (c == 0) continue;
+            const unsigned pal = (e >> 12) & 0xF;
+            const uint32_t u = (c % 32) * 8, v = (c / 32) * 8;
+            const unsigned need = (e & 0xC00) ? 14 : 3;
+            if (bgUsed + need > 240) {
+                sr::chainSpanEnd(bg, bgUsed);
+                bg = sr::chainSpanBegin(240, kBgZ);
+                if (!bg.frag) return;
+                bgUsed = 0;
+            }
+            uint32_t *p = bg.data + bgUsed;
+            if (e & 0xC00)
+                p = tri8(p, color, sx, sy, u, v, (e & 0x400) != 0, (e & 0x800) != 0, kBgClut + pal, kBgPageAttr);
+            else p = spr8(p, color, sx, sy, u, v, kBgClut + pal);
+            bgUsed += need;
+        }
+    }
+    sr::chainSpanEnd(bg, bgUsed);
+    g_srBenchBgWords = bgUsed;
+    (void)rowStart;
+}
+
+}  // namespace
+
+namespace sr {
+
+const StageSection *stageSection(const StagePack &pack, const char *tag) {
+    for (unsigned i = 0; i < pack.count; i++)
+        if (tagIs(pack.sections[i], tag)) return &pack.sections[i];
+    return nullptr;
+}
+
+bool stageParse(StagePack &out, const uint8_t *image, uint32_t size) {
+    out = {};
+    if (!image || size < 32 || image[0] != 'R' || image[1] != 'P' || image[2] != 'A' || image[3] != 'K') return false;
+    if (le16(image + 4) != 1) return false;
+    const unsigned count = le16(image + 6);
+    if (count == 0 || count > 32) return false;
+    if (le32(image + 8) != size || 32 + count * 16 > size) return false;
+    out.image = image;
+    out.size = size;
+    out.count = count;
+    for (unsigned i = 0; i < count; i++) {
+        const uint8_t *e = image + 32 + i * 16;
+        const uint32_t off = le32(e + 4), len = le32(e + 8);
+        if ((off & 2047) || off < 32 + count * 16 || off > size || len > size - off) return false;
+        StageSection &s = out.sections[i];
+        for (int k = 0; k < 4; k++) s.tag[k] = (char)e[k];
+        s.tag[4] = 0;
+        s.data = image + off;
+        s.size = len;
+    }
+    const StageSection *info = stageSection(out, "INFO");
+    if (!info || info->size < 36) return false;
+    const uint8_t *p = info->data;
+    out.stage = p[0];
+    out.zone = p[1];
+    out.act = p[2];
+    out.flags = p[3];
+    out.blocksW = le16(p + 4);
+    out.blocksH = le16(p + 6);
+    out.numBlocks = le16(p + 8);
+    out.numChars = le16(p + 10);
+    out.regionCols = p[12];
+    out.regionRows = p[13];
+    out.objects = le32(p + 16);
+    out.rings = le32(p + 20);
+    out.decor = le32(p + 24);
+    out.widthPx = le32(p + 28);
+    out.heightPx = le32(p + 32);
+    return out.blocksW && out.blocksH && out.numBlocks;
+}
+
+bool stageUpload(StagePack &pack) {
+    const StageSection *vram = stageSection(pack, "VRAM");
+    if (!vram || (vram->size % 16)) return false;
+    for (uint32_t off = 0; off + 16 <= vram->size; off += 16) {
+        const uint8_t *e = vram->data + off;
+        char tag[5] = {(char)e[0], (char)e[1], (char)e[2], (char)e[3], 0};
+        unsigned x = le16(e + 4), y = le16(e + 6), w = le16(e + 8), h = le16(e + 10);
+        if (tag[0] == 'C' && tag[1] == 'H' && tag[2] == 'R') x = 512; /* P05: 8bpp page at an even page base */
+        const StageSection *src = stageSection(pack, tag);
+        if (!src || w == 0 || h == 0 || x + w > 1024 || y + h > 512) continue;
+        if (w * h * 2 > src->size) continue;
+        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(src->data),
+                               {.pos = {{.x = (int16_t)x, .y = (int16_t)y}},
+                                .size = {{.w = (int16_t)w, .h = (int16_t)h}}});
+    }
+    const StageSection *e = stageSection(pack, "CHRE"), *o = stageSection(pack, "CHRO");
+    volatile uint8_t *sp = reinterpret_cast<volatile uint8_t *>(kEmptyScratch);
+    if (e && e->size >= 128)
+        for (unsigned i = 0; i < 128; i++) sp[i] = e->data[i];
+    else
+        for (unsigned i = 0; i < 128; i++) sp[i] = 0;
+    sp = reinterpret_cast<volatile uint8_t *>(kOpaqueScratch);
+    if (o && o->size >= 128)
+        for (unsigned i = 0; i < 128; i++) sp[i] = o->data[i];
+    else
+        for (unsigned i = 0; i < 128; i++) sp[i] = 0;
+    return true;
+}
+
+unsigned stageBlockC(const StagePack &pack, unsigned blockId, int baseX, int baseY, uint32_t *out, unsigned maxWords) {
+    return blockWalk(pack, blockId, baseX, baseY, out, maxWords, 0x808080);
+}
+
+extern "C" unsigned srStageBlockFallback(const StagePack *pack, unsigned blockId, int baseX, int baseY,
+                                         uint32_t *out, unsigned maxWords) {
+    return pack ? stageBlockC(*pack, blockId, baseX, baseY, out, maxWords) : 0;
+}
+
+void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
+    g_srBenchLayerBlocks = 0;
+    g_srBenchLayerWords = 0;
+    if (uint32_t *tp = chainPrim(1, 980)) *tp = kStageTexpage;
+    drawBg(pack, camX, camY, frame);
+    const StageSection *la = stageSection(pack, "LAYA");
+    const StageSection *lb = stageSection(pack, "LAYB");
+    for (int layer = 0; layer < 2; layer++) {
+        const StageSection *map = layer ? la : lb;
+        if (!map || map->size < 4) continue;
+        const unsigned w = le16(map->data), h = le16(map->data + 2);
+        if (!w || !h || map->size < 4 + w * h * 2) continue;
+        const int bx0 = camX >> 6, bx1 = (camX + kScreenW - 1) >> 6;
+        const int by0 = camY >> 6, by1 = (camY + kScreenH - 1) >> 6;
+        for (int by = by0; by <= by1; by++) {
+            for (int bx = bx0; bx <= bx1; bx++) {
+                const unsigned id = layerId(*map, w, h, bx, by);
+                if (!id) continue;
+                const int baseX = bx * 64 - camX, baseY = by * 64 - camY;
+                if (baseX >= kScreenW || baseY >= kScreenH || baseX + 64 <= 0 || baseY + 64 <= 0) continue;
+                static uint32_t tmp[64 * 14];
+                unsigned used;
+#if SR_STAGE_ASM
+                used = srStageBlockAsm(stageSection(pack, "BLKS")->data, stageSection(pack, "SPR1")->data,
+                                       reinterpret_cast<const void *>(kEmptyScratch),
+                                       reinterpret_cast<const void *>(kOpaqueScratch), id, baseX, baseY,
+                                       tmp, 64 * 9);
+#else
+                used = stageBlockC(pack, id, baseX, baseY, tmp, 64 * 14);
+#endif
+                if (id == 368) { g_dbg368Used = used; for (unsigned di = 0; di < used && di < 400; di++) g_dbg368[di] = tmp[di]; }
+                                g_srBenchLayerBlocks = g_srBenchLayerBlocks + 1;
+                g_srBenchLayerWords = g_srBenchLayerWords + used;
+                unsigned off = 0;
+                while (off < used) {
+                    ChainSpan span = chainSpanBegin(240, kLayerZ[layer]);
+                    if (!span.frag) break;
+                    unsigned n = 0;
+                    while (off < used) {
+                        const uint32_t cmd = tmp[off];
+                        const unsigned top = (unsigned)(cmd >> 24);
+                        const unsigned plen = top == 0x24 ? 7 : (top == 0x2C ? 9 : 3);
+                        if (n + plen > 240) break;
+                        for (unsigned i = 0; i < plen; i++) span.data[n + i] = tmp[off + i];
+                        n += plen;
+                        off += plen;
+                    }
+                    chainSpanEnd(span, n);
+                    if (n == 0) break;
+                }
+            }
+        }
+    }
+}
+
+}  // namespace sr

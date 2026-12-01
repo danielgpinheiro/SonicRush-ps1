@@ -20,6 +20,19 @@ constexpr unsigned kOtBuckets = 1024;
 
 void chainBegin();                     /* reset the arena and clear the ordering table */
 uint32_t *chainPrim(unsigned words, int z); /* n words to fill, linked into bucket z; null when the arena is full */
+
+/* A run of prims linked as one fragment.  The PS1 DMA-chain length field is 8 bits, so a fragment holds at
+ * most 255 words; callers rotate through several spans for a layer. */
+struct ChainSpan {
+    void *frag;
+    unsigned nextLow;
+    uint32_t *data;
+    unsigned max, usedBefore;
+};
+ChainSpan chainSpanBegin(unsigned maxWords, int z);
+void chainSpanEnd(ChainSpan &span, unsigned usedWords);
+
+uint32_t chainCrc();                   /* CRC-32 of the words queued since chainBegin (CHAINCRC builds) */
 void chainSubmit();                    /* DMA it and poll until the GPU took it */
 void chainWait();                      /* poll a previous chain out (the frame's GPU-tail measurement) */
 bool chainBusy();

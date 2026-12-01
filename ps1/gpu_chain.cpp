@@ -52,6 +52,49 @@ uint32_t *sr::chainPrim(unsigned words, int z) {
     return reinterpret_cast<uint32_t *>(frag + 1);
 }
 
+sr::ChainSpan sr::chainSpanBegin(unsigned maxWords, int z) {
+    if (z < 0) z = 0;
+    if (z > (int)kOtBuckets - 1) z = (int)kOtBuckets - 1;
+    ChainSpan span{};
+    if (maxWords == 0 || maxWords > 255 || s_used + maxWords + 1 > kArenaWords) {
+        g_srChainOverflows = g_srChainOverflows + 1;
+        return span;
+    }
+    auto *frag = reinterpret_cast<psyqo::Fragments::ChainEntry *>(&s_arena[s_used]);
+    auto *table = s_ot + 1;
+    span.frag = frag;
+    span.nextLow = (unsigned)(table[z].head & 0xffffff);
+    span.data = reinterpret_cast<uint32_t *>(frag + 1);
+    span.max = maxWords;
+    span.usedBefore = s_used;
+    s_used += maxWords + 1;
+    frag->head = (1u << 24) | span.nextLow;
+    table[z].head = (uintptr_t)frag & 0xffffff;
+    g_srChainPrims = g_srChainPrims + 1;
+    return span;
+}
+
+void sr::chainSpanEnd(ChainSpan &span, unsigned usedWords) {
+    if (!span.frag || usedWords > span.max) return;
+    auto *frag = static_cast<psyqo::Fragments::ChainEntry *>(span.frag);
+    frag->head = ((uintptr_t)usedWords << 24) | span.nextLow;
+    s_used = span.usedBefore + usedWords + 1;
+    g_srChainWords = g_srChainWords + usedWords;
+    span.frag = nullptr;
+}
+
+uint32_t sr::chainCrc() {
+    uint32_t crc = 0xffffffffu;
+    for (unsigned i = 0; i < s_used; i++) {
+        uint32_t v = s_arena[i];
+        for (int k = 0; k < 4; k++) {
+            crc ^= (v >> (k * 8)) & 0xff;
+            for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
 bool sr::chainBusy() { return dmaBusy() || !gpuReady(); }
 
 void sr::chainWait() {

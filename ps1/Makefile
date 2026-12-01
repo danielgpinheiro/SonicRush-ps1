@@ -20,6 +20,8 @@ TEST ?= 0
 PERF ?= 0
 DEBUG_OVERLAY ?= 0
 PAK ?= 0
+STAGE_BENCH ?= 0
+STAGE_ASM ?= 0
 
 KIND := release
 ifeq ($(TEST),1)
@@ -38,6 +40,12 @@ endif
 ifeq ($(PAK),1)
 KIND := pakt
 endif
+ifeq ($(STAGE_BENCH),1)
+KIND := bench
+ifeq ($(STAGE_ASM),0)
+KIND := benchc
+endif
+endif
 
 OUT := $(ROOT)/build/ps1/$(KIND)
 STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nogit)$(shell test -n "$$(git -C $(ROOT) status --porcelain -- ps1 tools/ps1 2>/dev/null)" && echo +)
@@ -45,14 +53,16 @@ STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nog
 .PHONY: all disc dist check clean
 
 all:
-	@mkdir -p $(OUT)/platform
+	@mkdir -p $(OUT)/platform $(OUT)/render
 	@{ echo '#define SR_STAMP "$(STAMP)"'; \
 	   echo '#define SR_TEST $(TEST)'; \
 	   echo '#define SR_PERF $(PERF)'; \
 	   echo '#define SR_DEBUG_OVERLAY $(DEBUG_OVERLAY)'; \
-	   echo '#define SR_TEST_PAK $(PAK)'; } >$(OUT)/srbuild.h.tmp
+	   echo '#define SR_TEST_PAK $(PAK)'; \
+	   echo '#define SR_STAGE_BENCH $(STAGE_BENCH)'; \
+	   echo '#define SR_STAGE_ASM $(STAGE_ASM)'; } >$(OUT)/srbuild.h.tmp
 	@if cmp -s $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; then rm -f $(OUT)/srbuild.h.tmp; else mv $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; fi
-	@$(MAKE) --no-print-directory -C $(OUT) -f $(ROOT)/ps1/build.mk ROOT=$(ROOT) PAK=$(PAK)
+	@$(MAKE) --no-print-directory -C $(OUT) -f $(ROOT)/ps1/build.mk ROOT=$(ROOT) PAK=$(PAK) STAGE_ASM=$(STAGE_ASM)
 	@python3 -I $(ROOT)/tools/ps1/ovlgraph.py $(OUT)/srush.elf --check
 
 disc: all

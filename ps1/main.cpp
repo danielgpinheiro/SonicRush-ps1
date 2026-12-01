@@ -33,6 +33,7 @@
 #include "platform/pad.hh"
 #include "platform/perf.hh"
 #include "platform/stack.hh"
+#include "render/bench.hh"
 
 /* the IRQ guard (platform/irq_guard.cpp) and platform/cdread.cpp read these */
 psyqo::GPU *g_ps1GPU = nullptr;
@@ -241,6 +242,9 @@ psyqo::Coroutine<> SrApp::boot() {
                (unsigned)SR_STACK_BYTES, PS1StackGuardBroken() ? "BROKEN" : "OK");
     }
 
+#if SR_STAGE_BENCH
+    if (ftbOk) sr::benchStart(ftb, files, &m_cdrom, &gpu());
+#endif
     g_srBootDone = 1;
     printf("SRUSH boot: pass %08x fail %08x files %u ovl %u gpu %u flip %08x/%u\n", (unsigned)g_srPass,
            (unsigned)g_srFail, (unsigned)files, (unsigned)g_srOvlBytes, (unsigned)g_ps1GpuType,

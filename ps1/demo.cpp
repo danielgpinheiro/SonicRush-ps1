@@ -21,6 +21,7 @@
 #include "gpu_chain.hh"
 #include <psyqo/xprintf.h>
 #include "platform/perf.hh"
+#include "render/bench.hh"
 
 using namespace psyqo::trig_literals;
 
@@ -195,19 +196,27 @@ void DemoScene::frame() {
     const uint16_t l2d = lines();
     fill(1023, gpu().getParity() ? 256 : 0, 8, 12, 28);
 
-    /* the SPRT_16 checkerboard: one texpage command, then 8 x 6 cells */
-    if (uint32_t *p = chainPrim(1, 1018)) *p = 0xE1000400u | (uint32_t)(kTexX / 64);
+    bool bench = false;
+#if SR_STAGE_BENCH
+    bench = sr::benchBuildFrame();
+#endif
+    if (!bench) {
+        /* the SPRT_16 checkerboard: one texpage command, then 8 x 6 cells */
+        if (uint32_t *p = chainPrim(1, 1018)) *p = 0xE1000400u | (uint32_t)(kTexX / 64);
 
-    for (int y = 0; y < 6; y++)
-        for (int x = 0; x < 8; x++) {
-            const bool alt = ((x + y) & 1) != 0;
-            sprite16(1000, 24 + x * 16, 56 + y * 16, alt ? 0xE0 : 0x30, alt ? 0x40 : 0x50, alt ? 0x20 : 0xD0);
-        }
+        for (int y = 0; y < 6; y++)
+            for (int x = 0; x < 8; x++) {
+                const bool alt = ((x + y) & 1) != 0;
+                sprite16(1000, 24 + x * 16, 56 + y * 16, alt ? 0xE0 : 0x30, alt ? 0x40 : 0x50, alt ? 0x20 : 0xD0);
+            }
+    }
     g_srPerf[kPfCpu2d] = (uint16_t)(lines() - l2d);
 
     const uint16_t l3d = lines();
-    emerald(m_trig, m_rot);
-    m_rot += 0.02_pi;
+    if (!bench) {
+        emerald(m_trig, m_rot);
+        m_rot += 0.02_pi;
+    }
     g_srPerf[kPfCpu3d] = (uint16_t)(lines() - l3d);
 
     /* the boot-test cells: green pass, red fail, grey pending */
