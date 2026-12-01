@@ -46,15 +46,15 @@ Phase: [P05](p05-2d-stage-renderer.md). Master: `docs/ports/sonic-rush/81-sonic-
 
 ## Current cost (not the P05 gate)
 
-The `benchc` histogram (`g_srBenchHist`, 256 bins of 4 root-counter ticks) over all 60 poses on the
-DuckStation SCPH-101 headless host gives a stage-only CPU cost per frame: **median p95 92, highest p95 196**
-(z11 pose 3). Disabling the background gives median 48 / max 184, so the cached static `LAYB`/`LAYA` walk is
-about 42 and `BGMP` about 50. The P05 gate (<=135 hblanks for all 2D including BAC) is still open; the GPU
-tail, simulation and `BAC` sprites are not in this number. `STAGE_ASM=1` does not link yet:
-`srStageBlockAsm` is the WP1 assembly walker still to be written; the C walker (`STAGE_ASM=0`) is the current
-reference.
+**Corrected 2026-12-01:** the earlier 92/196 numbers were measured with a wrong primitive length. The flipped
+tile path emits **two `POLY_FT3` primitives, 14 words** (`tri8` returns `p + 14`), but the span copier advanced
+`0x24` by **7** words, so every second triangle was parsed as a new primitive and flipped tiles lost the second
+half of their geometry. Fixed in `stageDraw` (`plen == 14`, XY at words 1/3/5/8/10/12). With the fix the
+`benchc` histogram over 59 poses on DuckStation SCPH-101 is **median 108, p95 236, max 264** stage-only CPU
+hblanks; the gate (<=135 including `BAC`) is therefore further away than the old (broken) measurement said.
+Disabling the background still removes about 48 from the median.
 
-Three C changes cut the stage-only cost from 180/384 (first measurement) to 92/196:
+The rest of the 92/196 history is kept as the record of the layout work:
 
 - `drawBg` caches, per world tile, the length of the horizontal run of contiguous 4bpp chars with the same
   palette and no flips, and emits one variable-size textured rectangle (`64h`) per run; the cache is
@@ -67,6 +67,19 @@ Three C changes cut the stage-only cost from 180/384 (first measurement) to 92/1
 
 A `-O2` stage.cpp build measured identical (the hot path is memory-bound prim emission and the trampoline
 copy), so the remaining speed work is the WP1 assembly walker/relocator, not compiler flags.
+
+## Tried on 2026-12-01 (not landed)
+
+- The WP1 relocator as a mask-copy kernel (`lbu` mask + load/add/store per word) measured 100/204 on the
+  template-cache path and as a per-primitive dispatcher 144/360; both were slower than the compiler's
+  specialized per-prim copy and were reverted.
+- Build-time flipped-char variants (one mirrored copy in the `CHR0` page, tiles rewritten to unflipped
+  `SPRT_8`) saved only 51 words in the z11 pose set (the `0x24` triangles are a small minority) and were
+  reverted; the pack page has no spare room for both variants and the same number of packed quads.
+- A VRAM block cache (draw each 64x64 block once into a 15-bit cache page with `E3h/E4h/E5h`, then one
+  sprite per block) was prototyped and reverted: the offscreen clear/area path wrote only one cell on the
+  target emulator, so it was not a usable result. This remains the most promising direction (one 4-word
+  sprite per block instead of the tile list), but it needs its own P05 sub-phase and a VRAM map.
 
 ## Open for P05
 
