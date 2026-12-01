@@ -22,6 +22,7 @@ DEBUG_OVERLAY ?= 0
 PAK ?= 0
 STAGE_BENCH ?= 0
 MODEL_BENCH ?= 0
+CORE ?= 0
 LIMB_ASM ?= 1
 STAGE_ASM ?= 0
 
@@ -66,6 +67,12 @@ endif
 ifeq ($(Z11MLOD),1)
 KIND := z11mlod
 endif
+ifeq ($(CORE),1)
+KIND := core
+ifeq ($(MODEL_BENCH),1)
+KIND := playz11
+endif
+endif
 
 OUT := $(ROOT)/build/ps1/$(KIND)
 STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nogit)$(shell test -n "$$(git -C $(ROOT) status --porcelain -- ps1 tools/ps1 2>/dev/null)" && echo +)
@@ -73,7 +80,7 @@ STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nog
 .PHONY: all disc dist check clean
 
 all:
-	@mkdir -p $(OUT)/platform $(OUT)/render
+	@mkdir -p $(OUT)/platform $(OUT)/render $(OUT)/game $(OUT)/player
 	@{ echo '#define SR_STAMP "$(STAMP)"'; \
 	   echo '#define SR_TEST $(TEST)'; \
 	   echo '#define SR_PERF $(PERF)'; \
@@ -81,10 +88,11 @@ all:
 	   echo '#define SR_TEST_PAK $(PAK)'; \
 	   echo '#define SR_STAGE_BENCH $(STAGE_BENCH)'; \
 	   echo '#define SR_MODEL_BENCH $(MODEL_BENCH)'; \
+	   echo '#define SR_CORE $(CORE)'; \
 	   echo '#define SR_STAGE_ASM $(STAGE_ASM)'; \
 	   echo '#define SR_LIMB_ASM $(LIMB_ASM)'; } >$(OUT)/srbuild.h.tmp
 	@if cmp -s $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; then rm -f $(OUT)/srbuild.h.tmp; else mv $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; fi
-	@$(MAKE) --no-print-directory -C $(OUT) -f $(ROOT)/ps1/build.mk ROOT=$(ROOT) PAK=$(PAK) STAGE_ASM=$(STAGE_ASM) LIMB_ASM=$(LIMB_ASM)
+	@$(MAKE) --no-print-directory -C $(OUT) -f $(ROOT)/ps1/build.mk ROOT=$(ROOT) PAK=$(PAK) CORE=$(CORE) MODEL_BENCH=$(MODEL_BENCH) STAGE_ASM=$(STAGE_ASM) LIMB_ASM=$(LIMB_ASM)
 	@python3 -I $(ROOT)/tools/ps1/ovlgraph.py $(OUT)/srush.elf --check
 
 disc: all

@@ -31,6 +31,8 @@ boss1) FLAGS="MODEL_BENCH=1 BOSS=1" ;;
 bossf) FLAGS="MODEL_BENCH=1 BOSSF=1" ;;
 z11m) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11M=1" ;;
 z11mlod) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11MLOD=1" ;;
+core) FLAGS="CORE=1 TEST=1 STAGE_ASM=1" ;;
+playz11) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1" ;;
 benchc) FLAGS="STAGE_BENCH=1 STAGE_ASM=0" ;;
 perfdbg) FLAGS="PERF=1 DEBUG_OVERLAY=1" ;;
 *) echo "mkdisc.sh: unknown kind $KIND" >&2; exit 4 ;;
@@ -92,6 +94,21 @@ if [ "$KIND" = boss1 ] || [ "$KIND" = bossf ]; then
     fi
     python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" $MODELS >/dev/null
     PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
+fi
+if [ "$KIND" = core ] || [ "$KIND" = playz11 ]; then
+    [ -f build/ps1/packs/Z11.PAK ] || { echo "mkdisc.sh: Z11.PAK missing" >&2; exit 1; }
+    cp build/dreamcast/player/trig.bin "$ISO/TRIG.BIN"
+    cp build/dreamcast/player/physics.bin "$ISO/PHYS.BIN"
+    cp build/ps1/packs/Z11.PAK "$ISO/Z11.PAK"
+    PAK_LINE="<file name=\"TRIG.BIN\" type=\"data\" source=\"$ROOT/$ISO/TRIG.BIN\" date=\"$DATE\"/>
+<file name=\"PHYS.BIN\" type=\"data\" source=\"$ROOT/$ISO/PHYS.BIN\" date=\"$DATE\"/>
+<file name=\"Z11.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z11.PAK\" date=\"$DATE\"/>"
+    if [ "$KIND" = playz11 ]; then
+        python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --model son \
+            --anim "$ROOT/build/dreamcast/models/narc__player_lz7__son.dca:com_walk1:son" >/dev/null
+        PAK_LINE="$PAK_LINE
+<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
+    fi
 fi
 if [ "$KIND" = model ]; then
     [ -f build/ps1/packs/MODELS.PAK ] || { echo "mkdisc.sh: MODELS.PAK missing" >&2; exit 1; }

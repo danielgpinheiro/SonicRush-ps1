@@ -439,10 +439,15 @@ def convert_models(models_dir: Path) -> dict:
                                  % (model["name"], strip_index))
             material, vis_node, vis_default = by_strip.get(strip_index, (0, 0xFFFF, 1))
             # Quad-first: DS quads stay GT4 where the source is a quad or the
-            # even vertices of a quad strip; triangle strips become GT3.
+            # even vertices of a quad strip; separate tris/quads stay separate;
+            # triangle strips become GT3 with alternating winding.
             poly = []
-            if _prim == 1 and count == 4:
-                poly.append((first, first + 1, first + 2, first + 3, 4))
+            if _prim == 0 and count >= 3:
+                for i in range(0, count - 2, 3):
+                    poly.append((first + i, first + i + 1, first + i + 2, 3))
+            elif _prim == 1 and count >= 4:
+                for i in range(0, count - 3, 4):
+                    poly.append((first + i, first + i + 1, first + i + 2, first + i + 3, 4))
             elif _prim == 3 and count >= 4 and count % 2 == 0:
                 for i in range(count // 2 - 1):
                     poly.append((first + 2 * i, first + 2 * i + 1, first + 2 * i + 3,

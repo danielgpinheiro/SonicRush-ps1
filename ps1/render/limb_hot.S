@@ -357,3 +357,28 @@ srLimbDraw:
     addiu $sp, $sp, 40
     jr $ra
     nop
+
+/* -------------------------------------------------------------------------
+ * void srLimbFaces(SrLimbDrawArgs *a0)
+ * Same as Pass 2 of srLimbDraw: vertices are already transformed in
+ * Scratchpad 0x1F800000 (used for mixed-bone stitching limbs where lfl & 1).
+ * Kept in .text.srLimbDraw so the local branch to .Lfaces_init stays intra-section.
+ * ------------------------------------------------------------------------- */
+    .global srLimbFaces
+    .type srLimbFaces, @function
+
+srLimbFaces:
+    addiu $sp, $sp, -40
+    sw $ra, 0($sp)
+    sw $s0, 4($sp)
+    sw $s1, 8($sp)
+    sw $s2, 12($sp)
+    sw $s3, 16($sp)
+    sw $s4, 20($sp)
+    sw $s5, 24($sp)
+    sw $s6, 28($sp)
+    sw $s7, 32($sp)
+    move $s0, $a0
+    lui $s7, 0x1f80
+    b .Lfaces_init
+    nop

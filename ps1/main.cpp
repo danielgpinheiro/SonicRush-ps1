@@ -35,6 +35,9 @@
 #include "platform/stack.hh"
 #include "render/bench.hh"
 #include "render/modelbench.hh"
+#if SR_CORE
+#include "game/core.hh"
+#endif
 
 /* the IRQ guard (platform/irq_guard.cpp) and platform/cdread.cpp read these */
 psyqo::GPU *g_ps1GPU = nullptr;
@@ -243,7 +246,9 @@ psyqo::Coroutine<> SrApp::boot() {
                (unsigned)SR_STACK_BYTES, PS1StackGuardBroken() ? "BROKEN" : "OK");
     }
 
-#if SR_STAGE_BENCH && SR_MODEL_BENCH
+#if SR_CORE
+    if (ftbOk) sr::coreStart(ftb, files, &m_cdrom);
+#elif SR_STAGE_BENCH && SR_MODEL_BENCH
     if (ftbOk) {
         bool mOk = sr::modelBenchLoad(ftb, files, &m_cdrom);
         sr::benchStart(ftb, files, &m_cdrom, &gpu());

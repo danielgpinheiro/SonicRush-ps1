@@ -330,27 +330,25 @@ void pm1DrawModel(unsigned model, unsigned frame, int screenX, int screenY, int 
     da.words = 0;
 #endif
     unsigned lastPi = 0xffffffffu;
+    /* For Sonic/Blaze (36-joint character rigs), vis 6..8 and 32..34 are alternate hand poses
+     * that DS NSBVA hides by default (keeping only vis 5 left hand + vis 31 right hand). */
+    const bool hideAltHands = (s_h.nj == 36 && s_h.np == 19);
     for (unsigned li = 0; li < s_h.nl; li++) {
         const uint8_t *le = lim->data + (s_h.fl + li) * 16;
-        if (!le[12]) continue;  /* default visibility off (spin-ball / alt meshes) */
+        if (!le[12]) continue;  /* default visibility off (spin-ball / alt face meshes) */
+        const unsigned vis = le[11];
+        if (hideAltHands && ((vis >= 6 && vis <= 8) || (vis >= 32 && vis <= 34))) continue;
         const unsigned pi = *(const uint16_t *)le;
         const unsigned fv = *(const uint16_t *)(le + 2), nv = *(const uint16_t *)(le + 4);
         const unsigned ff = *(const uint16_t *)(le + 6), nf = *(const uint16_t *)(le + 8);
         const unsigned material = le[10];
-        if (pi != lastPi) {
-            const uint8_t *pe = pal->data + (s_h.fp + pi) * 8;
-            if (pe[0] != 0) continue;
-            const unsigned joint = *(const uint16_t *)(pe + 2);
-            const int32_t *jm = !s_pos ? s_palette[pi] : (m + joint * 12);
-            gteLoad(jm, s_h.shift, s_cz);
-            lastPi = pi;
-        }
+        const bool mixedPal = (le[13] & 1u) != 0;
         const uint8_t *me = mat->data + (s_h.fm + material) * 28;
-        const unsigned ti = le16(me);
-        const uint16_t mflags = le16(me + 2);
+        const unsigned ti = *(const uint16_t *)me;
+        const uint16_t mflags = *(const uint16_t *)(me + 2);
         if (ti >= s_h.nt) continue;
         const uint8_t *te = tex->data + (s_h.ft + ti) * 12;
-        const int16_t page = s_pageMap[te[0]], cl = s_clutMap[le16(te + 2)];
+        const int16_t page = s_pageMap[te[0]], cl = s_clutMap[*(const uint16_t *)(te + 2)];
         if (page < 0 || cl < 0) continue;
         const uint32_t pageHi = texpageAttr((unsigned)page) << 16;
         const uint32_t clutHi = clutAttr((unsigned)cl) << 16;
@@ -359,18 +357,77 @@ void pm1DrawModel(unsigned model, unsigned frame, int screenX, int screenY, int 
         const bool cullBack = (mflags & kMfCullBack) != 0;
         const bool cullFront = (mflags & kMfCullFront) != 0;
         const unsigned cullMode = (cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u);
+        if (!mixedPal) {
+            if (pi != lastPi) {
+                const uint8_t *pe = pal->data + (s_h.fp + pi) * 8;
+                if (pe[0] != 0) continue;
+                const unsigned joint = *(const uint16_t *)(pe + 2);
+                const int32_t *jm = !s_pos ? s_palette[pi] : (m + joint * 12);
+                gteLoad(jm, s_h.shift, s_cz);
+                lastPi = pi;
+            }
 #if SR_LIMB_ASM
-        da.verts = baseV;
-        da.faces = fac->data + (s_h.ff + ff) * 8;
-        da.nv = countV;
-        da.nf = nf;
-        da.pageHi = pageHi;
-        da.clutHi = clutHi;
-        da.cullMode = cullMode;
-        srLimbDraw(&da);
-#else
+            da.verts = baseV;
+            da.faces = fac->data + (s_h.ff + ff) * 8;
+            da.nv = countV;
+            da.nf = nf;
+            da.pageHi = pageHi;
+            da.clutHi = clutHi;
+            da.cullMode = cullMode;
+            srLimbDraw(&da);
+            continue;
+#endif
+        } else {
+            /* Mixed-bone stitching limb (ankles, knees, wrists, hips): each vertex carries its own palette index at +6. */
+#if SR_LIMB_ASM
+            volatile uint8_t *spad = reinterpret_cast<volatile uint8_t *>(0x1F800000u);
+            for (unsigned k = 0; k < countV; k++) {
+                const uint8_t *vk = baseV + k * 20;
+                const unsigned vpi = *(const uint16_t *)(vk + 6);
+                if (vpi != lastPi && vpi < s_h.np) {
+                    const uint8_t *pe = pal->data + (s_h.fp + vpi) * 8;
+                    if (pe[0] == 0) {
+                        const unsigned joint = *(const uint16_t *)(pe + 2);
+                        const int32_t *jm = !s_pos ? s_palette[vpi] : (m + joint * 12);
+                        gteLoad(jm, s_h.shift, s_cz);
+                        lastPi = vpi;
+                    }
+                }
+                write<Register::VXY0>((uint32_t)le16(vk) | ((uint32_t)le16(vk + 2) << 16));
+                write<Register::VZ0>(le16(vk + 4));
+                asm volatile("nop\nnop" ::: "memory");
+                Kernels::rtps();
+                volatile uint8_t *dst = spad + (k << 3);
+                *reinterpret_cast<volatile uint32_t *>(dst) = readRaw<Register::SXY2>();
+                *reinterpret_cast<volatile uint16_t *>(dst + 4) = (uint16_t)readRaw<Register::SZ3>();
+                *reinterpret_cast<volatile uint16_t *>(dst + 6) = *(const uint16_t *)(vk + 14);
+            }
+            da.verts = baseV;
+            da.faces = fac->data + (s_h.ff + ff) * 8;
+            da.nv = countV;
+            da.nf = nf;
+            da.pageHi = pageHi;
+            da.clutHi = clutHi;
+            da.cullMode = cullMode;
+            srLimbFaces(&da);
+            continue;
+#endif
+        }
+#if !SR_LIMB_ASM
         for (unsigned k = 0; k < countV; k++) {
             const uint8_t *vk = baseV + k * 20;
+            if (mixedPal) {
+                const unsigned vpi = *(const uint16_t *)(vk + 6);
+                if (vpi != lastPi && vpi < s_h.np) {
+                    const uint8_t *pe = pal->data + (s_h.fp + vpi) * 8;
+                    if (pe[0] == 0) {
+                        const unsigned joint = *(const uint16_t *)(pe + 2);
+                        const int32_t *jm = !s_pos ? s_palette[vpi] : (m + joint * 12);
+                        gteLoad(jm, s_h.shift, s_cz);
+                        lastPi = vpi;
+                    }
+                }
+            }
             write<Register::VXY0>((uint32_t)le16(vk) | ((uint32_t)le16(vk + 2) << 16));
             write<Register::VZ0>(le16(vk + 4));
             asm volatile("nop\nnop" ::: "memory");

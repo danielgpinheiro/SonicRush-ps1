@@ -23,6 +23,9 @@
 #include "platform/perf.hh"
 #include "render/bench.hh"
 #include "render/modelbench.hh"
+#if SR_CORE
+#include "game/core.hh"
+#endif
 
 using namespace psyqo::trig_literals;
 
@@ -198,7 +201,10 @@ void DemoScene::frame() {
     fill(1023, gpu().getParity() ? 256 : 0, 8, 12, 28);
 
     bool bench = false;
-#if SR_STAGE_BENCH && SR_MODEL_BENCH
+#if SR_CORE
+    sr::coreTick(padWord);
+    bench = sr::coreDraw();
+#elif SR_STAGE_BENCH && SR_MODEL_BENCH
     bench = sr::benchBuildFrame();
     if (bench) sr::modelBenchFrame();
 #elif SR_MODEL_BENCH

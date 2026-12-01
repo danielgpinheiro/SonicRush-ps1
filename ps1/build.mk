@@ -5,7 +5,7 @@ ifndef ROOT
 $(error ps1/build.mk is run by ps1/Makefile)
 endif
 
-VPATH = $(ROOT)/ps1
+VPATH = $(ROOT)/ps1:$(ROOT)/dreamcast/game
 
 TARGET = srush
 TYPE = ps-exe
@@ -31,7 +31,17 @@ render/bac.cpp \
 render/bench.cpp
 
 ifeq ($(MODEL_BENCH),1)
-SRCS += render/pm1.cpp render/modelbench.cpp render/limb_hot.S render/clip.S
+SRCS += render/pm1.cpp render/limb_hot.S render/clip.S
+ifneq ($(CORE),1)
+SRCS += render/modelbench.cpp
+endif
+endif
+
+ifeq ($(CORE),1)
+SRCS += platform/vcache.cpp game/core.cpp \
+        player/dcp_math.c player/dcp_probe.c player/dcp_object.c player/dcp_player.c player/dcp_states.c
+CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../SonicRush_nugget/common/psxlibc
+LDFLAGS += -lgcc
 endif
 
 # P03 WP3: .testovl is linked at the top-of-RAM slot and copied out as Overlay.testovl (TEST.OVL on the disc)

@@ -189,8 +189,11 @@ bool bacStartMem(const uint8_t *bcmh, uint32_t bcmhLen, const uint8_t *bcim, uin
             for (unsigned q = 0; q < s_nPages; q++) if (s_pages[q].src == d.page) { pi = q; break; }
             if (pi == 0xffffffffu) {
                 if (s_nPages >= kMaxLogicalPages) continue;
-                pi = s_nPages++; s_pages[pi].src = d.page; s_pages[pi].vx = (uint16_t)(320 + (pi & 3) * 64);
-                s_pages[pi].vy = (uint16_t)((pi >> 2) * 256); s_pages[pi].loaded = 0;
+                /* Disjoint from stage CHR0 (320..447,y=0), BGCH (448..511,y=0), block cache (768..895), and 3D (896..1023). */
+                static constexpr uint16_t kBacVx[kMaxLogicalPages] = {512, 576, 640, 704, 320, 384, 448, 512};
+                static constexpr uint16_t kBacVy[kMaxLogicalPages] = {0,   0,   0,   0,   256, 256, 256, 256};
+                pi = s_nPages++; s_pages[pi].src = d.page; s_pages[pi].vx = kBacVx[pi];
+                s_pages[pi].vy = kBacVy[pi]; s_pages[pi].loaded = 0;
             }
             unsigned ps = 0xffffffffu;
             for (unsigned q = 0; q < s_nPal; q++) if (s_palSrc[q] == d.pal) { ps = q; break; }
@@ -270,10 +273,12 @@ bool bacStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
                 if (s_pages[q].src == d.page) { pi = q; break; }
             if (pi == 0xffffffffu) {
                 if (s_nPages >= kMaxLogicalPages) continue;
+                static constexpr uint16_t kBacVx2[kMaxLogicalPages] = {512, 576, 640, 704, 320, 384, 448, 512};
+                static constexpr uint16_t kBacVy2[kMaxLogicalPages] = {0,   0,   0,   0,   256, 256, 256, 256};
                 pi = s_nPages++;
                 s_pages[pi].src = d.page;
-                s_pages[pi].vx = (uint16_t)(320 + (pi & 3) * 64);
-                s_pages[pi].vy = (uint16_t)((pi >> 2) * 256);
+                s_pages[pi].vx = kBacVx2[pi];
+                s_pages[pi].vy = kBacVy2[pi];
                 s_pages[pi].loaded = 0;
             }
             unsigned ps = 0xffffffffu;

@@ -254,6 +254,7 @@ def supertiles(blocks: bytes, page: bytes) -> tuple[bytes, bytes, bytes, bytes, 
     new_page = bytearray(65536)
     new_id: dict[tuple, int] = {}
     char_map: dict[int, int] = {}
+    inv_map = [0] * 1024
 
     def copy_char(dst: int, src: int) -> None:
         """De-tile one 8x8 char from the DS char-linear page into PS1 page rows.
@@ -263,6 +264,7 @@ def supertiles(blocks: bytes, page: bytes) -> tuple[bytes, bytes, bytes, bytes, 
         (c//32)*8 with a 256-byte row stride.  A straight 64-byte copy puts
         each row 56 bytes too far right (the P05 stripe bug).
         """
+        inv_map[dst] = src
         dx, dy = (dst % 32) * 8, (dst // 32) * 8
         for row in range(8):
             new_page[(dy + row) * 256 + dx:(dy + row) * 256 + dx + 8] = \
@@ -346,7 +348,7 @@ def supertiles(blocks: bytes, page: bytes) -> tuple[bytes, bytes, bytes, bytes, 
             opaque[ch >> 3] |= 1 << (ch & 7)
     out = b"".join(struct.pack("<64H", *block) for block in words)
     return (out, bytes(new_page), bytes(spr), bytes(empty), bytes(opaque),
-            {"quads": len(packed), "loose": len(loose_chars)})
+            {"quads": len(packed), "loose": len(loose_chars), "inv_map": inv_map})
 
 
 def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
@@ -385,6 +387,36 @@ def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
 
     uploads = [CHR_RECT, PAL_RECT]
     blks, chr0, spr1, empty, opaque, st = supertiles(m["bk"], m["ch"])
+    # Decode DS .df packed nibbles into signed int8 height/width tables and remap
+    # all collision tables (COLH/COLW/COLA/COLX) into the supertile char space so
+    # rlvl_map_t queries work in-place on BLKS without duplicating 60 KiB of blocks.
+    inv_map = st["inv_map"]
+    df_raw = m["df"]
+    di_raw = m["di"]
+    at_raw = m["at"]
+    colh_buf = bytearray(1024 * 8)
+    colw_buf = bytearray(1024 * 8)
+    cola_buf = bytearray(1024)
+    colx_buf = bytearray(1024)
+    for dst_ch in range(1024):
+        src_ch = inv_map[dst_ch]
+        cola_buf[dst_ch] = di_raw[src_ch] if src_ch < len(di_raw) else 0
+        colx_buf[dst_ch] = at_raw[src_ch] if src_ch < len(at_raw) else 0
+        s_off = src_ch * 8
+        d_off = dst_ch * 8
+        for k in range(8):
+            b = df_raw[s_off + k] if (s_off + k) < len(df_raw) else 0
+            sb = b - 256 if b >= 128 else b
+            hn = sb >> 4
+            wn = b & 0xF
+            if wn & 8:
+                wn -= 16
+            if hn == -8:
+                hn = 8
+            if wn == -8:
+                wn = 8
+            colh_buf[d_off + k] = hn & 0xFF
+            colw_buf[d_off + k] = wn & 0xFF
     tint = (-10, -1, 0) if zone == 1 else None   # the brief's Water Palace CLUT tint
     tail: list[tuple[str, bytes]] = [("CLUT", ps1_palette(m["pl"], tint)), ("CHR0", chr0),
                                      ("CHRE", empty), ("CHRO", opaque)]
@@ -404,9 +436,10 @@ def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
         ("SPR1", spr1),
         ("LAYA", m["a"]),
         ("LAYB", m["b"]),
-        ("COLH", m["df"]),
-        ("COLA", m["di"]),
-        ("COLX", m["at"]),
+        ("COLH", bytes(colh_buf)),
+        ("COLW", bytes(colw_buf)),
+        ("COLA", bytes(cola_buf)),
+        ("COLX", bytes(colx_buf)),
         ("SPLT", m["ca"]),
         ("OBJS", obj),
         ("OBJR", placements["obj_prefix"]),
