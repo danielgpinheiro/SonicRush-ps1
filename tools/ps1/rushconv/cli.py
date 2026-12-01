@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
 
-from rushconv import audio, bac, bg, model, pak, stage  # noqa: E402
+from rushconv import audio, bac, bg, model, pak, srb, stage  # noqa: E402
 
 MANIFEST = "manifest.json"
 
@@ -102,6 +102,11 @@ def cmd_all(args) -> int:
     assets["MUSIC"] = music
     print("MUSIC %d streams, %d sectors, %d loops, %d B" % (music["files"], music["sectors"],
                                                             music["loops"], music["bytes"]))
+    sfx = srb.build()
+    assets["SRB"] = sfx
+    print("SRB %d banks, %d waves, %d B" % (sfx["banks"], sfx.get("waves", 0),
+                                            sum(v["bytes"] for k, v in sfx.items()
+                                                if isinstance(v, dict))))
     man = write_manifest(out, rom, packs, time.time() - t0, assets)
     print("rushconv: %d packs, %.1f s, manifest %s" % (len(packs), man["seconds"], out / MANIFEST))
     return 0
@@ -404,6 +409,13 @@ def cmd_check(args) -> int:
         except (OSError, ValueError) as exc:
             errors += 1
             print("FAIL %-6s %s" % (name[:4], exc))
+    if "SRB" in assets:
+        try:
+            info = srb.check(assets["SRB"])
+            print("ok   SRB   %7d B  %d banks, %d waves" % (info["bytes"], info["banks"], info["waves"]))
+        except (OSError, ValueError) as exc:
+            errors += 1
+            print("FAIL SRB   %s" % exc)
     if "MUSIC" in assets:
         try:
             info = audio.check(assets["MUSIC"])
