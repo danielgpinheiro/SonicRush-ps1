@@ -30,6 +30,10 @@ render/stage.cpp \
 render/bac.cpp \
 render/bench.cpp
 
+ifeq ($(MODEL_BENCH),1)
+SRCS += render/pm1.cpp render/modelbench.cpp render/limb_hot.S render/clip.S
+endif
+
 # P03 WP3: .testovl is linked at the top-of-RAM slot and copied out as Overlay.testovl (TEST.OVL on the disc)
 OVERLAYSCRIPT := $(ROOT)/ps1/overlay.ld
 EXTRA_LDSCRIPT := $(ROOT)/ps1/heapcap.ld

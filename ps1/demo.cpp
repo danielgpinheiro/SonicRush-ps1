@@ -22,6 +22,7 @@
 #include <psyqo/xprintf.h>
 #include "platform/perf.hh"
 #include "render/bench.hh"
+#include "render/modelbench.hh"
 
 using namespace psyqo::trig_literals;
 

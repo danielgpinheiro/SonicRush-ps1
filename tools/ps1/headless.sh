@@ -85,7 +85,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-case "$KIND" in release | test | perf | testperf | dbg | testdbg | perfdbg | pakt | bench | benchc) ;; *) echo "headless.sh: unknown kind $KIND" >&2; exit 4 ;; esac
+case "$KIND" in release | test | perf | testperf | dbg | testdbg | perfdbg | pakt | bench | benchc | model | modeltest | boss1 | bossf) ;; *) echo "headless.sh: unknown kind $KIND" >&2; exit 4 ;; esac
 RAM_ARGS=(-2mb)
 EMU=/Applications/PCSX-Redux.app/Contents/MacOS/PCSX-Redux
 EMUNAME=$(basename "$EMU")
@@ -103,7 +103,7 @@ ISO=${CUE_OVERRIDE:-$ROOT/$BUILD/game.cue}
 MAP=$ROOT/$BUILD/srush.map
 
 # The disc carries a copy of the EXE: always rebuild it unless told not to (mkdisc rebuilds only what changed).
-if [ "${#DUMP_RECTS[@]}" -gt 0 ] && [ "$KIND" != test ]; then
+if [ "${#DUMP_RECTS[@]}" -gt 0 ] && [ "$KIND" != test ] && [ "$KIND" != modeltest ]; then
     echo "headless.sh: --dump needs --kind test (the readback buffer is test-only)" >&2; exit 4
 fi
 if [ "$NOBUILD" -eq 0 ]; then

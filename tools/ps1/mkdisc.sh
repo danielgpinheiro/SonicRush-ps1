@@ -25,6 +25,10 @@ dbg) FLAGS="DEBUG_OVERLAY=1" ;;
 testdbg) FLAGS="TEST=1 DEBUG_OVERLAY=1" ;;
 pakt) FLAGS="TEST=1 PAK=1" ;;
 bench) FLAGS="STAGE_BENCH=1 STAGE_ASM=1" ;;
+model) FLAGS="MODEL_BENCH=1" ;;
+modeltest) FLAGS="MODEL_BENCH=1 TEST=1" ;;
+boss1) FLAGS="MODEL_BENCH=1 BOSS=1" ;;
+bossf) FLAGS="MODEL_BENCH=1 BOSSF=1" ;;
 benchc) FLAGS="STAGE_BENCH=1 STAGE_ASM=0" ;;
 perfdbg) FLAGS="PERF=1 DEBUG_OVERLAY=1" ;;
 *) echo "mkdisc.sh: unknown kind $KIND" >&2; exit 4 ;;
@@ -67,6 +71,22 @@ if [ "$KIND" = bench ] || [ "$KIND" = benchc ]; then
     python3 -I tools/ps1/bench_poses.py "$ISO/POSES.BIN"
     python3 -I tools/ps1/bench_pack.py build/ps1/packs build/ps1/packs/BAC.PAK "$ISO/BENCH.PAK" "$ISO/POSES.BIN" >/dev/null
     PAK_LINE="<file name=\"BENCH.PAK\" type=\"data\" source=\"$ROOT/$ISO/BENCH.PAK\" date=\"$DATE\"/>"
+fi
+if [ "$KIND" = boss1 ] || [ "$KIND" = bossf ]; then
+    [ -f build/ps1/packs/MODELS.PAK ] || { echo "mkdisc.sh: MODELS.PAK missing" >&2; exit 1; }
+    if [ "$KIND" = boss1 ]; then
+        MODELS="--model son --model bs1_base --model bs1_neck --model bs1_hammer --model bs1_sky"
+    else
+        MODELS="--model son_lod --model bsf_base --model bsf_body --model bsf_ball --model bsf_sky"
+    fi
+    python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" $MODELS >/dev/null
+    PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
+fi
+if [ "$KIND" = model ]; then
+    [ -f build/ps1/packs/MODELS.PAK ] || { echo "mkdisc.sh: MODELS.PAK missing" >&2; exit 1; }
+    python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --model son \
+        --anim "$ROOT/build/dreamcast/models/narc__player_lz7__son.dca:com_walk1:son" >/dev/null
+    PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
 fi
 python3 -I tools/ps1/filetable.py blank "$ISO/FILES.TBL"
 python3 - "$ISO/PAD.BIN" <<'PY'
