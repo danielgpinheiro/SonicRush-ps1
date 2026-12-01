@@ -17,7 +17,12 @@
 #include "../objects/obj_internal.h"
 #include "../../../tools/dreamcast/stages/level_format.h"
 
+#ifdef SRUSH_PS1
+s32 g_cam_x_px, g_cam_y_px;      /* PS1 integer drawing window (world px) */
+#endif
+#if !defined(SRUSH_PS1) || defined(PS1SIM)
 extern float g_cam_x, g_cam_y;   /* render.h: drawing window (world px) */
+#endif
 
 #define C(i) (g_obj_camera[i])
 #define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : ((v) > (hi) ? (hi) : (v)))
@@ -1292,8 +1297,14 @@ void camera_apply(void) {
         return;
     s_l[2].sx = (s16)-s_shake.x;
     s_l[2].sy = (s16)-s_shake.y;
+#ifdef SRUSH_PS1
+    g_cam_x_px = (s_win_x >> 8) + s_l[2].sx;
+    g_cam_y_px = (s_win_y >> 8) + s_l[2].sy;
+#endif
+#if !defined(SRUSH_PS1) || defined(PS1SIM)
     g_cam_x = s_win_x / 256.0f + s_l[2].sx;
     g_cam_y = s_win_y / 256.0f + s_l[2].sy;
+#endif
 }
 
 /* the look state (tests): 0 none, 1 idle, 2 wait, 3 pan up, 4 pan down, 5 back from up, 6 back from down */

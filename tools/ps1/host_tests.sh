@@ -10,10 +10,12 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SAN=""
 MODE=${1:-}
 case "$MODE" in
-  --san)   SAN='-fsanitize=address,undefined -fno-omit-frame-pointer -g' ;;
-  --quick) ;;
-  "")      ;;
-  *) echo "usage: $0 [--san|--quick]" >&2; exit 2 ;;
+  --san)        SAN='-fsanitize=address,undefined -fno-omit-frame-pointer -g' ;;
+  --ps1sim)     SAN='-DSRUSH_PS1 -DPS1SIM=1' ;;
+  --ps1sim-san) SAN='-DSRUSH_PS1 -DPS1SIM=1 -fsanitize=address,undefined -fno-omit-frame-pointer -g' ;;
+  --quick)      ;;
+  "")           ;;
+  *) echo "usage: $0 [--san|--ps1sim|--ps1sim-san|--quick]" >&2; exit 2 ;;
 esac
 
 fail=0; pass=0

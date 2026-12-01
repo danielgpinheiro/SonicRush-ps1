@@ -387,7 +387,11 @@ typedef struct SpCamera {    /* gSpecialStageCamera (0x3C) */
     s32 state;               /* @0x00 mode */
     s32 unk4;                /* @0x04 setup request */
     s32 unk8;                /* @0x08 0 speed-limited, 1 lerp */
+#ifdef SRUSH_PS1
+    s32 unkC;                /* @0x0C lerp factor (Q16 fixed-point) */
+#else
     float unkC;              /* @0x0C lerp factor */
+#endif
     VecFx32 pos;             /* @0x10 */
     VecFx32 tgt;             /* @0x1C */
     s32 unk28, unk2C, unk30; /* @0x28 speed, thresholds */

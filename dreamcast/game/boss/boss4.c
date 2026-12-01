@@ -886,16 +886,18 @@ static void Boss4_SubState_SlamWaitAnim(Boss4 *s) {
 
 /* Boss4_SubState_SlamTiltUp (copied; float easing as on the DS (softfloat single)) */
 static void Boss4_SubState_SlamTiltUp(Boss4 *s) {
-    s32 n;
-    float t;
-    if (s->unkBEC != 0)
-        n = 0x14;
-    else
-        n = 0x32;
-    t = 1.0f - (float)s->unk224 / (float)n;
+    s32 n = (s->unkBEC != 0) ? 0x14 : 0x32;
+#ifdef SRUSH_PS1
+    s32 u = ((n - s->unk224) << 16) / n;
+    s32 u2 = (s32)(((s64)u * u) >> 16);
+    s32 u3 = (s32)(((s64)u2 * u) >> 16);
+    s->unkBBC = -0x600 + (s32)(((s64)8448 * (65536 - u3)) >> 16);
+#else
+    float t = 1.0f - (float)s->unk224 / (float)n;
     t = 1.0f - t * (t * t);
     s->unkBBC = -0x600;
     s->unkBBC = (s32)((float)s->unkBBC + 8448.0f * t);
+#endif
     if (s->unkBBC >= 0x1b00) {
         s->unkBBC = 0x1b00;
         s->unk220 = Boss4_SubState_SlamHold;
@@ -948,6 +950,14 @@ static void Boss4_SubState_SlamShake(Boss4 *p0) {
 
 /* Boss4_SubState_SlamRecover (copied) */
 static void Boss4_SubState_SlamRecover(Boss4 *s) {
+#ifdef SRUSH_PS1
+    s32 rem = 45 - s->unk224;
+    if (rem < 0) rem = 0;
+    s32 u = (rem << 16) / 45;
+    s32 u2 = (s32)(((s64)u * u) >> 16);
+    s32 u3 = (s32)(((s64)u2 * u) >> 16);
+    s->unkBBC = -0x1300 + (s32)(((s64)3328 * (65536 - u3)) >> 16);
+#else
     float t;
     t = (float)s->unk224 / 45.0f;
     if (t > 1.0f)
@@ -956,6 +966,7 @@ static void Boss4_SubState_SlamRecover(Boss4 *s) {
     t = 1.0f - t * (t * t);
     s->unkBBC = -0x1300;
     s->unkBBC = (s32)((float)s->unkBBC + 3328.0f * t);
+#endif
     if (s->unk224 > 0x2d) {
         s->unk220 = Boss4_SubState_SpinUp;
         s->unk224 = 0;

@@ -19,8 +19,12 @@
 #include "../player/dcp_player.h"
 
 /* ------------------------------------------------------------ limits */
+#ifdef SRUSH_PS1
+#define OBJ_MAX 112            /* D8: measured max live across 28 acts = 82 (27% headroom, g_obj ~192 KiB <= 208 KiB) */
+#else
 #define OBJ_MAX 384            /* object pool (DS: task heap); decorations
                                   share it (up to ~170 alive on z12)       */
+#endif
 #define OBJ_DEC_SLOTS 32       /* gDecorationSlots / gDecorationSlotMask    */
 #define OBJ_SPAWN_ENTRIES 0x28 /* gMapObjectSpawnEntries                    */
 #define OBJ_RECT_PER_LIST 0x30 /* gObjRectNextList[4][0x30]                 */

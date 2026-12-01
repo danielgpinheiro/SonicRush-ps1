@@ -29,8 +29,20 @@ static inline void VEC_Subtract(const BossVec *a, const BossVec *b, BossVec *o) 
     o->z = a->z - b->z;
 }
 static fx32 VEC_Mag(const BossVec *v) {
+#ifdef SRUSH_PS1
+    uint64_t l2 = (uint64_t)((int64_t)v->x * v->x + (int64_t)v->y * v->y + (int64_t)v->z * v->z);
+    uint64_t res = 0, bit = (uint64_t)1 << 62;
+    while (bit > l2) bit >>= 2;
+    while (bit != 0) {
+        if (l2 >= res + bit) { l2 -= res + bit; res = (res >> 1) + bit; }
+        else res >>= 1;
+        bit >>= 2;
+    }
+    return (fx32)res;
+#else
     double l2 = (double)v->x * v->x + (double)v->y * v->y + (double)v->z * v->z;
     return (fx32)sqrt(l2);
+#endif
 }
 
 /* BossCamera_Create (reused; the task is the BossCamera_Main call in boss_update) */

@@ -607,10 +607,14 @@ void SpecialStageGimmick_Unk_ov001_0230e710(SpObj *p) {
  * hover on a sine (y += sin(timer * 0x10000 / 120) * 0.3f, float), then after 120 frames
  * dive at the player (1/20 of the distance per frame), after 300 frames fall away */
 void SpecialStageGimmick_Unk_ov001_0230e78c(SpObj *p) {
-    float f = (float)p->pos.y;
     s32 a = (s32)((s32)(p->unkD0 << 16) / 120);
+#ifdef SRUSH_PS1
+    p->pos.y += (s32)(((s64)SIN((u32)a & 0xffff) * 1229) >> 12);
+#else
+    float f = (float)p->pos.y;
     f = f + (float)SIN((u32)a & 0xffff) * 0.3f;
     p->pos.y = (s32)f;
+#endif
     if (p->unk6C > 0x12c) {
         p->mvel.x = 0;
         p->mvel.y = 0;
@@ -688,12 +692,18 @@ void SpecialStageGimmick_Unk_ov001_0230ed48(SpObj *p) {
 void SpecialStageGimmick_Unk_ov001_0230ee44(SpObj *p) {
     SpObj *r;
     u16 v;
-    float f;
     v = Rand();
     Rand();
-    f = (float)p->unk1C;
+#ifdef SRUSH_PS1
     r = SpecialStageGimmick_SpawnActObjAt(p->unk78, 2, (u16)(p->unk16 + (u16)(gRandSeed >> 16) % 0x2000 - 0x1000), 0,
-                                          (s32)(f + 143360.0f * ((float)v / 65535.0f) - 69632.0f));
+                                          p->unk1C + (s32)(((s64)143360 * v) / 65535) - 69632);
+#else
+    {
+        float f = (float)p->unk1C;
+        r = SpecialStageGimmick_SpawnActObjAt(p->unk78, 2, (u16)(p->unk16 + (u16)(gRandSeed >> 16) % 0x2000 - 0x1000), 0,
+                                              (s32)(f + 143360.0f * ((float)v / 65535.0f) - 69632.0f));
+    }
+#endif
     if (r == NULL)
         return;
     r->vel.y = 0x800;
@@ -858,8 +868,13 @@ void SpecialStage_ActObjBounceMove(SpObj *p) {
     v.y = p->pos.y;
     v.z = 0;
     if (VEC_Mag(&v) >= 0x1c000 && p->pos.y <= 0) {
+#ifdef SRUSH_PS1
+        p->mvel.x = (s32)(((s64)p->mvel.x * -4014) >> 12);
+        p->mvel.y = (s32)(((s64)p->mvel.y * -3891) >> 12);
+#else
         p->mvel.x = (s32)((float)p->mvel.x * -0.98f);
         p->mvel.y = (s32)((float)p->mvel.y * -0.95f);
+#endif
         p->pos.x += p->mvel.x;
         p->pos.y += p->mvel.y;
         p->pos.z += p->mvel.z;

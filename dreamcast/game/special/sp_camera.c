@@ -8,6 +8,14 @@
 #include <string.h>
 #include "sp_internal.h"
 
+#ifdef SRUSH_PS1
+#define SP_LERP_K(v) ((s32)((v) * 65536.0 + 0.5))
+#define SP_LERP_MUL(x, k) ((s32)(((s64)(x) * (k)) >> 16))
+#else
+#define SP_LERP_K(v) (v)
+#define SP_LERP_MUL(x, k) ((s32)((float)(x) * (k)))
+#endif
+
 SpCamera gSpecialStageCamera;
 SpCamEnt *gSpecialStageCameraList;
 s32 data_ov001_0231f6a8;
@@ -92,7 +100,7 @@ void SpecialStageCamera_Init(void) {
     gSpecialStageCamera.state = 9;
     gSpecialStageCamera.unk4 = 1;
     gSpecialStageCamera.unk8 = 1;
-    gSpecialStageCamera.unkC = 0.1f;
+    gSpecialStageCamera.unkC = SP_LERP_K(0.1f);
     gSpecialStageCamera.pos = a;
     gSpecialStageCamera.tgt = b;
     gSpecialStageCamera.unk28 = 0x1000;
@@ -147,12 +155,12 @@ void SpecialStageCamera_SetupMode(SpCamera *c) {
             b.y = o->pos.y;
             c->pos = a;
             c->tgt = b;
-            c->unkC = 0.06f;
+            c->unkC = SP_LERP_K(0.06f);
         } else {
             VecFx32 b = vrom(0x0231ef8c);
             c->pos = vrom(0x0231efd4);
             c->tgt = b;
-            c->unkC = 0.06f;
+            c->unkC = SP_LERP_K(0.06f);
         }
         c->unk4 = 1;
         c->unk8 = 1;
@@ -165,7 +173,7 @@ void SpecialStageCamera_SetupMode(SpCamera *c) {
         c->tgt = o->unkE4;
         c->tgt.y += 0x2000;
         c->unk8 = 1;
-        c->unkC = 0.175f;
+        c->unkC = SP_LERP_K(0.175f);
         c->unk4 = 1;
         break;
     case 2: {
@@ -196,7 +204,7 @@ void SpecialStageCamera_SetupMode(SpCamera *c) {
         c->pos.z += 0x14000;
         c->tgt = a;
         c->unk8 = 1;
-        c->unkC = 0.1f;
+        c->unkC = SP_LERP_K(0.1f);
         break;
     }
     case 4:
@@ -206,7 +214,7 @@ void SpecialStageCamera_SetupMode(SpCamera *c) {
         c->pos.z += 0x19000;
         c->tgt = o->unkE4;
         c->unk8 = 1;
-        c->unkC = 0.03f;
+        c->unkC = SP_LERP_K(0.03f);
         break;
     case 6:
         c->pos = o->unkE4;
@@ -214,7 +222,7 @@ void SpecialStageCamera_SetupMode(SpCamera *c) {
         c->pos.z += 0x12000;
         c->tgt = o->unkE4;
         c->unk8 = 1;
-        c->unkC = 0.015f;
+        c->unkC = SP_LERP_K(0.015f);
         break;
     case 7: {
         VecFx32 t;
@@ -224,7 +232,7 @@ void SpecialStageCamera_SetupMode(SpCamera *c) {
         c->tgt = o->unkE4;
         c->tgt.z += 0x32000;
         c->unk8 = 1;
-        c->unkC = 0.025f;
+        c->unkC = SP_LERP_K(0.025f);
         t.x = o->unkE4.x;
         t.y = o->unkE4.y + 0x8000;
         t.z = o->unkE4.z + 0x6000;
@@ -237,7 +245,7 @@ void SpecialStageCamera_SetupMode(SpCamera *c) {
         c->pos.y = -0xa000;
         c->pos.z = o->unkE4.z + 0x26000;
         c->tgt = a;
-        c->unkC = 0.01f;
+        c->unkC = SP_LERP_K(0.01f);
         c->unk8 = 1;
         break;
     }
@@ -329,14 +337,14 @@ void SpecialStageCamera_Update(void) {
             SpecialStageCamera_SetTarget(c->unk34, dt);
         }
     } else if (c->unk8 == 1) {
-        dp.x = (s32)((float)dp.x * c->unkC);
-        dp.y = (s32)((float)dp.y * c->unkC);
-        dp.z = (s32)((float)dp.z * c->unkC);
+        dp.x = SP_LERP_MUL(dp.x, c->unkC);
+        dp.y = SP_LERP_MUL(dp.y, c->unkC);
+        dp.z = SP_LERP_MUL(dp.z, c->unkC);
         VEC_Add(&dp, &gSpecialStageCameraList[c->unk34].pos, &dp);
         SpecialStageCamera_SetPosition(c->unk34, dp);
-        dt.x = (s32)((float)dt.x * c->unkC);
-        dt.y = (s32)((float)dt.y * c->unkC);
-        dt.z = (s32)((float)dt.z * c->unkC);
+        dt.x = SP_LERP_MUL(dt.x, c->unkC);
+        dt.y = SP_LERP_MUL(dt.y, c->unkC);
+        dt.z = SP_LERP_MUL(dt.z, c->unkC);
         VEC_Add(&dt, &gSpecialStageCameraList[c->unk34].target, &dt);
         SpecialStageCamera_SetTarget(c->unk34, dt);
     }
@@ -356,6 +364,7 @@ void SpecialStageCamera_Apply(void) {
     G3i_LookAt_(&e->pos, &e->up, &e->target, &g_sp_view);
 }
 
+#if !defined(SRUSH_PS1) || defined(PS1SIM)
 /* the same camera as a dcm_camera_t (row vectors; 640x480 viewport = the DS 256x192 x2.5) */
 void sp_camera_dcm(dcm_camera_t *c) {
     float cot, n, f, aspect;
@@ -379,12 +388,26 @@ void sp_camera_dcm(dcm_camera_t *c) {
     c->vp_h = 480.0f;
     c->near_w = n * 0.5f;
 }
+#endif
 
 /* NNS_G3dWorldPosToScrPos: 0 inside the 256x192 screen, -1 outside / behind */
 BOOL NNS_G3dWorldPosToScrPos(const VecFx32 *v, s32 *x, s32 *y) {
     VecFx32 e;
-    float cot, aspect, w, sx, sy;
     MTX_MultVec43(v, &g_sp_view, &e);
+#ifdef SRUSH_PS1
+    s32 w = -e.z;
+    if (w <= 0) {
+        *x = *y = -1;
+        return -1;
+    }
+    s32 cot = FX_Div(g_sp_proj[1], g_sp_proj[0] ? g_sp_proj[0] : 1);
+    s32 cot_x = FX_Div(cot, g_sp_proj[2] ? g_sp_proj[2] : 4096);
+    s32 sx = (s32)(((s64)e.x * cot_x) / w);
+    s32 sy = (s32)(((s64)e.y * cot) / w);
+    *x = (s32)(((s64)(sx + 4096) * 128) >> 12);
+    *y = (s32)(((s64)(4096 - sy) * 96) >> 12);
+#else
+    float cot, aspect, w, sx, sy;
     w = -e.z / 4096.0f;
     cot = (float)g_sp_proj[1] / (float)(g_sp_proj[0] ? g_sp_proj[0] : 1);
     aspect = g_sp_proj[2] / 4096.0f;
@@ -396,6 +419,7 @@ BOOL NNS_G3dWorldPosToScrPos(const VecFx32 *v, s32 *x, s32 *y) {
     sy = (e.y / 4096.0f) * cot / w;
     *x = (s32)((sx + 1.0f) * 128.0f);
     *y = (s32)((1.0f - sy) * 96.0f);
+#endif
     if (*x < 0 || *x >= 256 || *y < 0 || *y >= 192)
         return -1;
     return 0;

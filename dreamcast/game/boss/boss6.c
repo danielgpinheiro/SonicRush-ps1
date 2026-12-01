@@ -2738,8 +2738,13 @@ static void Boss6_Draw(void *p) {
     u16 idx;
     u32 flags;
     if (!(g_dcp_world.objmgr & 1)) { /* gObjManagerFlags & 1 */
+#ifdef SRUSH_PS1
+        w->unkD50 = (u16)(w->unkD50 + 1u);
+        w->unkD52 = (u16)(w->unkD52 + 6u);
+#else
         w->unkD50 = (u16)(u32)((double)w->unkD50 + 1.5170370370370372);
         w->unkD52 = (u16)(u32)((double)w->unkD52 + 6.674962962962963);
+#endif
         sub = &w->unk210[1];
         idx = w->unkD50;
         MTX_RotY33(&sub->rot, SIN(idx), COS(idx));
