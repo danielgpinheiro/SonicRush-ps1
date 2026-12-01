@@ -352,7 +352,6 @@ def build_sections(sid: str, rom: Path) -> list[tuple[str, bytes]]:
 
     uploads = [CHR_RECT, PAL_RECT]
     blks, chr0, spr1, empty, opaque, st = supertiles(m["bk"], m["ch"])
-    tail: list[tuple[str, bytes]] = [("CLUT", ps1_palette(m["pl"])), ("CHR0", chr0),
     tint = (-10, -1, 0) if zone == 1 else None   # the brief's Water Palace CLUT tint
     tail: list[tuple[str, bytes]] = [("CLUT", ps1_palette(m["pl"], tint)), ("CHR0", chr0),
                                      ("CHRE", empty), ("CHRO", opaque)]

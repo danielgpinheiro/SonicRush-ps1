@@ -39,7 +39,6 @@ def _rom_sha1(rom: Path) -> str | None:
         return None
 
 
-def write_manifest(out: Path, rom: Path, packs: list[dict], seconds: float,
 def write_manifest(out: Path, rom: Path, packs: list[dict],
                    assets: dict | None = None) -> dict:
     man = {"magic": "RPAK-MANIFEST", "version": 1, "rom_sha1": _rom_sha1(rom),
@@ -108,7 +107,6 @@ def cmd_all(args) -> int:
     print("SRB %d banks, %d waves, %d B" % (sfx["banks"], sfx.get("waves", 0),
                                             sum(v["bytes"] for k, v in sfx.items()
                                                 if isinstance(v, dict))))
-    man = write_manifest(out, rom, packs, time.time() - t0, assets)
     man = write_manifest(out, rom, packs, assets)
     print("rushconv: %d packs, %.1f s, manifest %s" % (len(packs), time.time() - t0, out / MANIFEST))
     return 0
