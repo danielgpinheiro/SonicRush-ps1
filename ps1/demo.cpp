@@ -231,12 +231,14 @@ void DemoScene::frame() {
     }
     g_srPerf[kPfCpu3d] = (uint16_t)(lines() - l3d);
 
+#if !(SR_CORE && SR_MODEL_BENCH)
     /* the boot-test cells: green pass, red fail, grey pending */
     for (unsigned t = 0; t < (unsigned)kTestCount; t++) {
         const bool pass = (g_srPass >> t) & 1u, fail = (g_srFail >> t) & 1u;
         rect(1021, 8 + (int)t * 16, 216, 12, 12, fail ? 0xE0 : pass ? 0x30 : 0x60, fail ? 0x30 : pass ? 0xD0 : 0x60,
              fail ? 0x30 : pass ? 0x40 : 0x60);
     }
+#endif
     chainSubmit();
     g_srPerf[kPfBuildLines] = (uint16_t)(lines() - lStart);
     if (g_srPerf[kPfBuildLines] > g_srPerf[kPfBuildMost]) g_srPerf[kPfBuildMost] = g_srPerf[kPfBuildLines];
@@ -249,7 +251,10 @@ void DemoScene::frame() {
     if (m_font) {
         const psyqo::Color white = {{.r = 0xd0, .g = 0xd0, .b = 0xd0}};
         char line[64];
-#if SR_DEBUG_OVERLAY
+#if SR_CORE && SR_MODEL_BENCH
+        (void)line; (void)white;
+        sr::corePrintHud(gpu(), *m_font);
+#elif SR_DEBUG_OVERLAY
         (void)line; (void)white; /* the debug overlay draws the frame's single string */
 #elif SR_PERF
         snprintf(line, sizeof(line), "b %u t %u c %u", (unsigned)g_srPerf[kPfBuildLines],

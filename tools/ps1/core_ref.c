@@ -49,12 +49,14 @@ static uint16_t scriptedKeys(uint32_t tick) {
     return k;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    const char *pakPath = (argc > 1) ? argv[1] : "build/ps1/packs/z11.PAK";
+    const int chara = (argc > 2) ? atoi(argv[2]) : 0;
     uint32_t trigSz = 0, physSz = 0, pakSz = 0;
     uint8_t *trigBuf = loadFile("build/dreamcast/player/trig.bin", &trigSz);
     uint8_t *physBuf = loadFile("build/dreamcast/player/physics.bin", &physSz);
-    uint8_t *pak = loadFile("build/ps1/packs/Z11.PAK", &pakSz);
-    if (!trigBuf || !physBuf || !pak) { fprintf(stderr, "load failed\n"); return 1; }
+    uint8_t *pak = loadFile(pakPath, &pakSz);
+    if (!trigBuf || !physBuf || !pak) { fprintf(stderr, "load failed: %s\n", pakPath); return 1; }
 
     const s16 *trig = (const s16 *)trigBuf;
     dcp_set_trig(trig, trig + 8192);
@@ -108,7 +110,7 @@ int main(void) {
     }
     g_dcp_world.check_x = sx; g_dcp_world.check_y = sy;
     DcPlayer p;
-    dcp_player_create(&p, 0, 0, sx, sy);
+    dcp_player_create(&p, chara, 0, sx, sy);
     p.rings = 10;
 
     uint32_t crc = 0xffffffffu;

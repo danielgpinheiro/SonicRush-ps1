@@ -305,12 +305,42 @@ void pm1Select(unsigned model) {
 void pm1Draw(unsigned frame, int screenX, int screenY, int z) { pm1DrawModel(0, frame, screenX, screenY, z); }
 
 void pm1DrawModel(unsigned model, unsigned frame, int screenX, int screenY, int z) {
+    pm1DrawModelEx(model, frame, screenX, screenY, z, 0, 4096, 0, 4096);
+}
+
+void pm1DrawModelEx(unsigned model, unsigned frame, int screenX, int screenY, int z,
+                    int32_t yawSin, int32_t yawCos, int32_t rollSin, int32_t rollCos) {
     pm1Select(model);
     if (!s_h.nv) return;
     const int f = (int)(frame % s_frames);
     const int32_t *m = s_pos ? reinterpret_cast<const int32_t *>(s_pos + (uint32_t)f * s_pals * 48) : nullptr;
     if (!s_pos) {
         evalAnimation(frame);
+        if (yawSin != 0 || yawCos != 4096 || rollSin != 0 || rollCos != 4096) {
+            /* Pre-multiply each column-major palette matrix by R_roll(Z) * R_yaw(Y) in DS space:
+             * R_yaw(Y):   [ cY, 0, sY;  0, 1, 0;  -sY, 0, cY ]
+             * R_roll(Z):  [ cR,-sR, 0; sR, cR, 0;   0, 0, 1  ]
+             * R = R_roll * R_yaw:
+             *   r00 =  cR*cY, r01 = -sR, r02 =  cR*sY
+             *   r10 =  sR*cY, r11 =  cR, r12 =  sR*sY
+             *   r20 = -sY,    r21 =   0, r22 =  cY */
+            const int32_t r00 = qmul16(rollCos, yawCos), r01 = -rollSin, r02 = qmul16(rollCos, yawSin);
+            const int32_t r10 = qmul16(rollSin, yawCos), r11 =  rollCos, r12 = qmul16(rollSin, yawSin);
+            const int32_t r20 = -yawSin,                 r21 =  0,       r22 = yawCos;
+            for (unsigned p = 0; p < s_h.np && p < 64; p++) {
+                int32_t *d = s_palette[p];
+                for (int col = 0; col < 3; col++) {
+                    const int32_t x = d[col], y = d[3 + col], zz = d[6 + col];
+                    d[col]     = (r00 * x + r01 * y + r02 * zz) >> 12;
+                    d[3 + col] = (r10 * x + r11 * y + r12 * zz) >> 12;
+                    d[6 + col] = (r20 * x + r21 * y + r22 * zz) >> 12;
+                }
+                const int32_t tx = d[9], ty = d[10], tz = d[11];
+                d[9]  = (r00 * tx + r01 * ty + r02 * tz) >> 12;
+                d[10] = (r10 * tx + r11 * ty + r12 * tz) >> 12;
+                d[11] = (r20 * tx + r21 * ty + r22 * tz) >> 12;
+            }
+        }
     }
     const Section *pal = sec("MPAL"), *lim = sec("MLIM"), *vtx = sec("MVTX"), *fac = sec("MFAC"),
                   *mat = sec("MMAT"), *tex = sec("MTEX");
@@ -330,14 +360,15 @@ void pm1DrawModel(unsigned model, unsigned frame, int screenX, int screenY, int 
     da.words = 0;
 #endif
     unsigned lastPi = 0xffffffffu;
-    /* For Sonic/Blaze (36-joint character rigs), vis 6..8 and 32..34 are alternate hand poses
-     * that DS NSBVA hides by default (keeping only vis 5 left hand + vis 31 right hand). */
-    const bool hideAltHands = (s_h.nj == 36 && s_h.np == 19);
+    /* For Sonic/Blaze (36-joint player rigs), vis 2..4 are alternate facial expressions and
+     * vis 6..8 / 32..34 are alternate hand poses that DS NSBVA hides by default (keeping vis 1 head,
+     * vis 5 left hand, vis 31 right hand, vis 35 body). */
+    const bool hidePlayerAlts = (s_h.nj == 36 && s_h.np >= 18 && s_h.np <= 24);
     for (unsigned li = 0; li < s_h.nl; li++) {
         const uint8_t *le = lim->data + (s_h.fl + li) * 16;
-        if (!le[12]) continue;  /* default visibility off (spin-ball / alt face meshes) */
+        if (!le[12]) continue;  /* default visibility off (spin-ball / alt meshes) */
         const unsigned vis = le[11];
-        if (hideAltHands && ((vis >= 6 && vis <= 8) || (vis >= 32 && vis <= 34))) continue;
+        if (hidePlayerAlts && ((vis >= 2 && vis <= 4) || (vis >= 6 && vis <= 8) || (vis >= 32 && vis <= 34))) continue;
         const unsigned pi = *(const uint16_t *)le;
         const unsigned fv = *(const uint16_t *)(le + 2), nv = *(const uint16_t *)(le + 4);
         const unsigned ff = *(const uint16_t *)(le + 6), nf = *(const uint16_t *)(le + 8);

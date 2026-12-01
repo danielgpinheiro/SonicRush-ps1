@@ -4,20 +4,24 @@
 
 namespace psyqo {
 class CDRomDevice;
+class FontBase;
+class GPU;
 }
 
 namespace sr {
 
-/* Load CORE.PAK (Z11.PAK + TRIG.BIN + PHYS.BIN) into PackArena, bind rlvl_map_t in-place,
+/* Load TRIG.BIN, PHYS.BIN, Z11.PAK (and optional M06.PAK) into PackArena/PoolArena, bind rlvl_map_t in-place,
  * run vcache self-test, and spawn Sonic at Z11's start (0x72) marker. */
 bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd);
 
-/* Step 1 tick (60 Hz) of real Sonic Rush player physics + collision + camera.
- * padButtons is the PS1 pad bitmask (or 0 in scripted parity mode). */
+/* Step 1 tick (60 Hz) of real Sonic Rush player physics + collision + stage objects + camera. */
 void coreTick(uint32_t padButtons);
 
-/* Draw the live z11 stage at the live camera + 3D Sonic at player position (when graphics enabled). */
+/* Draw the live z11/z12 stage + rings/springs/objects + 3D Sonic + HUD bars. */
 bool coreDraw();
+
+/* Print HUD text strings (after chainSubmit, before flip). */
+void corePrintHud(psyqo::GPU &gpu, psyqo::FontBase &font);
 
 extern volatile uint32_t g_srCoreOk, g_srCoreVcacheOk, g_srCoreTick, g_srCoreCrc;
 extern volatile int32_t g_srCoreX, g_srCoreY, g_srCoreVx, g_srCoreVy;

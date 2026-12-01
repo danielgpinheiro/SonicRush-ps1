@@ -9,5 +9,8 @@ void pm1Upload();
 unsigned pm1Models();
 void pm1Select(unsigned model);
 void pm1DrawModel(unsigned model, unsigned frame, int screenX, int screenY, int z);
+/* Draw with optional root Y-yaw (facing left/right) and Z-roll (slope/spin) in Q12 sin/cos. */
+void pm1DrawModelEx(unsigned model, unsigned frame, int screenX, int screenY, int z,
+                    int32_t yawSin, int32_t yawCos, int32_t rollSin, int32_t rollCos);
 void pm1Draw(unsigned frame, int screenX, int screenY, int z);
 }

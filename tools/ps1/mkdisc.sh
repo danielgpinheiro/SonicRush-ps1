@@ -31,14 +31,20 @@ boss1) FLAGS="MODEL_BENCH=1 BOSS=1" ;;
 bossf) FLAGS="MODEL_BENCH=1 BOSSF=1" ;;
 z11m) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11M=1" ;;
 z11mlod) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11MLOD=1" ;;
-core) FLAGS="CORE=1 TEST=1 STAGE_ASM=1" ;;
-playz11) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1" ;;
+core|corez12|coreblz|coreblz12) FLAGS="CORE=1 TEST=1 STAGE_ASM=1" ;;
+playz11|playz12|playblz) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1" ;;
 benchc) FLAGS="STAGE_BENCH=1 STAGE_ASM=0" ;;
 perfdbg) FLAGS="PERF=1 DEBUG_OVERLAY=1" ;;
 *) echo "mkdisc.sh: unknown kind $KIND" >&2; exit 4 ;;
 esac
 
 OUT=build/ps1/$KIND
+BIN_KIND=$KIND
+case "$KIND" in
+corez12|coreblz|coreblz12) BIN_KIND=core ;;
+playz12|playblz) BIN_KIND=playz11 ;;
+esac
+BIN_OUT=build/ps1/$BIN_KIND
 ISO=$OUT/iso
 mkdir -p "$ISO"
 
@@ -48,9 +54,13 @@ if ! make -s --no-print-directory -C ps1 $FLAGS LIMB_ASM="${LIMB_ASM:-1}" >"$OUT
     exit 1
 fi
 
-EXE=$OUT/srush.ps-exe
-OVL=$OUT/Overlay.testovl
+EXE=$BIN_OUT/srush.ps-exe
+OVL=$BIN_OUT/Overlay.testovl
 [ -f "$EXE" ] && [ -f "$OVL" ] || { echo "mkdisc.sh: $EXE or $OVL missing" >&2; exit 1; }
+if [ "$BIN_OUT" != "$OUT" ]; then
+    cp "$BIN_OUT/srush.elf" "$OUT/srush.elf"
+    cp "$BIN_OUT/srbuild.h" "$OUT/srbuild.h"
+fi
 
 WANT=$(sed -n 's/^#define SR_STAMP "\(.*\)"$/\1/p' "$OUT/srbuild.h")
 if ! LC_ALL=C grep -a -q -F "$WANT" "$EXE"; then
@@ -95,19 +105,35 @@ if [ "$KIND" = boss1 ] || [ "$KIND" = bossf ]; then
     python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" $MODELS >/dev/null
     PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
 fi
-if [ "$KIND" = core ] || [ "$KIND" = playz11 ]; then
-    [ -f build/ps1/packs/Z11.PAK ] || { echo "mkdisc.sh: Z11.PAK missing" >&2; exit 1; }
+if [ "$KIND" = core ] || [ "$KIND" = corez12 ] || [ "$KIND" = coreblz ] || [ "$KIND" = coreblz12 ] ||
+   [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playblz ]; then
+    STG_SRC=build/ps1/packs/z11.PAK; STG_NAME=Z11.PAK
+    if [ "$KIND" = corez12 ] || [ "$KIND" = coreblz12 ] || [ "$KIND" = playz12 ]; then
+        STG_SRC=build/ps1/packs/z12.PAK; STG_NAME=Z12.PAK
+    fi
+    [ -f "$STG_SRC" ] || { echo "mkdisc.sh: $STG_SRC missing" >&2; exit 1; }
     cp build/dreamcast/player/trig.bin "$ISO/TRIG.BIN"
     cp build/dreamcast/player/physics.bin "$ISO/PHYS.BIN"
-    cp build/ps1/packs/Z11.PAK "$ISO/Z11.PAK"
+    cp "$STG_SRC" "$ISO/$STG_NAME"
     PAK_LINE="<file name=\"TRIG.BIN\" type=\"data\" source=\"$ROOT/$ISO/TRIG.BIN\" date=\"$DATE\"/>
 <file name=\"PHYS.BIN\" type=\"data\" source=\"$ROOT/$ISO/PHYS.BIN\" date=\"$DATE\"/>
-<file name=\"Z11.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z11.PAK\" date=\"$DATE\"/>"
-    if [ "$KIND" = playz11 ]; then
+<file name=\"$STG_NAME\" type=\"data\" source=\"$ROOT/$ISO/$STG_NAME\" date=\"$DATE\"/>"
+    if [ "$KIND" = coreblz ] || [ "$KIND" = coreblz12 ]; then
+        printf 'BLZ1' >"$ISO/BLZ.TAG"
+        PAK_LINE="$PAK_LINE
+<file name=\"BLZ.TAG\" type=\"data\" source=\"$ROOT/$ISO/BLZ.TAG\" date=\"$DATE\"/>"
+    fi
+    if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ]; then
         python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --model son \
             --anim "$ROOT/build/dreamcast/models/narc__player_lz7__son.dca:com_walk1:son" >/dev/null
         PAK_LINE="$PAK_LINE
 <file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
+    fi
+    if [ "$KIND" = playblz ]; then
+        python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --model blz \
+            --anim "$ROOT/build/dreamcast/models/narc__player_lz7__son.dca:com_walk1:blz" >/dev/null
+        PAK_LINE="$PAK_LINE
+<file name=\"BLZ.PAK\" type=\"data\" source=\"$ROOT/$ISO/BLZ.PAK\" date=\"$DATE\"/>"
     fi
 fi
 if [ "$KIND" = model ]; then

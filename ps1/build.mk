@@ -40,6 +40,9 @@ endif
 ifeq ($(CORE),1)
 SRCS += platform/vcache.cpp game/core.cpp \
         player/dcp_math.c player/dcp_probe.c player/dcp_object.c player/dcp_player.c player/dcp_states.c
+ifeq ($(MODEL_BENCH),1)
+SRCS += game/stage_objs.cpp game/hud.cpp
+endif
 CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../SonicRush_nugget/common/psxlibc
 LDFLAGS += -lgcc
 endif

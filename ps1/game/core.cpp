@@ -15,6 +15,8 @@
 #include "render/stage.hh"
 
 #if SR_MODEL_BENCH
+#include "game/hud.hh"
+#include "game/stage_objs.hh"
 #include "render/pm1.hh"
 #endif
 
@@ -56,9 +58,16 @@ bool ftbFind(const uint8_t *ftb, uint32_t files, const char *name, uint32_t *lba
 }
 
 uint32_t crc32Update(uint32_t crc, uint32_t word) {
+    static const uint32_t kNibble[16] = {
+        0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu,
+        0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+        0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu,
+        0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu,
+    };
     for (int k = 0; k < 4; k++) {
-        crc ^= (word >> (k * 8)) & 0xffu;
-        for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        const uint32_t b = (word >> (k * 8)) & 0xffu;
+        crc = (crc >> 4) ^ kNibble[(crc ^ b) & 15u];
+        crc = (crc >> 4) ^ kNibble[(crc ^ (b >> 4)) & 15u];
     }
     return crc;
 }
@@ -89,6 +98,12 @@ bool s_ready, s_hasStage, s_hasModel;
 int32_t s_camX, s_camY;
 uint32_t s_crc;
 uint16_t s_prevButtons;
+bool s_paused;
+uint32_t s_goalTicks;
+uint32_t s_animPhase;
+int s_facing = 1; /* +1 right, -1 left */
+int s_chara = 0;  /* 0 = Sonic, 1 = Blaze */
+const char *s_stageName = "z11";
 
 /* Scripted deterministic input pattern for P08 console vs host bit-exact parity (first 600 ticks):
  * hold Right throughout, jump on ticks 60..75, boost on ticks 140..220, jump on ticks 260..275. */
@@ -184,14 +199,28 @@ bool bindStageFromRpak(const uint8_t *pak, uint32_t pakSize) {
             }
         }
     }
+    uint32_t rngLen = 0;
+    const uint8_t *rngs = rpakSec(pak, pakSize, "RNGS", &rngLen);
+#if SR_MODEL_BENCH
+    stageObjsBind(rngs, rngLen, objs, objLen);
+#else
+    (void)rngs; (void)rngLen;
+#endif
     g_dcp_world.check_x = sx;
     g_dcp_world.check_y = sy;
-    dcp_player_create(&s_player, 0 /* Sonic */, 0, sx, sy);
+    dcp_player_create(&s_player, s_chara, 0, sx, sy);
     s_player.rings = 10;
+#if !SR_TEST
+    s_player.tension = 150;
+#endif
     s_camX = sx - 120;
     s_camY = sy - 140;
     if (s_camX < 0) s_camX = 0;
     if (s_camY < 0) s_camY = 0;
+    s_paused = false;
+    s_goalTicks = 0;
+    s_animPhase = 0;
+    s_facing = 1;
     return true;
 }
 
@@ -219,27 +248,38 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     if (!physBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, physBuf)) { printf("SRUSH core: PHYS read fail\n"); return false; }
     const uint32_t physSz = sz;
 
-    if (!ftbFind(ftb, files, "Z11.PAK", &lba, &sz) || sz < 32) { printf("SRUSH core: Z11 fail\n"); return false; }
+    /* Detect character (Blaze if BLZ.PAK or BLZ.TAG present) and stage (Z11.PAK or Z12.PAK). */
+    s_chara = (ftbFind(ftb, files, "BLZ.PAK", &lba, &sz) || ftbFind(ftb, files, "BLZ.TAG", &lba, &sz)) ? 1 : 0;
+    const char *pakFile = "Z11.PAK";
+    s_stageName = "z11";
+    if (!ftbFind(ftb, files, pakFile, &lba, &sz)) {
+        pakFile = "Z12.PAK";
+        s_stageName = "z12";
+        if (!ftbFind(ftb, files, pakFile, &lba, &sz)) { printf("SRUSH core: stage PAK missing\n"); return false; }
+    }
+    if (sz < 32) { printf("SRUSH core: stage PAK fail\n"); return false; }
     uint8_t *z11Buf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
-    if (!z11Buf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, z11Buf)) { printf("SRUSH core: Z11 read fail\n"); return false; }
+    if (!z11Buf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, z11Buf)) { printf("SRUSH core: stage read fail\n"); return false; }
     const uint32_t z11Sz = sz;
 
 #if SR_MODEL_BENCH
     uint8_t *m06Buf = nullptr;
     uint32_t m06Sz = 0;
-    if (ftbFind(ftb, files, "M06.PAK", &lba, &sz) && sz >= 32) {
+    const char *modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
+    if (!ftbFind(ftb, files, modFile, &lba, &sz)) modFile = "M06.PAK";
+    if (ftbFind(ftb, files, modFile, &lba, &sz) && sz >= 32) {
         m06Buf = g_arena[kArPool].alloc((sz + 2047u) & ~2047u, 64);
         if (m06Buf && sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, m06Buf)) m06Sz = sz;
     }
 #endif
 
-    /* 2. Bind player trig/physics + Z11.PAK collision in-place! */
+    /* 2. Bind player trig/physics + stage collision in-place! */
     const s16 *trig = reinterpret_cast<const s16 *>(trigBuf);
     dcp_set_trig(trig, trig + 8192);
     if (dcp_set_physics(physBuf, physSz) != 2) return false;
     if (!bindStageFromRpak(z11Buf, z11Sz)) return false;
 
-    /* 3. Upload Z11 stage VRAM + optional 3D Sonic model VRAM + run vcache L2 self-test. */
+    /* 3. Upload stage VRAM + optional 3D character model VRAM + run vcache L2 self-test. */
     if (stageParse(s_stage, z11Buf, z11Sz) && stageUpload(s_stage)) s_hasStage = true;
 #if SR_MODEL_BENCH
     if (m06Buf && m06Sz && pm1Load(m06Buf, m06Sz)) {
@@ -254,8 +294,8 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     g_srCoreOk = 1;
     g_srCoreX = s_player.x;
     g_srCoreY = s_player.y;
-    printf("SRUSH core: z11 bound %ux%u start (%d,%d) vcache %u\n", (unsigned)s_hdr.width_blocks,
-           (unsigned)s_hdr.height_blocks, (int)(s_player.x >> 8), (int)(s_player.y >> 8),
+    printf("SRUSH core: %s/%s bound %ux%u start (%d,%d) vcache %u\n", s_stageName, s_chara ? "blz" : "son",
+           (unsigned)s_hdr.width_blocks, (unsigned)s_hdr.height_blocks, (int)(s_player.x >> 8), (int)(s_player.y >> 8),
            (unsigned)g_srCoreVcacheOk);
     return true;
 }
@@ -276,7 +316,23 @@ void coreTick(uint32_t padButtons) {
     const uint16_t released = (uint16_t)(s_prevButtons & (uint16_t)~keys);
     s_prevButtons = keys;
 
+#if SR_MODEL_BENCH
+    if (pressed & DCP_KEY_START) s_paused = !s_paused;
+    if (s_paused) return;
+    if (stageObjsState().goalReached) {
+        s_goalTicks++;
+        return;
+    }
+#endif
+
     dcp_player_frame(&s_player, keys, pressed, released);
+#if SR_MODEL_BENCH
+    stageObjsTick(&s_player, tick);
+    if (s_player.vel_x > 16 || s_player.gnd_vel > 16) s_facing = 1;
+    else if (s_player.vel_x < -16 || s_player.gnd_vel < -16) s_facing = -1;
+    const int32_t absSpd = s_player.gnd_vel >= 0 ? s_player.gnd_vel : -s_player.gnd_vel;
+    s_animPhase += (uint32_t)(1 + (absSpd >> 9));
+#endif
 
     /* Smooth integer camera tracking Sonic within map bounds (DcPlayer x/y are Q24.8). */
     const int32_t targetX = (s_player.x >> 8) - 120;
@@ -324,13 +380,54 @@ bool coreDraw() {
     if (!s_ready || !s_hasStage) return false;
     stageDraw(s_stage, s_camX, s_camY, 0);
 #if SR_MODEL_BENCH
+    stageObjsDraw(s_camX, s_camY, g_srCoreTick);
     if (s_hasModel) {
         const int sx = (s_player.x >> 8) - s_camX - 160;
-        const int sy = (s_player.y >> 8) - s_camY - 120;
-        pm1DrawModel(0, g_srCoreTick, sx, sy, 14);
+        const int sy = (s_player.y >> 8) - s_camY - 120 - 12;
+        /* Turn Sonic to face his running direction (+75 deg right / -75 deg left) and tilt with slope! */
+        const int32_t yawSin = s_facing >= 0 ? 3956 : -3956; /* sin(+-75 deg) in Q12 */
+        const int32_t yawCos = 1060;                         /* cos(75 deg) in Q12 */
+        const u16 a16 = (u16)((u32)s_player.angle << 8);
+        const int32_t rollSin = -dcp_sin(a16);
+        const int32_t rollCos = dcp_cos(a16);
+        pm1DrawModelEx(0, s_animPhase, sx, sy, 14, yawSin, yawCos, rollSin, rollCos);
     }
+    HudState hs{};
+    hs.score = stageObjsState().score;
+    hs.tick = g_srCoreTick;
+    hs.rings = s_player.rings;
+    hs.tension = s_player.tension;
+    hs.lives = 3;
+    hs.act = s_hdr.act;
+    hs.chara = s_player.chara;
+    hs.boosting = (s_player.pf & 0x80u) != 0;
+    hs.paused = s_paused;
+    hs.goalReached = stageObjsState().goalReached;
+    hs.goalTicks = s_goalTicks;
+    hudEmitOT(hs);
 #endif
     return true;
+}
+
+void corePrintHud(psyqo::GPU &gpu, psyqo::FontBase &font) {
+#if SR_MODEL_BENCH
+    if (!s_ready) return;
+    HudState hs{};
+    hs.score = stageObjsState().score;
+    hs.tick = g_srCoreTick;
+    hs.rings = s_player.rings;
+    hs.tension = s_player.tension;
+    hs.lives = 3;
+    hs.act = s_hdr.act;
+    hs.chara = s_player.chara;
+    hs.boosting = (s_player.pf & 0x80u) != 0;
+    hs.paused = s_paused;
+    hs.goalReached = stageObjsState().goalReached;
+    hs.goalTicks = s_goalTicks;
+    hudPrintText(hs, gpu, font);
+#else
+    (void)gpu; (void)font;
+#endif
 }
 
 }  // namespace sr
