@@ -69,8 +69,8 @@ emission itself.
 
 ## Evidence
 
-- `build/ps1/benchc/hl/bgrun2/shot600.png` (z11), `hl/z21bgc/shot2700.png` (z21),
-  `hl/z41bgc/shot4050.png` (z41): PCSX-Redux 320x240 captures after the fixes and the BG run cache.
+- `build/ps1/benchc/evidence/shot600.png` (z11), `evidence/shot2700.png` (z21),
+  `evidence/shot4050.png` (z41): PCSX-Redux 320x240 captures after the fixes and the BG run cache.
 - Pack regeneration: `python3 tools/ps1/rushconv/cli.py --rom extract/eur --out build/ps1/packs all` ->
   `26 packs, 99.9 s`.
 - Page readback: 0 mismatching 32-bit words over the 64 KiB `CHR0` page at (512,0) (temporary probe, removed).
