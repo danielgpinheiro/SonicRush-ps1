@@ -398,14 +398,8 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
                 if (baseX >= kScreenW || baseY >= kScreenH || baseX + 64 <= 0 || baseY + 64 <= 0) continue;
                 const unsigned slot = id & (kBlkCacheSlots - 1);
                 if (!s_blkValid[slot] || s_blkId[slot] != id) {
-#if SR_STAGE_ASM
-                    s_blkCount[slot] = (uint16_t)srStageBlockAsm(
-                        stageSection(pack, "BLKS")->data, stageSection(pack, "SPR1")->data,
-                        reinterpret_cast<const void *>(kEmptyScratch), reinterpret_cast<const void *>(kOpaqueScratch),
-                        id, 0, 0, s_blkWords[slot], kBlkMaxWords);
-#else
+                    /* STAGE_ASM=1 is not wired to an asm walker yet; both builds use the C reference. */
                     s_blkCount[slot] = (uint16_t)stageBlockC(pack, id, 0, 0, s_blkWords[slot], kBlkMaxWords);
-#endif
                     s_blkId[slot] = (uint16_t)id;
                     s_blkValid[slot] = 1;
                 }
@@ -422,20 +416,21 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
                     while (off < used) {
                         const uint32_t cmd = tmp[off];
                         const unsigned top = (unsigned)(cmd >> 24);
-                        const unsigned plen = top == 0x24 ? 7 : (top == 0x2C ? 9 : (top == 0x64 ? 4 : 3));
+                        const unsigned plen = top == 0x24 ? 14 : (top == 0x2C ? 9 : (top == 0x64 ? 4 : 3));
                         if (n + plen > 240) break;
                         span.data[n] = cmd;
                         if (plen == 4) {
                             span.data[n + 1] = tmp[off + 1] + pos;
                             span.data[n + 2] = tmp[off + 2];
                             span.data[n + 3] = tmp[off + 3];
-                        } else if (plen == 7) {
-                            span.data[n + 1] = tmp[off + 1] + pos;
-                            span.data[n + 2] = tmp[off + 2];
-                            span.data[n + 3] = tmp[off + 3] + pos;
-                            span.data[n + 4] = tmp[off + 4];
-                            span.data[n + 5] = tmp[off + 5] + pos;
-                            span.data[n + 6] = tmp[off + 6];
+                        } else if (plen == 14) {
+                            for (unsigned k = 0; k < 14; k++) span.data[n + k] = tmp[off + k];
+                            span.data[n + 1] += pos;
+                            span.data[n + 3] += pos;
+                            span.data[n + 5] += pos;
+                            span.data[n + 8] += pos;
+                            span.data[n + 10] += pos;
+                            span.data[n + 12] += pos;
                         } else if (plen == 9) {
                             for (unsigned k = 0; k < 4; k++) {
                                 span.data[n + 1 + k * 2] = tmp[off + 1 + k * 2] + pos;
