@@ -42,9 +42,11 @@ their parts are not assembled at their scene transforms yet.
 The runtime palette matrices were compared with the Python `dcm.py` oracle at the same sample frame
 (frame 45 of `com_walk1`): maximum absolute difference **13 / 4096**, average **4.1 / 4096** over all 19
 palette matrices. That is quantization-level agreement, and the bind hierarchy without channels drew a
-coherent model. The direct visual check still shows texture fragmentation; the flat-fill silhouette of the
-same 1,875 faces is coherent, so the remaining visual fault is in the texture UV/CLUT path, not the bone
-transform.
+coherent model. The direct visual check still shows texture fragmentation. Isolation on 2026-12-01: a flat-fill
+packet covers 6,934 px and a constant-UV packet 7,029 px, while the real UVs cover 5,048 px; forcing every
+face to texture record 0 still fragments. The prim count and 13,121 words are identical in all three runs,
+and chain overflow is 0. The fault is therefore in the texture sampling/UV or CLUT data, not a missing
+primitive; it remains open.
 
 ## Gate
 
