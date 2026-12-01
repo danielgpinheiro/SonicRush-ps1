@@ -46,12 +46,18 @@ Phase: [P05](p05-2d-stage-renderer.md). Master: `docs/ports/sonic-rush/81-sonic-
 
 ## Current cost (not the P05 gate)
 
-The `benchc` histogram (`g_srBenchHist`, 256 bins of 4 root-counter ticks) over 49 reached poses gives a
-stage-only CPU cost per frame: median 180, highest 384 (z11 pose 39). The GPU tail, the 95th-percentile
-DuckStation run, the simulation and the `BAC` sprites are not in that number yet, so it is not comparable to
-the P05 gate (<=135 hblanks for all 2D, DuckStation SCPH-101). `STAGE_ASM=1` does not link yet:
-`srStageBlockAsm` is the WP1 assembly walker still to be written; the C walker (`STAGE_ASM=0`) is the
-current reference.
+The `benchc` histogram (`g_srBenchHist`, 256 bins of 4 root-counter ticks) over all 60 poses on the
+DuckStation SCPH-101 headless host gives a stage-only CPU cost per frame: **median p95 144, highest p95 312**
+(z11 pose 3/39). Disabling the background gives median 94 / max 260, so the static `LAYB`/`LAYA` walk is
+about 94 and `BGMP` about 50 after the run cache. The P05 gate (<=135 hblanks for all 2D including BAC) is
+still open; the GPU tail, simulation and `BAC` sprites are not in this number. `STAGE_ASM=1` does not link
+yet: `srStageBlockAsm` is the WP1 assembly walker still to be written; the C walker (`STAGE_ASM=0`) is the
+current reference. A `-O2` stage.cpp build measured identical (the hot path is memory-bound prim emission).
+
+`drawBg` now caches, per world tile, the length of the horizontal run of contiguous 4bpp chars with the same
+palette and no flips, and emits one variable-size textured rectangle (`64h`) per run; the cache is invalidated
+on every stage upload. It removed the repeated neighbour scan, but the remaining background cost is the
+emission itself.
 
 ## Open for P05
 
@@ -63,8 +69,8 @@ current reference.
 
 ## Evidence
 
-- `build/ps1/benchc/hl/clean1/shot600.png` (z11), `hl/z21new/shot2700.png` (z21),
-  `hl/z41new/shot4050.png` (z41): PCSX-Redux 320x240 captures after the fixes.
+- `build/ps1/benchc/hl/bgrun2/shot600.png` (z11), `hl/z21bgc/shot2700.png` (z21),
+  `hl/z41bgc/shot4050.png` (z41): PCSX-Redux 320x240 captures after the fixes and the BG run cache.
 - Pack regeneration: `python3 tools/ps1/rushconv/cli.py --rom extract/eur --out build/ps1/packs all` ->
   `26 packs, 99.9 s`.
 - Page readback: 0 mismatching 32-bit words over the 64 KiB `CHR0` page at (512,0) (temporary probe, removed).

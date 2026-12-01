@@ -30,6 +30,10 @@ constexpr uint32_t kOpaqueScratch = 0x1F800180u;
 constexpr int kScreenW = 320, kScreenH = 240;
 constexpr int kLayerZ[2] = {960, 64}; /* layer B behind, layer A in front */
 constexpr int kBgZ = 990;
+constexpr unsigned kBgCacheMax = 8192;
+static uint8_t s_bgRun[kBgCacheMax];
+static const uint8_t *s_bgRunMap;
+static unsigned s_bgRunTiles;
 
 inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 inline uint32_t le32(const uint8_t *p) {
@@ -188,18 +192,46 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
     if (!bg.frag) return;
     unsigned bgUsed = 0;
     const int rowStart = 0;
+    const unsigned tiles = bw * bh;
+    if (tiles <= kBgCacheMax && (s_bgRunMap != entries || s_bgRunTiles != tiles)) {
+        for (unsigned ty = 0; ty < bh; ty++) {
+            for (unsigned tx = 0; tx < bw; tx++) {
+                const unsigned e = le16(entries + (ty * bw + tx) * 2);
+                const unsigned c = e & 0x3FF;
+                unsigned len = 1;
+                if (c && !(e & 0xC00)) {
+                    const unsigned pal = (e >> 12) & 0xF;
+                    while (tx + len < bw && (c % 32) + len < 32) {
+                        const unsigned e2 = le16(entries + (ty * bw + tx + len) * 2);
+                        const unsigned c2 = e2 & 0x3FF;
+                        if (c2 != ((c + len) & 0x3FF) || (e2 & 0xC00) || ((e2 >> 12) & 0xF) != pal) break;
+                        len++;
+                    }
+                }
+                s_bgRun[ty * bw + tx] = (uint8_t)len;
+            }
+        }
+        s_bgRunMap = entries;
+        s_bgRunTiles = tiles;
+    }
     for (int sy = 0; sy < kScreenH; sy += 8) {
         const int wy = (sy + (bgY >> 8)) & (bgH - 1);
         const int ty = wy >> 3;
-        for (int sx = 0; sx < kScreenW; sx += 8) {
+        int sx = 0;
+        while (sx < kScreenW) {
             const int wx = (sx + (bgX >> 8)) & (bgW - 1);
             const int tx = wx >> 3;
             const unsigned e = le16(entries + (ty * bw + tx) * 2);
             const unsigned c = e & 0x3FF;
-            if (c == 0) continue;
+            if (c == 0) { sx += 8; continue; }
             const unsigned pal = (e >> 12) & 0xF;
-            const uint32_t u = (c % 32) * 8, v = (c / 32) * 8;
-            const unsigned need = (e & 0xC00) ? 14 : 3;
+            unsigned run = 1;
+            if (tiles <= kBgCacheMax && !(e & 0xC00)) {
+                run = s_bgRun[ty * bw + tx];
+                if (run > (unsigned)((kScreenW - sx) / 8)) run = (unsigned)((kScreenW - sx) / 8);
+                if (tx + run > bw) run = bw - tx;
+            }
+            const unsigned need = (e & 0xC00) ? 14 : (run > 1 ? 4 : 3);
             if (bgUsed + need > 240) {
                 sr::chainSpanEnd(bg, bgUsed);
                 bg = sr::chainSpanBegin(240, kBgZ);
@@ -207,10 +239,19 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
                 bgUsed = 0;
             }
             uint32_t *p = bg.data + bgUsed;
-            if (e & 0xC00)
-                p = tri8(p, color, sx, sy, u, v, (e & 0x400) != 0, (e & 0x800) != 0, kBgClut + pal, kBgPageAttr);
-            else p = spr8(p, color, sx, sy, u, v, kBgClut + pal);
+            if (e & 0xC00) {
+                p = tri8(p, color, sx, sy, (c % 32) * 8, (c / 32) * 8, (e & 0x400) != 0, (e & 0x800) != 0,
+                         kBgClut + pal, kBgPageAttr);
+            } else if (run > 1) {
+                p[0] = 0x64808080u;
+                p[1] = xy(sx, sy);
+                p[2] = clutuv(kBgClut + pal, (c % 32) * 8, (c / 32) * 8);
+                p[3] = (8u << 16) | (run * 8u);
+            } else {
+                p = spr8(p, color, sx, sy, (c % 32) * 8, (c / 32) * 8, kBgClut + pal);
+            }
             bgUsed += need;
+            sx += run * 8;
         }
     }
     sr::chainSpanEnd(bg, bgUsed);
@@ -270,6 +311,7 @@ bool stageParse(StagePack &out, const uint8_t *image, uint32_t size) {
 }
 
 bool stageUpload(StagePack &pack) {
+    s_bgRunMap = nullptr; /* a reloaded pack may land at the same address */
     const StageSection *vram = stageSection(pack, "VRAM");
     if (!vram || (vram->size % 16)) return false;
     for (uint32_t off = 0; off + 16 <= vram->size; off += 16) {
