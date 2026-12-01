@@ -47,17 +47,26 @@ Phase: [P05](p05-2d-stage-renderer.md). Master: `docs/ports/sonic-rush/81-sonic-
 ## Current cost (not the P05 gate)
 
 The `benchc` histogram (`g_srBenchHist`, 256 bins of 4 root-counter ticks) over all 60 poses on the
-DuckStation SCPH-101 headless host gives a stage-only CPU cost per frame: **median p95 144, highest p95 312**
-(z11 pose 3/39). Disabling the background gives median 94 / max 260, so the static `LAYB`/`LAYA` walk is
-about 94 and `BGMP` about 50 after the run cache. The P05 gate (<=135 hblanks for all 2D including BAC) is
-still open; the GPU tail, simulation and `BAC` sprites are not in this number. `STAGE_ASM=1` does not link
-yet: `srStageBlockAsm` is the WP1 assembly walker still to be written; the C walker (`STAGE_ASM=0`) is the
-current reference. A `-O2` stage.cpp build measured identical (the hot path is memory-bound prim emission).
+DuckStation SCPH-101 headless host gives a stage-only CPU cost per frame: **median p95 98, highest p95 216**
+(z11 pose 3). Disabling the background gives median 48 / max 184, so the cached static `LAYB`/`LAYA` walk is
+about 48 and `BGMP` about 50. The P05 gate (<=135 hblanks for all 2D including BAC) is still open; the GPU
+tail, simulation and `BAC` sprites are not in this number. `STAGE_ASM=1` does not link yet:
+`srStageBlockAsm` is the WP1 assembly walker still to be written; the C walker (`STAGE_ASM=0`) is the current
+reference.
 
-`drawBg` now caches, per world tile, the length of the horizontal run of contiguous 4bpp chars with the same
-palette and no flips, and emits one variable-size textured rectangle (`64h`) per run; the cache is invalidated
-on every stage upload. It removed the repeated neighbour scan, but the remaining background cost is the
-emission itself.
+Three C changes cut the stage-only cost from 180/384 (first measurement) to 98/216:
+
+- `drawBg` caches, per world tile, the length of the horizontal run of contiguous 4bpp chars with the same
+  palette and no flips, and emits one variable-size textured rectangle (`64h`) per run; the cache is
+  invalidated on every stage upload. This removed the repeated neighbour scan.
+- `blockWalk` coalesces horizontal runs of unflipped, contiguous 8bpp chars inside a 64x64 block into one
+  `64h` rectangle (the chain copier handles its four-word form).
+- 32 block prim templates are cached in BSS and relocated by adding one 32-bit position word per XY word;
+  a miss rebuilds one block. The cache is invalidated on stage upload. This is the step that took the median
+  from 144 to 98; increasing the cache from 16 to 32 slots took the max from 228 to 216.
+
+A `-O2` stage.cpp build measured identical (the hot path is memory-bound prim emission and the trampoline
+copy), so the remaining speed work is the WP1 assembly walker/relocator, not compiler flags.
 
 ## Open for P05
 

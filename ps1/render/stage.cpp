@@ -11,7 +11,6 @@
 
 extern psyqo::GPU *g_ps1GPU;
 volatile uint32_t g_srBenchBgWords, g_srBenchLayerBlocks, g_srBenchLayerWords;
-volatile uint32_t g_dbg368Used, g_dbg368[400];
 
 namespace {
 
@@ -34,6 +33,14 @@ constexpr unsigned kBgCacheMax = 8192;
 static uint8_t s_bgRun[kBgCacheMax];
 static const uint8_t *s_bgRunMap;
 static unsigned s_bgRunTiles;
+
+/* P05: static 64x64 block prim templates, relocated per frame.  A miss rebuilds one block. */
+constexpr unsigned kBlkCacheSlots = 32;
+constexpr unsigned kBlkMaxWords = 64 * 14;
+static uint32_t s_blkWords[kBlkCacheSlots][kBlkMaxWords];
+static uint16_t s_blkId[kBlkCacheSlots];
+static uint16_t s_blkCount[kBlkCacheSlots];
+static uint8_t s_blkValid[kBlkCacheSlots];
 
 inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 inline uint32_t le32(const uint8_t *p) {
@@ -96,15 +103,15 @@ unsigned blockWalk(const StagePack &pack, unsigned blockId, int baseX, int baseY
     const uint32_t *end = out + maxWords;
     unsigned char seen[8] = {}; /* row mask of cells inside a packed SPRT_16 */
     for (int ty = 0; ty < 8; ty++) {
-        for (int tx = 0; tx < 8; tx++) {
-            if (seen[ty] & (1u << tx)) continue;
-            const uint8_t *hw = tiles + (ty * 8 + tx) * 2;
-            const uint16_t w = le16(hw);
+        int tx = 0;
+        while (tx < 8) {
+            if (seen[ty] & (1u << tx)) { tx++; continue; }
+            const uint16_t w = le16(tiles + (ty * 8 + tx) * 2);
             const unsigned ch = w & 0x3FF;
             const bool hf = (w & 0x400) != 0, vf = (w & 0x800) != 0;
             const bool quad = ((tx & 1) == 0 && (ty & 1) == 0 && ((flags >> ((ty >> 1) * 4 + (tx >> 1))) & 1)) != 0;
             if (quad && tx < 7 && ty < 7) {
-                const uint16_t b0 = le16(tiles + (ty * 8 + tx) * 2);
+                const uint16_t b0 = w;
                 const uint16_t b1 = le16(tiles + (ty * 8 + tx + 1) * 2);
                 const uint16_t b2 = le16(tiles + ((ty + 1) * 8 + tx) * 2);
                 const uint16_t b3 = le16(tiles + ((ty + 1) * 8 + tx + 1) * 2);
@@ -112,15 +119,12 @@ unsigned blockWalk(const StagePack &pack, unsigned blockId, int baseX, int baseY
                 if (emptyChar(c0) && emptyChar(b1 & 0x3FF) && emptyChar(b2 & 0x3FF) && emptyChar(b3 & 0x3FF)) {
                     seen[ty] |= 3u << tx;
                     seen[ty + 1] |= 3u << tx;
+                    tx += 2;
                     continue;
                 }
-                if (p + 3 > end) return (unsigned)(p - out);
                 const uint32_t u = (c0 % 32) * 8, v = (c0 / 32) * 8;
-                const uint32_t col = color;
                 if (b0 & 0xC00) {
-                    /* A packed quad may carry flip bits.  A 16x16 rectangle cannot apply them, and a
-                     * single 8x8 quad would leave the other three cells undiscovered, so draw the
-                     * four packed chars individually (one tri each when flipped). */
+                    /* A flipped packed quad is four cells; a 16x16 rectangle cannot flip. */
                     const uint16_t qw[4] = {b0, b1, b2, b3};
                     for (int k = 0; k < 4; k++) {
                         const unsigned qc = qw[k] & 0x3FF;
@@ -130,30 +134,52 @@ unsigned blockWalk(const StagePack &pack, unsigned blockId, int baseX, int baseY
                         const int qy = baseY + ty * 8 + (k >> 1) * 8;
                         if (qw[k] & 0xC00) {
                             if (p + 14 > end) return (unsigned)(p - out);
-                            p = tri8(p, col, qx, qy, qu, qv, (qw[k] & 0x400) != 0, (qw[k] & 0x800) != 0,
+                            p = tri8(p, color, qx, qy, qu, qv, (qw[k] & 0x400) != 0, (qw[k] & 0x800) != 0,
                                      kStageClut, kStagePageAttr);
                         } else {
                             if (p + 3 > end) return (unsigned)(p - out);
-                            p = spr8(p, col, qx, qy, qu, qv, kStageClut);
+                            p = spr8(p, color, qx, qy, qu, qv, kStageClut);
                         }
                     }
                 } else {
-                    p = spr16(p, col, baseX + tx * 8, baseY + ty * 8, u, v, kStageClut);
+                    p = spr16(p, color, baseX + tx * 8, baseY + ty * 8, u, v, kStageClut);
                 }
                 seen[ty] |= 3u << tx;
                 seen[ty + 1] |= 3u << tx;
+                tx += 2;
+                continue;
+            }
+            if (emptyChar(ch)) { tx++; continue; }
+            if (hf || vf) {
+                if (p + 14 > end) return (unsigned)(p - out);
+                p = tri8(p, color, baseX + tx * 8, baseY + ty * 8, (ch % 32) * 8, (ch / 32) * 8, hf, vf,
+                         kStageClut, kStagePageAttr);
                 tx++;
                 continue;
             }
-            if (emptyChar(ch)) continue;
-            const uint32_t u = (ch % 32) * 8, v = (ch / 32) * 8;
-            if (hf || vf) {
-                if (p + 14 > end) return (unsigned)(p - out);
-                p = tri8(p, color, baseX + tx * 8, baseY + ty * 8, u, v, hf, vf, kStageClut, kStagePageAttr);
+            /* Coalesce a horizontal run of unflipped, contiguous 8bpp chars. */
+            unsigned run = 1;
+            while (tx + (int)run < 8 && (ch % 32) + run < 32) {
+                const int tx2 = tx + run;
+                if (seen[ty] & (1u << tx2)) break;
+                if ((tx2 & 1) == 0 && ((flags >> ((ty >> 1) * 4 + (tx2 >> 1))) & 1)) break;
+                const uint16_t w2 = le16(tiles + (ty * 8 + tx2) * 2);
+                const unsigned c2 = w2 & 0x3FF;
+                if ((w2 & 0xC00) || c2 != ((ch + run) & 0x3FF) || emptyChar(c2)) break;
+                run++;
+            }
+            if (run > 1) {
+                if (p + 4 > end) return (unsigned)(p - out);
+                p[0] = 0x64808080u;
+                p[1] = xy(baseX + tx * 8, baseY + ty * 8);
+                p[2] = clutuv(kStageClut, (ch % 32) * 8, (ch / 32) * 8);
+                p[3] = (8u << 16) | (run * 8u);
+                p += 4;
             } else {
                 if (p + 3 > end) return (unsigned)(p - out);
-                p = spr8(p, color, baseX + tx * 8, baseY + ty * 8, u, v, kStageClut);
+                p = spr8(p, color, baseX + tx * 8, baseY + ty * 8, (ch % 32) * 8, (ch / 32) * 8, kStageClut);
             }
+            tx += run;
         }
     }
     return (unsigned)(p - out);
@@ -312,6 +338,7 @@ bool stageParse(StagePack &out, const uint8_t *image, uint32_t size) {
 
 bool stageUpload(StagePack &pack) {
     s_bgRunMap = nullptr; /* a reloaded pack may land at the same address */
+    for (unsigned i = 0; i < kBlkCacheSlots; i++) s_blkValid[i] = 0;
     const StageSection *vram = stageSection(pack, "VRAM");
     if (!vram || (vram->size % 16)) return false;
     for (uint32_t off = 0; off + 16 <= vram->size; off += 16) {
@@ -369,18 +396,23 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
                 if (!id) continue;
                 const int baseX = bx * 64 - camX, baseY = by * 64 - camY;
                 if (baseX >= kScreenW || baseY >= kScreenH || baseX + 64 <= 0 || baseY + 64 <= 0) continue;
-                static uint32_t tmp[64 * 14];
-                unsigned used;
+                const unsigned slot = id & (kBlkCacheSlots - 1);
+                if (!s_blkValid[slot] || s_blkId[slot] != id) {
 #if SR_STAGE_ASM
-                used = srStageBlockAsm(stageSection(pack, "BLKS")->data, stageSection(pack, "SPR1")->data,
-                                       reinterpret_cast<const void *>(kEmptyScratch),
-                                       reinterpret_cast<const void *>(kOpaqueScratch), id, baseX, baseY,
-                                       tmp, 64 * 9);
+                    s_blkCount[slot] = (uint16_t)srStageBlockAsm(
+                        stageSection(pack, "BLKS")->data, stageSection(pack, "SPR1")->data,
+                        reinterpret_cast<const void *>(kEmptyScratch), reinterpret_cast<const void *>(kOpaqueScratch),
+                        id, 0, 0, s_blkWords[slot], kBlkMaxWords);
 #else
-                used = stageBlockC(pack, id, baseX, baseY, tmp, 64 * 14);
+                    s_blkCount[slot] = (uint16_t)stageBlockC(pack, id, 0, 0, s_blkWords[slot], kBlkMaxWords);
 #endif
-                if (id == 368) { g_dbg368Used = used; for (unsigned di = 0; di < used && di < 400; di++) g_dbg368[di] = tmp[di]; }
-                                g_srBenchLayerBlocks = g_srBenchLayerBlocks + 1;
+                    s_blkId[slot] = (uint16_t)id;
+                    s_blkValid[slot] = 1;
+                }
+                const uint32_t *tmp = s_blkWords[slot];
+                const unsigned used = s_blkCount[slot];
+                const uint32_t pos = xy(baseX, baseY);
+                g_srBenchLayerBlocks = g_srBenchLayerBlocks + 1;
                 g_srBenchLayerWords = g_srBenchLayerWords + used;
                 unsigned off = 0;
                 while (off < used) {
@@ -390,9 +422,29 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
                     while (off < used) {
                         const uint32_t cmd = tmp[off];
                         const unsigned top = (unsigned)(cmd >> 24);
-                        const unsigned plen = top == 0x24 ? 7 : (top == 0x2C ? 9 : 3);
+                        const unsigned plen = top == 0x24 ? 7 : (top == 0x2C ? 9 : (top == 0x64 ? 4 : 3));
                         if (n + plen > 240) break;
-                        for (unsigned i = 0; i < plen; i++) span.data[n + i] = tmp[off + i];
+                        span.data[n] = cmd;
+                        if (plen == 4) {
+                            span.data[n + 1] = tmp[off + 1] + pos;
+                            span.data[n + 2] = tmp[off + 2];
+                            span.data[n + 3] = tmp[off + 3];
+                        } else if (plen == 7) {
+                            span.data[n + 1] = tmp[off + 1] + pos;
+                            span.data[n + 2] = tmp[off + 2];
+                            span.data[n + 3] = tmp[off + 3] + pos;
+                            span.data[n + 4] = tmp[off + 4];
+                            span.data[n + 5] = tmp[off + 5] + pos;
+                            span.data[n + 6] = tmp[off + 6];
+                        } else if (plen == 9) {
+                            for (unsigned k = 0; k < 4; k++) {
+                                span.data[n + 1 + k * 2] = tmp[off + 1 + k * 2] + pos;
+                                span.data[n + 2 + k * 2] = tmp[off + 2 + k * 2];
+                            }
+                        } else {
+                            span.data[n + 1] = tmp[off + 1] + pos;
+                            span.data[n + 2] = tmp[off + 2];
+                        }
                         n += plen;
                         off += plen;
                     }
