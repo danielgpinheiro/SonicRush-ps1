@@ -33,6 +33,7 @@ z11m) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11M=1" ;;
 z11mlod) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11MLOD=1" ;;
 core|corez12|coreblz|coreblz12) FLAGS="CORE=1 TEST=1 STAGE_ASM=1" ;;
 playz11|playz12|playblz) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1" ;;
+playz11dbg|playz12dbg|playblzdbg) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 DEBUG_OVERLAY=1" ;;
 benchc) FLAGS="STAGE_BENCH=1 STAGE_ASM=0" ;;
 perfdbg) FLAGS="PERF=1 DEBUG_OVERLAY=1" ;;
 *) echo "mkdisc.sh: unknown kind $KIND" >&2; exit 4 ;;
@@ -43,6 +44,7 @@ BIN_KIND=$KIND
 case "$KIND" in
 corez12|coreblz|coreblz12) BIN_KIND=core ;;
 playz12|playblz) BIN_KIND=playz11 ;;
+playz12dbg|playblzdbg) BIN_KIND=playz11dbg ;;
 esac
 BIN_OUT=build/ps1/$BIN_KIND
 ISO=$OUT/iso
@@ -106,9 +108,10 @@ if [ "$KIND" = boss1 ] || [ "$KIND" = bossf ]; then
     PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
 fi
 if [ "$KIND" = core ] || [ "$KIND" = corez12 ] || [ "$KIND" = coreblz ] || [ "$KIND" = coreblz12 ] ||
-   [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playblz ]; then
+   [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playblz ] ||
+   [ "$KIND" = playz11dbg ] || [ "$KIND" = playz12dbg ] || [ "$KIND" = playblzdbg ]; then
     STG_SRC=build/ps1/packs/z11.PAK; STG_NAME=Z11.PAK
-    if [ "$KIND" = corez12 ] || [ "$KIND" = coreblz12 ] || [ "$KIND" = playz12 ]; then
+    if [ "$KIND" = corez12 ] || [ "$KIND" = coreblz12 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playz12dbg ]; then
         STG_SRC=build/ps1/packs/z12.PAK; STG_NAME=Z12.PAK
     fi
     [ -f "$STG_SRC" ] || { echo "mkdisc.sh: $STG_SRC missing" >&2; exit 1; }
@@ -123,17 +126,18 @@ if [ "$KIND" = core ] || [ "$KIND" = corez12 ] || [ "$KIND" = coreblz ] || [ "$K
         PAK_LINE="$PAK_LINE
 <file name=\"BLZ.TAG\" type=\"data\" source=\"$ROOT/$ISO/BLZ.TAG\" date=\"$DATE\"/>"
     fi
-    if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playblz ]; then
+    if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playblz ] ||
+       [ "$KIND" = playz11dbg ] || [ "$KIND" = playz12dbg ] || [ "$KIND" = playblzdbg ]; then
         python3 -I tools/ps1/pack_leafstorm_spr.py "$ISO/LSSPR.PAK" >/dev/null
         PAK_LINE="$PAK_LINE
 <file name=\"LSSPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/LSSPR.PAK\" date=\"$DATE\"/>"
     fi
-    if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ]; then
+    if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playz11dbg ] || [ "$KIND" = playz12dbg ]; then
         python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son >/dev/null
         PAK_LINE="$PAK_LINE
 <file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
     fi
-    if [ "$KIND" = playblz ]; then
+    if [ "$KIND" = playblz ] || [ "$KIND" = playblzdbg ]; then
         python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --chara blz >/dev/null
         PAK_LINE="$PAK_LINE
 <file name=\"BLZ.PAK\" type=\"data\" source=\"$ROOT/$ISO/BLZ.PAK\" date=\"$DATE\"/>"

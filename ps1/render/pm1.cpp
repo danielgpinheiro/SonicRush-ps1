@@ -9,6 +9,7 @@
 #include <psyqo/gpu.hh>
 #include <psyqo/gte-kernels.hh>
 #include <psyqo/gte-registers.hh>
+#include "debug_overlay.h"
 #include "gpu_chain.hh"
 #include "render/limb_hot.hh"
 #if SR_CORE
@@ -809,6 +810,7 @@ void pm1Upload() {
         g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(pg->data + i * kPageBytes),
                                {.pos = {{.x = (int16_t)s_pageX[k], .y = (int16_t)s_pageY[k]}},
                                 .size = {{.w = 64, .h = 256}}});
+        SR_DBG(sr_dbgVramMark((int)s_pageX[k], (int)s_pageY[k], 64, 256));
     }
     for (unsigned i = 0; i < 256; i++) {
         if (s_clutMap[i] < 0) continue;
@@ -816,6 +818,7 @@ void pm1Upload() {
         g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(pl->data + i * kClutBytes),
                                {.pos = {{.x = (int16_t)s_clutX[k], .y = (int16_t)s_clutY[k]}},
                                 .size = {{.w = 16, .h = 1}}});
+        SR_DBG(sr_dbgVramMark((int)s_clutX[k], (int)s_clutY[k], 16, 1));
     }
 }
 
@@ -831,6 +834,7 @@ bool pm1UploadFromCd(uint32_t pakLba, uint8_t *scratch32k) {
         g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k),
                                {.pos = {{.x = (int16_t)s_pageX[k], .y = (int16_t)s_pageY[k]}},
                                 .size = {{.w = 64, .h = 256}}});
+        SR_DBG(sr_dbgVramMark((int)s_pageX[k], (int)s_pageY[k], 64, 256));
     }
     const uint32_t plSectors = (s_plLen + 2047u) >> 11;
     if (plSectors == 0 || plSectors > 16) return false;
@@ -842,6 +846,7 @@ bool pm1UploadFromCd(uint32_t pakLba, uint8_t *scratch32k) {
         g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k + i * kClutBytes),
                                {.pos = {{.x = (int16_t)s_clutX[k], .y = (int16_t)s_clutY[k]}},
                                 .size = {{.w = 16, .h = 1}}});
+        SR_DBG(sr_dbgVramMark((int)s_clutX[k], (int)s_clutY[k], 16, 1));
     }
     return true;
 #else

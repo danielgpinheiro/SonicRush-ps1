@@ -20,7 +20,6 @@ fiber_switch.S \
 gpu_chain.cpp \
 gpu_detect.cpp \
 irq_guard.cpp \
-debug_overlay.cpp \
 platform/arena.cpp \
 platform/cdread.cpp \
 platform/pad.cpp \
@@ -70,6 +69,11 @@ libc.o: CXXFLAGS += -fno-tree-loop-distribute-patterns
 
 # Hot per-frame simulation C units compiled at -O2 for locked 60 fps headroom on R3000A
 player/dcp_probe.o player/dcp_player.o objects/obj_manager.o objects/obj_rect.o objects/obj_ring.o camera/camera.o: CPPFLAGS_Release = -O2
+
+ifeq ($(DEBUG_OVERLAY),1)
+SRCS += debug_overlay.cpp
+LDFLAGS += -Wl,--wrap=libc_malloc,--wrap=libc_free,--wrap=libc_realloc
+endif
 
 ifeq ($(PAK),1)
 SRCS += pakprobe.cpp

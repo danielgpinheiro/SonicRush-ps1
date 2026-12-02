@@ -8,6 +8,7 @@
 #include <psyqo/gpu.hh>
 #include <psyqo/hardware/gpu.hh>
 
+#include "debug_overlay.h"
 #include "gpu_chain.hh"
 
 extern psyqo::GPU *g_ps1GPU;
@@ -212,6 +213,7 @@ static void buildTintPalette(const StagePack &pack) {
         tint[i] = (uint16_t)((c & 0x8000) | ((r * 3) / 5) | ((g ? g - 1 : 0) << 5) | (b << 10));
     }
     g_ps1GPU->uploadToVRAM(tint, {.pos = {{.x = 0, .y = 498}}, .size = {{.w = 256, .h = 1}}});
+    SR_DBG(sr_dbgVramMark(0, 498, 256, 1));
 }
 
 static void animateNeon(const StagePack &pack, unsigned frame) {
@@ -406,6 +408,7 @@ bool stageUpload(StagePack &pack) {
         g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(src->data),
                                {.pos = {{.x = (int16_t)x, .y = (int16_t)y}},
                                 .size = {{.w = (int16_t)w, .h = (int16_t)h}}});
+        SR_DBG(sr_dbgVramMark((int)x, (int)y, (int)w, (int)h));
     }
     const StageSection *e = stageSection(pack, "CHRE"), *o = stageSection(pack, "CHRO");
     if (e && e->size >= 128)
@@ -493,6 +496,7 @@ static bool texUploadBlock(const StagePack &pack, unsigned id, unsigned slot) {
     g_ps1GPU->uploadToVRAM(s_texWords,
                            {.pos = {{.x = (int16_t)x, .y = (int16_t)y}},
                             .size = {{.w = 32, .h = 64}}});
+    SR_DBG(sr_dbgVramMark(x, y, 32, 64));
     return true;
 }
 

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <psyqo/gpu.hh>
+#include "debug_overlay.h"
 #include "gpu_chain.hh"
 
 extern "C" {
@@ -295,6 +296,7 @@ uint32_t ps1SprUpload(const uint8_t *pak, uint32_t size) {
         g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(sppg + i * 32768u),
                                {.pos = {{.x = (int16_t)kPageX[i], .y = (int16_t)kPageY[i]}},
                                 .size = {{.w = 64, .h = 256}}});
+        SR_DBG(sr_dbgVramMark((int)kPageX[i], (int)kPageY[i], 64, 256));
     }
     /* Upload 16-color BGR555 CLUTs (SPCL) to rows 499..504 (x=0..319, 20 CLUTs/row) */
     const unsigned nCluts = spclSz / 32u;
@@ -303,6 +305,7 @@ uint32_t ps1SprUpload(const uint8_t *pak, uint32_t size) {
         g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(spcl + i * 32u),
                                {.pos = {{.x = (int16_t)(col * 16u), .y = (int16_t)(kClutBaseY + row)}},
                                 .size = {{.w = 16, .h = 1}}});
+        SR_DBG(sr_dbgVramMark((int)(col * 16u), (int)(kClutBaseY + row), 16, 1));
     }
     return residentEnd;
 }

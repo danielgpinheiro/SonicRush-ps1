@@ -8,6 +8,7 @@
 #include <psyqo/cdrom-device.hh>
 #include <psyqo/xprintf.h>
 
+#include "debug_overlay.h"
 #include "gpu_chain.hh"
 #include "platform/arena.hh"
 #include "platform/cdread.hh"
@@ -302,6 +303,7 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     if (g_arena[kArPack].room() == 0) arenaInit();
     g_arena[kArPack].reset();
     g_arena[kArPool].reset();
+    SR_DBG(sr_dbgVramReset());
 
     /* 1. Read TRIG.BIN, PHYS.BIN, and stage PAK (with rlvl_header_t placed right before it in PackArena). */
     if (!ftbFind(ftb, files, "TRIG.BIN", &lba, &sz) || sz < 16640) { printf("SRUSH core: TRIG fail\n"); return false; }

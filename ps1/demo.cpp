@@ -141,6 +141,8 @@ void DemoScene::uploadTexture() {
     clut[15] = 0x7fff; /* white; the sprite's colour modulates it */
     gpu().uploadToVRAM(texels, {.pos = {{.x = kTexX, .y = kTexY}}, .size = {{.w = 4, .h = 16}}});
     gpu().uploadToVRAM(clut, {.pos = {{.x = kClutX, .y = kClutY}}, .size = {{.w = 16, .h = 1}}});
+    SR_DBG(sr_dbgVramMark(kTexX, kTexY, 4, 16));
+    SR_DBG(sr_dbgVramMark(kClutX, kClutY, 16, 1));
 }
 
 void DemoScene::start(StartReason) {
@@ -267,7 +269,7 @@ void DemoScene::frame() {
         (void)white;
     }
 #if SR_DEBUG_OVERLAY
-    if (m_font) debugOverlayFrame(gpu(), *m_font);
+    debugOverlayFrame(gpu(), (unsigned)gpu().getParity());
 #endif
     static uint32_t perfCalls;
     if ((perfCalls++ & 31) == 0) perfMemory();
