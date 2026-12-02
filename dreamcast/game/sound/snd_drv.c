@@ -667,6 +667,11 @@ static int out_vol(const HwChan *h) {
     v = (v * mixGain) >> 16;
     v = (v * loadFade) >> 16;
     v >>= h->shift;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    /* The SPU interpolates the ADPCM LFSR between noise steps. Match the
+     * measured noise-to-XA level of the Dreamcast mix (+8 dB, 5/2). */
+    if (h->type == 2) v = v * 5 / 2;
+#endif
     return v > 65535 ? 65535 : (int)v;
 }
 
