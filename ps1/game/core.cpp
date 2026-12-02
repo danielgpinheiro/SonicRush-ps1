@@ -238,7 +238,7 @@ bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize)
     setSec(RLVL_SEC_COLL_WIDTH, colw, colwLen);
     setSec(RLVL_SEC_COLL_ANGLE, cola, colaLen);
     setSec(RLVL_SEC_COLL_ATTR, colx, colxLen);
-    setSec(RLVL_SEC_SPLIT, splt, spltLen);
+    setSec(RLVL_SEC_SPLIT, splt + 4, spltLen > 4 ? spltLen - 4 : 0);
     setSec(RLVL_SEC_OBJECTS, objs, objLen);
     setSec(RLVL_SEC_OBJ_REGION, objr, objrLen);
     setSec(RLVL_SEC_RINGS, rngs, rngLen);
@@ -577,19 +577,23 @@ void coreTick(uint32_t padButtons) {
         if (s_hasObj) {
             objects_update(&s_player);
             camera_frame_end();
-            camera_apply();
-            s_camX = g_cam_x_px - 32;
-            s_camY = g_cam_y_px - 24;
-            if (s_camX < 0) s_camX = 0;
-            if (s_camX > s_map.right - 320) s_camX = s_map.right - 320;
-            if (s_camY < 0) s_camY = 0;
-            if (s_camY > s_map.bottom - 240) s_camY = s_map.bottom - 240;
-            ui_set_camera(s_camX, s_camY);
         }
     } else {
         if (s_hasModel) pm1PlayerStep(&s_player, 1);
     }
     if (s_hasUi) ui_post_update(&s_player);
+    if (s_hasObj) {
+        /* Exact Dreamcast main.c:1758 order: StageTitleCard_HoldPlayerX/Y snaps camera before camera_apply(). */
+        if (s_hasUi && ui_titlecard_active()) camera_snap_to_player(&s_player);
+        camera_apply();
+        s_camX = g_cam_x_px - 32;
+        s_camY = g_cam_y_px - 24;
+        if (s_camX < 0) s_camX = 0;
+        if (s_camX > s_map.right - 320) s_camX = s_map.right - 320;
+        if (s_camY < 0) s_camY = 0;
+        if (s_camY > s_map.bottom - 240) s_camY = s_map.bottom - 240;
+        if (s_hasUi) ui_set_camera(s_camX, s_camY);
+    }
 #if SR_AUDIO
 #if SR_AUDIO_TEST
     /* P10 WP4 automated audio verification sequence (Leaf Storm SFX + 1-UP pause/resume +
