@@ -114,17 +114,20 @@ def _parse(data: bytes) -> dict:
     if magic != SRB_MAGIC or version != 2:
         raise ValueError("unexpected SRB version %d" % version)
     waves = [struct.unpack_from("<IIIHBBI", data, off_waves + i * 16) for i in range(n_waves)]
-    return {"header": data[:HEADER], "prefix": data[:off_waves], "sdat": sdat,
-            "n": n_waves, "waves": waves, "off_wavedata": off_wavedata, "off_waves": off_waves,
-            "n_players": n_players, "n_ssar": n_ssar, "n_banks": n_banks, "mix": mix}
+    tables = data[off_tables:off_wavedata]
+    return {"header": data[:HEADER], "prefix": data[:off_waves], "tables": tables, "sdat": sdat,
+            "n": n_waves, "waves": waves, "off_tables": off_tables, "off_wavedata": off_wavedata,
+            "off_waves": off_waves, "n_players": n_players, "n_ssar": n_ssar, "n_banks": n_banks, "mix": mix}
 
 
 def convert(src: Path, cap: int) -> bytes:
     raw = src.read_bytes()
     bank = _parse(raw)
     waves = bank["waves"]
+    tables = bank["tables"]
     # decode once per unique wave
-    meta = len(bank["prefix"]) + bank["n"] * WAVE
+    pad_wd = (- (len(bank["prefix"]) + bank["n"] * WAVE + len(tables))) % 16
+    meta = len(bank["prefix"]) + bank["n"] * WAVE + len(tables) + pad_wd
     natives = []
     for off, samples, loop_start, timer, fmt, loop, _pad in waves:
         if fmt == 0:
@@ -194,11 +197,11 @@ def convert(src: Path, cap: int) -> bytes:
             table += struct.pack("<IIIHBBIHH", len(blob), n_samples, n_loop, timer_out,
                                  FMT_SPU, loop, len(data), loop_block, 0)
             blob.extend(data)
-        total = len(bank["prefix"]) + len(table) + len(blob)
+        total = meta + len(blob)
         if total <= cap:
             break
         # shrink every rate by the remaining ratio and re-encode what changed
-        ratio = max(0.2, (cap - len(bank["prefix"]) - len(table)) / max(1, len(blob)))
+        ratio = max(0.2, (cap - meta) / max(1, len(blob)))
         new_rates = [stored_rates[i] if natives[i][4] != 0
                      else max(4000, int(round(r * ratio / 100.0)) * 100 - 100)
                      for i, r in enumerate(stored_rates)]
@@ -210,13 +213,16 @@ def convert(src: Path, cap: int) -> bytes:
     if total > cap:
         raise ValueError("%s: %d B does not fit the %d B cap" % (src.name, total, cap))
 
+    new_off_tables = bank["off_waves"] + len(table)
+    new_off_wavedata = new_off_tables + len(tables) + pad_wd
     header = bytearray(bank["header"])
     struct.pack_into("<I", header, 4, VERSION)
     struct.pack_into("<I", header, 40, len(natives))          # n_waves
     struct.pack_into("<I", header, 44, bank["off_waves"])     # off_waves
-    struct.pack_into("<I", header, 60, bank["off_waves"] + len(table))  # off_wavedata
+    struct.pack_into("<I", header, 56, new_off_tables)        # off_tables (preserved!)
+    struct.pack_into("<I", header, 60, new_off_wavedata)      # off_wavedata (16-byte aligned)
     struct.pack_into("<I", header, 64, len(blob))             # wavedata_size
-    image = bytes(header) + bank["prefix"][HEADER:] + bytes(table) + bytes(blob)
+    image = bytes(header) + bank["prefix"][HEADER:] + bytes(table) + tables + (b"\0" * pad_wd) + bytes(blob)
     if len(image) != total:
         raise ValueError("%s: rebuilt size %d != %d" % (src.name, len(image), total))
     return image
@@ -316,9 +322,14 @@ def check(expected: dict | None = None) -> dict:
         magic, version, sdat = struct.unpack_from("<4sI8s", data, 0)
         fields = struct.unpack_from("<14I", data, 16)
         n_waves, off_waves = fields[6], fields[7]
+        off_tables = fields[10]
         off_data, data_size = fields[11], fields[12]
-        if magic != SRB_MAGIC or version != VERSION or off_waves + n_waves * WAVE + data_size != len(data):
-            raise ValueError("%s: bad v3 header" % path.name)
+        if (magic != SRB_MAGIC or version != VERSION or off_tables != off_waves + n_waves * WAVE or
+                off_data < off_tables + 2840 or off_data + data_size != len(data)):
+            raise ValueError("%s: bad v3 header/tables" % path.name)
+        order = list(data[off_tables + 256 + 256 + 724 + 19 + 33:off_tables + 256 + 256 + 724 + 19 + 33 + 16])
+        if sorted(order) != list(range(16)):
+            raise ValueError("%s: corrupt SrbTables order %r" % (path.name, order))
         cap = CORE_CAP if path.name == "CORE.SRB" else ZONE_CAP
         if len(data) > cap:
             raise ValueError("%s: %d B over cap %d" % (path.name, len(data), cap))

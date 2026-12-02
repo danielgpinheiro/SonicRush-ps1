@@ -126,10 +126,64 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
 };
 
 SrReadAction s_read;
+void (*s_preReadHook)() = nullptr;
+
+constexpr uint32_t kMaxFtbFiles = 96;
+struct FtbEntry {
+    uint32_t hash, lba, size;
+};
+FtbEntry s_ftb[kMaxFtbFiles];
+uint32_t s_ftbCount = 0;
+
+inline uint32_t ftbLe32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+uint32_t ftbHash(const char *s) {
+    uint32_t h = 2166136261u;
+    for (; *s; ++s) {
+        char c = *s;
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        h = (h ^ (uint8_t)c) * 16777619u;
+    }
+    return h;
+}
 
 }  // namespace
 
+void sr_ftbBind(const uint8_t *ftb, uint32_t files) {
+    if (!ftb) {
+        s_ftbCount = 0;
+        return;
+    }
+    if (files > kMaxFtbFiles) files = kMaxFtbFiles;
+    for (uint32_t i = 0; i < files; ++i) {
+        const uint8_t *e = ftb + 16u + i * 12u;
+        s_ftb[i].hash = ftbLe32(e);
+        s_ftb[i].lba = ftbLe32(e + 4);
+        s_ftb[i].size = ftbLe32(e + 8);
+    }
+    s_ftbCount = files;
+}
+
+bool sr_ftbFind(const char *name, uint32_t *lba, uint32_t *size) {
+    if (!name || !s_ftbCount) return false;
+    const uint32_t want = ftbHash(name);
+    for (uint32_t i = 0; i < s_ftbCount; ++i) {
+        if (s_ftb[i].hash != want) continue;
+        if (lba) *lba = s_ftb[i].lba;
+        if (size) *size = s_ftb[i].size;
+        return true;
+    }
+    return false;
+}
+
+uint32_t sr_ftbCount() { return s_ftbCount; }
+
+void sr_cdSetPreReadHook(void (*fn)()) { s_preReadHook = fn; }
+
 void sr_cdReadSectors(uint32_t lba, uint32_t count, void *dst, eastl::function<void(bool)> &&callback) {
+    if (s_preReadHook) s_preReadHook();
     psyqo::Kernel::assert(g_ps1CDRom && g_ps1CDRom->isIdle(), "sr_cdReadSectors called with a pending action");
     s_read.start(g_ps1CDRom, lba, count, dst, eastl::move(callback));
 }

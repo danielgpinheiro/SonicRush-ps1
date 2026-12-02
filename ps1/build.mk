@@ -70,6 +70,11 @@ libc.o: CXXFLAGS += -fno-tree-loop-distribute-patterns
 # Hot per-frame simulation C units compiled at -O2 for locked 60 fps headroom on R3000A
 player/dcp_probe.o player/dcp_player.o objects/obj_manager.o objects/obj_rect.o objects/obj_ring.o camera/camera.o: CPPFLAGS_Release = -O2
 
+ifeq ($(AUDIO),1)
+SRCS += audio/spu.cpp audio/snd_out_ps1.cpp audio/xa_music.cpp audio/audio_ps1.cpp \
+        sound/snd_bank.c sound/snd_drv.c sound/snd_nns.c sound/sound.c sound/sound_hooks.c sound/bgm.c
+endif
+
 ifeq ($(DEBUG_OVERLAY),1)
 SRCS += debug_overlay.cpp
 LDFLAGS += -Wl,--wrap=libc_malloc,--wrap=libc_free,--wrap=libc_realloc

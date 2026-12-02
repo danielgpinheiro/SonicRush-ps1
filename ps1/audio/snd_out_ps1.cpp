@@ -1,0 +1,504 @@
+/*
+ * P10 WP1/WP2: Bare-metal PS1 SPU output backend for dreamcast/game/sound/
+ * (replaces snd_out_kos.c with zero floats and zero large RAM copies).
+ *
+ * SPU RAM layout (508 KiB usable, 0x01000..0x7FFFF):
+ *   0x01000..0x30FFF (192 KiB) : CORE.SRB (sys_a05, resident from boot)
+ *   0x31000..0x38FFF ( 32 KiB) : JINGLE.SRB (SEQ_1up / SEQ_muteki / SEQ_brethless)
+ *   0x39000..0x68FFF (192 KiB) : Active zone Z_*.SRB (streamed via SPU DMA4)
+ *   0x7F800..0x7F9FF ( 256 B ) : 8 exact 56-sample (7x8) DS PSG duty ADPCM loops
+ *   0x7FFE0..0x7FFEF (  16 B ) : Silent looping ADPCM park block
+ */
+#include "audio/snd_out_ps1.hh"
+#include "audio/spu.hh"
+#include "debug_overlay.h"
+#include "platform/arena.hh"
+#include "platform/cdread.hh"
+
+#include <psyqo/xprintf.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern "C" {
+#include "sound/snd_internal.h"
+extern uint32_t g_sound_frame;
+}
+
+volatile uint32_t g_srSndStarts = 0;
+volatile uint32_t g_srSndStops = 0;
+volatile uint32_t g_srSndVoicePeak = 0;
+volatile uint32_t g_srSndSpuBytes = 0;
+volatile uint32_t g_srSndCoreLoaded = 0;
+volatile uint32_t g_srSndJingleLoaded = 0;
+volatile uint32_t g_srSndZoneLoaded = 0;
+volatile uint32_t g_srSndLogCount = 0;
+Ps1SndEvent g_srSndLog[128];
+
+namespace {
+
+constexpr uint32_t kStreamChunk = 16u * 1024u; /* 8 CD sectors per read */
+constexpr uint32_t kMaxJingles = 8;
+
+bool s_spuInited = false;
+uint32_t s_coreBytes = 0;
+uint32_t s_jingleBytes = 0;
+uint32_t s_zoneBytes = 0;
+uint32_t s_zone2Bytes = 0;
+uint32_t s_zonePsgStart = 0;
+uint32_t s_zonePsgEnd = 0;
+uint32_t s_corePsgStart = 0;
+uint32_t s_corePsgEnd = 0;
+uint32_t s_chMask = 0;
+int s_chVol[SND_CH_NUM];
+
+Ps1JingleInfo s_jingles[kMaxJingles];
+uint32_t s_jingleCount = 0;
+
+inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+inline uint32_t le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+void updateSpuTelemetry() {
+    const uint32_t total = s_coreBytes + s_jingleBytes + s_zoneBytes + s_zone2Bytes + 256u + 16u;
+    g_srSndSpuBytes = total;
+    SR_DBG(sr_dbgSpuSet(total));
+}
+
+/* Convert freq in Hz to PS1 SPU pitch register (0x1000 = 44100 Hz, clamped 1..0x3FFF). */
+uint32_t freqToPitch(uint32_t freq) {
+    uint64_t p = ((uint64_t)freq * 4096u + 22050u) / 44100u;
+    if (p < 1u) p = 1u;
+    if (p > 0x3FFFu) p = 0x3FFFu;
+    return (uint32_t)p;
+}
+
+/* Exact DS linear stereo balance (vol q16 0..65535, DS pan 0..127 -> PS1 SPU volL/volR 0..0x3FFF). */
+void calcStereoVol(int ch, int vol, uint16_t &volL, uint16_t &volR) {
+    if (vol <= 0) {
+        volL = volR = 0;
+        return;
+    }
+    if (vol > 65535) vol = 65535;
+    const SndChanRegs *r = snd_drv_regs(ch);
+    int dp = r ? r->pan : 64;
+    if (dp < 0) dp = 0;
+    if (dp > 127) dp = 127;
+    const uint32_t gl = (uint32_t)(128 - dp);
+    const uint32_t gr = (uint32_t)dp;
+    const uint32_t mx = gl > gr ? gl : gr;
+    const uint32_t peak = ((uint32_t)vol * 0x3FFFu + 32767u) / 65535u;
+    volL = (uint16_t)((peak * gl) / mx);
+    volR = (uint16_t)((peak * gr) / mx);
+}
+
+/* Map a Dreamcast sound path ("/cd/sound/z1s.srb", "/cd/sound/sys.srb", "/cd/music/streams.txt",
+ * or bare uppercase FILES.TBL name) to an uppercase 8.3 FILES.TBL filename. */
+bool mapPathToFtb(const char *path, char out[32]) {
+    if (!path || !path[0]) return false;
+    const char *base = path;
+    for (const char *p = path; *p; ++p) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    if (!base[0]) return false;
+
+    /* Uppercase copy of basename */
+    char up[32];
+    size_t n = 0;
+    while (base[n] && n + 1 < sizeof(up)) {
+        char c = base[n];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        up[n++] = c;
+    }
+    up[n] = 0;
+
+    /* Direct match in FILES.TBL first (e.g. "CORE.SRB", "JINGLE.SRB", "STREAMS.TXT", "MUSIC.TBL") */
+    if (sr_ftbFind(up, nullptr, nullptr)) {
+        memcpy(out, up, n + 1);
+        return true;
+    }
+    /* Map Dreamcast "sys.srb" / "sys_a05.srb" -> "CORE.SRB" */
+    if (!strcmp(up, "SYS.SRB") || !strcmp(up, "SYS_A05.SRB")) {
+        strcpy(out, "CORE.SRB");
+        return sr_ftbFind(out, nullptr, nullptr);
+    }
+    /* Map Dreamcast zone SRB ("Z1S.SRB", "Z2B.SRB", "ZE.SRB") -> "Z_Z1S.SRB" */
+    if (n > 4 && up[0] == 'Z' && !strcmp(up + n - 4, ".SRB") && n + 2 < 32) {
+        out[0] = 'Z';
+        out[1] = '_';
+        memcpy(out + 2, up, n + 1);
+        if (sr_ftbFind(out, nullptr, nullptr)) return true;
+    }
+    return false;
+}
+
+/* Stream `size` bytes from CD (`lba`, byte offset `fileOff`) directly into SPU RAM at `spuDst`
+ * using a temporary 16 KiB scratch slice from OverlaySlot (released before returning -> 0 permanent RAM). */
+bool streamCdToSpu(uint32_t lba, uint32_t fileOff, uint32_t size, uint32_t spuDst) {
+    if (size == 0) return true;
+    if ((spuDst & 7u) || spuDst + size > PS1_SPU_SAMPLE_END) return false;
+
+    sr::Arena &ovl = sr::g_arena[sr::kArOverlay];
+    uint8_t *mark = ovl.mark();
+    /* Need 16 KiB raw CD sector buffer + 16 KiB 16-byte-aligned SPU staging buffer (32 KiB total). */
+    uint8_t *cdBuf = ovl.alloc(kStreamChunk + 2048u, 64);
+    uint8_t *spuBuf = ovl.alloc(kStreamChunk, 64);
+    if (!cdBuf || !spuBuf) {
+        ovl.release(mark);
+        return false;
+    }
+
+    uint32_t rem = size;
+    uint32_t curOff = fileOff;
+    uint32_t curSpu = spuDst;
+    bool ok = true;
+    while (rem > 0) {
+        uint32_t take = rem < kStreamChunk ? rem : kStreamChunk;
+        /* Keep every SPU write 16-byte aligned; round final tail up to 16 bytes (zero-padded). */
+        const uint32_t startSec = curOff >> 11;
+        const uint32_t skip = curOff & 2047u;
+        const uint32_t endSec = (curOff + take + 2047u) >> 11;
+        const uint32_t nSec = endSec - startSec;
+        if (!sr_cdReadBlocking(lba + startSec, nSec, cdBuf)) {
+            ok = false;
+            break;
+        }
+        memcpy(spuBuf, cdBuf + skip, take);
+        const uint32_t aligned = (take + 15u) & ~15u;
+        if (aligned > take) memset(spuBuf + take, 0, aligned - take);
+        PS1SpuWrite(curSpu, spuBuf, aligned);
+        curOff += take;
+        curSpu += aligned;
+        rem -= take;
+    }
+
+    ovl.release(mark);
+    return ok;
+}
+
+/* Read `size` bytes from CD (`lba`, byte offset `fileOff`) into `dst` via OverlaySlot scratch. */
+bool readCdRange(uint32_t lba, uint32_t fileOff, uint32_t size, uint8_t *dst) {
+    if (size == 0) return true;
+    sr::Arena &ovl = sr::g_arena[sr::kArOverlay];
+    uint8_t *mark = ovl.mark();
+    uint8_t *cdBuf = ovl.alloc(kStreamChunk + 2048u, 64);
+    if (!cdBuf) {
+        ovl.release(mark);
+        return false;
+    }
+    uint32_t rem = size;
+    uint32_t curOff = fileOff;
+    uint32_t dstOff = 0;
+    bool ok = true;
+    while (rem > 0) {
+        const uint32_t take = rem < kStreamChunk ? rem : kStreamChunk;
+        const uint32_t startSec = curOff >> 11;
+        const uint32_t skip = curOff & 2047u;
+        const uint32_t endSec = (curOff + take + 2047u) >> 11;
+        if (!sr_cdReadBlocking(lba + startSec, endSec - startSec, cdBuf)) {
+            ok = false;
+            break;
+        }
+        memcpy(dst + dstOff, cdBuf + skip, take);
+        curOff += take;
+        dstOff += take;
+        rem -= take;
+    }
+    ovl.release(mark);
+    return ok;
+}
+
+void logEvent(uint8_t kind, int ch, uint16_t wave, uint32_t freq, uint16_t vol, uint8_t pan) {
+    const uint32_t idx = g_srSndLogCount;
+    if (idx < 128u) {
+        g_srSndLog[idx].frame = g_sound_frame;
+        g_srSndLog[idx].kind = kind;
+        g_srSndLog[idx].ch = (uint8_t)ch;
+        g_srSndLog[idx].wave = wave;
+        g_srSndLog[idx].freq = freq;
+        g_srSndLog[idx].vol = vol;
+        g_srSndLog[idx].pan = pan;
+        g_srSndLog[idx].pad = 0;
+    }
+    g_srSndLogCount = idx + 1u;
+}
+
+/* Remap SRB PSG wave addresses to our exact 56-sample (7x8) PSG loops at PS1_SPU_PSG_BASE. */
+uint32_t remapWaveAddr(uint32_t aram, uint32_t samples, int loop) {
+    if (samples == 8u && loop) {
+        if (s_zonePsgStart && aram >= s_zonePsgStart && aram < s_zonePsgEnd) {
+            return PS1SpuPsgAddr((int)((aram - s_zonePsgStart) >> 5));
+        }
+        if (s_corePsgStart && aram >= s_corePsgStart && aram < s_corePsgEnd) {
+            return PS1SpuPsgAddr((int)((aram - s_corePsgStart) >> 5));
+        }
+    }
+    return aram;
+}
+
+void notePsgRange(const SndBank *b, bool isCore) {
+    uint32_t lo = 0, hi = 0;
+    if (b && b->hdr && b->waves && b->hdr->psg_wave + 8u <= b->hdr->n_waves) {
+        lo = b->aram + b->waves[b->hdr->psg_wave].data_off;
+        hi = lo + 8u * 32u;
+    }
+    if (isCore) {
+        s_corePsgStart = lo;
+        s_corePsgEnd = hi;
+    } else {
+        s_zonePsgStart = lo;
+        s_zonePsgEnd = hi;
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+int ps1AudioResolvePath(const char *path, uint32_t *lba, uint32_t *size) {
+    char ftbName[32];
+    if (!mapPathToFtb(path, ftbName)) return 0;
+    return sr_ftbFind(ftbName, lba, size) ? 1 : 0;
+}
+
+int ps1AudioBootPreload(void) {
+    if (!s_spuInited) {
+        PS1SpuInit();
+        s_spuInited = true;
+    }
+    /* Reset OverlaySlot scratch (TEST.OVL already finished during boot). */
+    sr::g_arena[sr::kArOverlay].reset();
+
+    uint32_t lba = 0, sz = 0;
+    /* 1. Preload CORE.SRB wave blob into 0x01000..0x30FFF (192 KiB cap). */
+    if (!g_srSndCoreLoaded && sr_ftbFind("CORE.SRB", &lba, &sz) && sz >= sizeof(SrbHeader)) {
+        SrbHeader hdr;
+        if (readCdRange(lba, 0, sizeof(hdr), reinterpret_cast<uint8_t *>(&hdr)) &&
+            hdr.magic == SRB_MAGIC && hdr.version == SRB_VERSION &&
+            hdr.wavedata_size <= PS1_SPU_CORE_CAP) {
+            if (streamCdToSpu(lba, hdr.off_wavedata, hdr.wavedata_size, PS1_SPU_CORE_BASE)) {
+                s_coreBytes = hdr.wavedata_size;
+                g_srSndCoreLoaded = 1;
+            }
+        }
+    }
+
+    /* 2. Preload JINGLE.SRB ("PS1JINGL" v1) into 0x31000..0x38FFF (32 KiB cap). */
+    if (!g_srSndJingleLoaded && sr_ftbFind("JINGLE.SRB", &lba, &sz) && sz >= 16u) {
+        uint8_t hdr[16 + kMaxJingles * 36u];
+        const uint32_t headBytes = sz < sizeof(hdr) ? sz : (uint32_t)sizeof(hdr);
+        if (readCdRange(lba, 0, headBytes, hdr) && memcmp(hdr, "PS1JINGL", 8) == 0 && le16(hdr + 8) == 1u) {
+            uint32_t count = le16(hdr + 10);
+            const uint32_t blobSz = le32(hdr + 12);
+            if (count > kMaxJingles) count = kMaxJingles;
+            const uint32_t blobOff = 16u + count * 36u;
+            if (blobSz <= PS1_SPU_JINGLE_CAP && blobOff + blobSz <= sz &&
+                streamCdToSpu(lba, blobOff, blobSz, PS1_SPU_JINGLE_BASE)) {
+                s_jingleCount = count;
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint8_t *r = hdr + 16u + i * 36u;
+                    memcpy(s_jingles[i].name, r + 4, 16);
+                    s_jingles[i].name[15] = 0;
+                    s_jingles[i].spuAddr = PS1_SPU_JINGLE_BASE + le32(r + 20);
+                    s_jingles[i].spuBytes = le32(r + 24);
+                    s_jingles[i].samples = le32(r + 28);
+                    s_jingles[i].rate = le16(r + 32);
+                    s_jingles[i].loop = r[34];
+                }
+                s_jingleBytes = blobSz;
+                g_srSndJingleLoaded = 1;
+            }
+        }
+    }
+
+    updateSpuTelemetry();
+    printf("SRUSH spu: core=%u (%u B) jingle=%u (%u B, %u tracks)\n",
+           (unsigned)g_srSndCoreLoaded, (unsigned)s_coreBytes,
+           (unsigned)g_srSndJingleLoaded, (unsigned)s_jingleBytes, (unsigned)s_jingleCount);
+    return (g_srSndCoreLoaded || g_srSndJingleLoaded) ? 0 : -1;
+}
+
+const Ps1JingleInfo *ps1AudioFindJingle(const char *name) {
+    if (!name) return nullptr;
+    for (uint32_t i = 0; i < s_jingleCount; ++i) {
+        if (!strcmp(s_jingles[i].name, name)) return &s_jingles[i];
+    }
+    return nullptr;
+}
+
+uint32_t ps1AudioActiveVoices(void) {
+    uint32_t n = 0;
+    for (int v = 0; v < 24; ++v) {
+        if (PS1SpuVoiceEnvelope(v) != 0) ++n;
+    }
+    return n;
+}
+
+void snd_out_init(void) {
+    if (!s_spuInited) {
+        PS1SpuInit();
+        s_spuInited = true;
+    }
+    s_chMask = 0;
+    memset(s_chVol, 0, sizeof(s_chVol));
+    updateSpuTelemetry();
+}
+
+void snd_out_shutdown(void) {
+    if (!s_spuInited) return;
+    PS1SpuVoiceStop(0x00FFFFFFu);
+    s_chMask = 0;
+}
+
+int snd_out_upload(SndBank *b, const void *blob, uint32_t size) {
+    if (!b || !blob || size > PS1_SPU_ZONE_CAP) return -1;
+    const bool isCore = b->hdr && memcmp(b->hdr->sdat, "sys", 3) == 0;
+    const uint32_t base = isCore ? PS1_SPU_CORE_BASE : PS1_SPU_ZONE_BASE;
+    PS1SpuWrite(base, blob, (size + 15u) & ~15u);
+    b->aram = base;
+    if (isCore) {
+        s_coreBytes = size;
+        g_srSndCoreLoaded = 1;
+    } else {
+        s_zoneBytes = size;
+        g_srSndZoneLoaded = 1;
+    }
+    notePsgRange(b, isCore);
+    updateSpuTelemetry();
+    return 0;
+}
+
+int snd_out_upload_stream(SndBank *b, const char *path, uint32_t off, uint32_t size) {
+    if (!b || !path) return -1;
+    uint32_t lba = 0, fsz = 0;
+    if (!ps1AudioResolvePath(path, &lba, &fsz) || off + size > fsz) return -1;
+
+    const bool isCore = b->hdr && memcmp(b->hdr->sdat, "sys", 3) == 0;
+    if (isCore) {
+        if (size > PS1_SPU_CORE_CAP) return -1;
+        /* CORE.SRB already streamed at boot — reuse resident SPU RAM with 0 extra DMA/seeks! */
+        if (!g_srSndCoreLoaded) {
+            if (!streamCdToSpu(lba, off, size, PS1_SPU_CORE_BASE)) return -1;
+            s_coreBytes = size;
+            g_srSndCoreLoaded = 1;
+        }
+        b->aram = PS1_SPU_CORE_BASE;
+        notePsgRange(b, true);
+        updateSpuTelemetry();
+        return 0;
+    }
+
+    /* Zone bank (or optional Battle Play 2nd bank when primary zone slot is already occupied). */
+    const bool second = (s_zoneBytes != 0);
+    const uint32_t base = second ? PS1_SPU_ZONE2_BASE : PS1_SPU_ZONE_BASE;
+    const uint32_t cap = second ? (PS1_SPU_SAMPLE_END - PS1_SPU_ZONE2_BASE) : PS1_SPU_ZONE_CAP;
+    if (size > cap) return -1;
+    if (!streamCdToSpu(lba, off, size, base)) return -1;
+    b->aram = base;
+    if (second) {
+        s_zone2Bytes = size;
+    } else {
+        s_zoneBytes = size;
+        g_srSndZoneLoaded = 1;
+        notePsgRange(b, false);
+    }
+    updateSpuTelemetry();
+    return 0;
+}
+
+void snd_out_release(SndBank *b) {
+    if (!b || !b->aram) return;
+    if (b->aram == PS1_SPU_ZONE_BASE) {
+        s_zoneBytes = 0;
+        s_zonePsgStart = s_zonePsgEnd = 0;
+        g_srSndZoneLoaded = 0;
+    } else if (b->aram == PS1_SPU_ZONE2_BASE) {
+        s_zone2Bytes = 0;
+    }
+    b->aram = 0;
+    updateSpuTelemetry();
+}
+
+void snd_out_start(int ch, uint32_t aram, int fmt, uint32_t samples, int loop, uint32_t loop_start,
+                   uint32_t freq, int vol, int pan) {
+    (void)fmt;
+    (void)loop_start;
+    if (ch < 0 || ch >= SND_CH_NUM) return;
+    const uint32_t addr = remapWaveAddr(aram, samples, loop);
+    const uint32_t pitch = freqToPitch(freq);
+    uint16_t volL = 0, volR = 0;
+    calcStereoVol(ch, vol, volL, volR);
+    s_chVol[ch] = vol;
+    PS1SpuVoicePlay(ch, addr, pitch, volL, volR);
+    s_chMask |= (1u << ch);
+    g_srSndStarts = g_srSndStarts + 1u;
+
+    uint32_t cnt = 0;
+    for (int i = 0; i < SND_CH_NUM; ++i) cnt += (s_chMask >> i) & 1u;
+    if (cnt > g_srSndVoicePeak) g_srSndVoicePeak = cnt;
+
+    const SndChanRegs *r = snd_drv_regs(ch);
+    logEvent(1, ch, (uint16_t)(r ? r->wave : 0), freq, (uint16_t)vol, (uint8_t)pan);
+}
+
+void snd_out_update(int ch, unsigned what, uint32_t freq, int vol, int pan) {
+    if (ch < 0 || ch >= SND_CH_NUM) return;
+    if (what & SND_OUT_FREQ) PS1SpuVoicePitch(ch, freqToPitch(freq));
+    if (what & (SND_OUT_VOL | SND_OUT_PAN)) {
+        uint16_t volL = 0, volR = 0;
+        s_chVol[ch] = vol;
+        calcStereoVol(ch, vol, volL, volR);
+        PS1SpuVoiceVolume(ch, volL, volR);
+    }
+    (void)pan;
+}
+
+void snd_out_stop(int ch) {
+    if (ch < 0 || ch >= SND_CH_NUM) return;
+    PS1SpuVoiceVolume(ch, 0, 0);
+    PS1SpuVoiceStop(1u << ch);
+    s_chMask &= ~(1u << ch);
+    g_srSndStops = g_srSndStops + 1u;
+    logEvent(2, ch, 0, 0, 0, 0);
+}
+
+void *snd_out_read_file(const char *path, uint32_t off, uint32_t size) {
+    uint32_t lba = 0, fsz = 0;
+    if (!ps1AudioResolvePath(path, &lba, &fsz)) return nullptr;
+    if (off > fsz || size > fsz - off) return nullptr;
+    uint8_t *buf = static_cast<uint8_t *>(malloc(size ? size : 1u));
+    if (!buf) return nullptr;
+    if (size && !readCdRange(lba, off, size, buf)) {
+        free(buf);
+        return nullptr;
+    }
+    return buf;
+}
+
+int snd_out_file_size(const char *path) {
+    uint32_t lba = 0, fsz = 0;
+    if (!ps1AudioResolvePath(path, &lba, &fsz)) return -1;
+    return (int)fsz;
+}
+
+void *ps1AudioReadTemp(const char *path, uint32_t *outSize, void **outMark) {
+    uint32_t lba = 0, fsz = 0;
+    if (!ps1AudioResolvePath(path, &lba, &fsz) || fsz == 0) return nullptr;
+    sr::Arena &ovl = sr::g_arena[sr::kArOverlay];
+    uint8_t *mark = ovl.mark();
+    uint8_t *buf = ovl.alloc(fsz + 1u, 64);
+    if (!buf || !readCdRange(lba, 0, fsz, buf)) {
+        ovl.release(mark);
+        return nullptr;
+    }
+    buf[fsz] = 0;
+    if (outSize) *outSize = fsz;
+    if (outMark) *outMark = mark;
+    return buf;
+}
+
+void ps1AudioReleaseTemp(void *mark) {
+    if (mark) sr::g_arena[sr::kArOverlay].release(static_cast<uint8_t *>(mark));
+}
+
+}  // extern "C"

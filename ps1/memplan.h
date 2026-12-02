@@ -22,11 +22,11 @@
 #define SR_ARENA_PACK_BYTES (16u * 1024)
 #define SR_ARENA_POOL_BYTES (32u * 1024)
 #elif SR_CORE && SR_MODEL_BENCH
-/* P09 playable build: PackArena holds TRIG+PHYS+Z11/Z12+LSSPR resident (~468 KiB),
- * PoolArena holds streamed resident BLZ/SON.PAK (~466 KiB) + 32 KiB VRAM upload scratch = 500 KiB,
- * leaving ~72 KiB free heap below OverlaySlot for objects_init + ui_init. */
-#define SR_ARENA_PACK_BYTES (472u * 1024)
-#define SR_ARENA_POOL_BYTES (500u * 1024)
+/* P09/P10 playable build: PackArena holds TRIG+PHYS+Z11/Z12(without BGPL/BGCH VRAM tail)+LSSPR (~424 KiB),
+ * PoolArena holds streamed resident BLZ/SON.PAK (~466 KiB; VRAM/SPU upload scratch uses OverlaySlot
+ * transiently), leaving ~90+ KiB free heap below OverlaySlot for objects + UI + audio. */
+#define SR_ARENA_PACK_BYTES (436u * 1024)
+#define SR_ARENA_POOL_BYTES (468u * 1024)
 #else
 #define SR_ARENA_PACK_BYTES (544u * 1024)
 #define SR_ARENA_POOL_BYTES (208u * 1024)

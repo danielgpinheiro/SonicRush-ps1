@@ -1,0 +1,585 @@
+/*
+ * P10 WP3: Hardened 8x-interleaved CD-XA music streamer for Sonic Rush PS1.
+ * Ported from RSDKv5-ps1/ps1/xa_music.cpp with MUSIC.TBL v2, bounded two-stage
+ * CdlPause abort recovery (docs/ports/rsdk-common/40-cd-lost-answer-recovery.md),
+ * exact sector loop jumps, and zero-seek CdlSetfilter Ch0 <-> Ch1 dual-layer switching.
+ */
+#include "audio/xa_music.hh"
+#include "audio/snd_out_ps1.hh"
+#include "platform/cdread.hh"
+#include "platform/perf.hh"
+
+#include <EASTL/atomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <psyqo/cdrom-device.hh>
+#include <psyqo/gpu.hh>
+#include <psyqo/hardware/cdrom.hh>
+#include <psyqo/kernel.hh>
+#include <psyqo/msf.hh>
+#include <psyqo/xprintf.h>
+
+extern psyqo::CDRomDevice *g_ps1CDRom;
+extern psyqo::GPU *g_ps1GPU;
+extern "C" void *snd_out_read_file(const char *path, uint32_t off, uint32_t size);
+
+volatile uint32_t g_srXaReady = 0;
+volatile uint32_t g_srXaStarts = 0;
+volatile uint32_t g_srXaLoops = 0;
+volatile uint32_t g_srXaEnds = 0;
+volatile uint32_t g_srXaLayerSwitches = 0;
+volatile uint32_t g_srXaPauses = 0;
+volatile uint32_t g_srXaResumes = 0;
+volatile uint32_t g_srXaForcedStops = 0;
+volatile uint32_t g_srXaAborts = 0;
+volatile uint32_t g_srXaGiveUps = 0;
+volatile uint32_t g_srXaUnderruns = 0;
+volatile int32_t g_srXaTrack = -1;
+volatile int32_t g_srXaChannel = -1;
+
+using psyqo::Hardware::CDRom::CDL;
+
+namespace {
+
+#define XA_MODE       0xE8u /* 2x speed | XA-ADPCM | 2340-byte sectors | XA filter */
+#define XA_INTERLEAVE 8u
+#define XA_MAX_FILES  16u
+#define XA_MAX_TRACKS 132u
+#define XA_WAIT_HBL   (3u * 15734u) /* ~3 s bounded CD wait */
+#define SEAM_HBL      800u          /* 1 XA row (53 ms) */
+#define SEAM_HOLD_HBL 200u          /* ~1/4 row drive refill hold */
+
+struct MusicRec {
+    uint32_t hash;
+    char slug[24];
+    uint8_t file;
+    uint8_t channel;
+    uint16_t flags;
+    uint32_t startRow;
+    uint32_t audioRows;
+    uint32_t loopStart;
+    uint32_t loopEnd;
+};
+static_assert(sizeof(MusicRec) == 48, "MUSIC.TBL v2 record");
+
+MusicRec *s_tracks = nullptr;
+uint32_t s_trackCount = 0;
+uint32_t s_fileCount = 0;
+uint32_t s_fileLba[XA_MAX_FILES];
+bool s_ready = false;
+
+inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+inline uint32_t le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+inline uint32_t nowUs() { return g_ps1GPU ? g_ps1GPU->now() : 0u; }
+inline uint32_t hblNow() { return sr::lines(); }
+inline uint32_t hblSince(uint32_t t0) { return (sr::lines() - t0) & 0xFFFFu; }
+
+enum class XaState : uint8_t {
+    IDLE,
+    SETLOC,
+    SETFILTER,
+    SETMODE,
+    READS,
+    PLAYING,
+    SWITCH_FILTER,
+    LOOP_SETLOC,
+    LOOP_READS,
+    PAUSE,
+    PAUSE_ACK,
+};
+
+struct Xa {
+    volatile bool running = false;
+    volatile bool ended = false;
+    volatile bool paused = false;
+    volatile bool stopping = false;
+    int track = -1;
+    uint8_t fileNo = 0;
+    uint8_t channel = 0;
+    bool loop = false;
+    uint32_t startRow = 0;
+    uint32_t audioRows = 0;
+    uint32_t loopStart = 0;
+    uint32_t loopEnd = 0;
+    uint32_t resumeRow = 0;
+    volatile uint32_t posBase = 0;
+    volatile uint32_t posT0 = 0;
+    volatile uint32_t seamMode = 0;
+    uint32_t seamT0 = 0;
+    struct {
+        bool on;
+        int track;
+        bool loop;
+    } pend = {};
+};
+Xa s_xa;
+
+uint32_t rowLba(uint8_t fileNo, uint8_t channel, uint32_t row) {
+    if (fileNo == 0 || fileNo > s_fileCount) return 0;
+    return s_fileLba[fileNo - 1] + row * XA_INTERLEAVE + (uint32_t)channel;
+}
+
+void sendSetloc(uint32_t lba) {
+    psyqo::MSF msf(lba + 150u);
+    uint8_t bcd[3];
+    msf.toBCD(bcd);
+    psyqo::Hardware::CDRom::Command.send(CDL::SETLOC, bcd[0], bcd[1], bcd[2]);
+}
+
+class XaAction : public psyqo::CDRomDevice::Action<XaState> {
+  public:
+    XaAction() : Action("SrXaAction") {}
+
+    bool isPlaying() const { return getState() == XaState::PLAYING; }
+
+    void start(uint32_t lba) {
+        registerMe(g_ps1CDRom);
+        setCallback([](bool) {
+            s_xa.running = false;
+            eastl::atomic_signal_fence(eastl::memory_order_release);
+        });
+        setState(XaState::SETLOC);
+        sendSetloc(lba);
+    }
+
+    void requestPause() {
+        psyqo::Kernel::fastEnterCriticalSection();
+        m_pauseRequested = true;
+        if (getState() == XaState::PLAYING) {
+            setState(XaState::PAUSE);
+            psyqo::Hardware::CDRom::Command.send(CDL::PAUSE);
+        }
+        psyqo::Kernel::fastLeaveCriticalSection();
+    }
+
+    /* Zero-seek channel filter update while streaming (Water Palace / Dead Line dual layers). */
+    bool requestSwitchChannel(uint8_t newChannel) {
+        bool ok = false;
+        psyqo::Kernel::fastEnterCriticalSection();
+        if (getState() == XaState::PLAYING && !m_pauseRequested) {
+            s_xa.channel = newChannel;
+            g_srXaChannel = (int32_t)newChannel;
+            setState(XaState::SWITCH_FILTER);
+            psyqo::Hardware::CDRom::Command.send(CDL::SETFILTER, s_xa.fileNo, newChannel);
+            ok = true;
+        }
+        psyqo::Kernel::fastLeaveCriticalSection();
+        return ok;
+    }
+
+    /* Loop jump directly inside the live action without tearing down the CD stream. */
+    bool requestLoopJump(uint32_t targetLba) {
+        bool ok = false;
+        psyqo::Kernel::fastEnterCriticalSection();
+        if (getState() == XaState::PLAYING && !m_pauseRequested) {
+            setState(XaState::LOOP_SETLOC);
+            sendSetloc(targetLba);
+            ok = true;
+        }
+        psyqo::Kernel::fastLeaveCriticalSection();
+        return ok;
+    }
+
+    void clearPauseRequest() { m_pauseRequested = false; }
+    void clearAbort() { m_abort = false; }
+
+    void abort() {
+        psyqo::Kernel::fastEnterCriticalSection();
+        m_abort = true;
+        m_pauseRequested = true;
+        psyqo::Hardware::CDRom::Command.send(CDL::PAUSE);
+        psyqo::Kernel::fastLeaveCriticalSection();
+    }
+
+    bool aborted() {
+        if (!m_abort) return false;
+        m_abort = false;
+        setSuccess(false);
+        return true;
+    }
+
+    bool dataReady(const psyqo::CDRomDevice::Response &) override {
+        /* Drain any stray data sector cleanly. */
+        psyqo::Hardware::CDRom::Ctrl.throwAway();
+        psyqo::Hardware::CDRom::DataRequest = 0;
+        psyqo::Hardware::CDRom::InterruptControl.throwAway();
+        return aborted();
+    }
+
+    bool complete(const psyqo::CDRomDevice::Response &) override {
+        if (aborted()) return true;
+        if (getState() != XaState::PAUSE_ACK) return false;
+        setSuccess(true);
+        return true;
+    }
+
+    bool acknowledge(const psyqo::CDRomDevice::Response &) override {
+        if (aborted()) return true;
+        switch (getState()) {
+            case XaState::SETLOC:
+                setState(XaState::SETFILTER);
+                psyqo::Hardware::CDRom::Command.send(CDL::SETFILTER, s_xa.fileNo, s_xa.channel);
+                break;
+            case XaState::SETFILTER:
+                setState(XaState::SETMODE);
+                psyqo::Hardware::CDRom::Command.send(CDL::SETMODE, XA_MODE);
+                break;
+            case XaState::SETMODE:
+                setState(XaState::READS);
+                psyqo::Hardware::CDRom::Command.send(CDL::READS);
+                break;
+            case XaState::SWITCH_FILTER:
+                if (m_pauseRequested) {
+                    setState(XaState::PAUSE);
+                    psyqo::Hardware::CDRom::Command.send(CDL::PAUSE);
+                } else {
+                    setState(XaState::PLAYING);
+                }
+                break;
+            case XaState::LOOP_SETLOC:
+                setState(XaState::LOOP_READS);
+                psyqo::Hardware::CDRom::Command.send(CDL::READS);
+                break;
+            case XaState::READS:
+            case XaState::LOOP_READS:
+                s_xa.posT0 = nowUs();
+                if (getState() == XaState::LOOP_READS) {
+                    s_xa.seamMode = 2;
+                    s_xa.seamT0 = hblNow();
+                }
+                if (m_pauseRequested) {
+                    setState(XaState::PAUSE);
+                    psyqo::Hardware::CDRom::Command.send(CDL::PAUSE);
+                } else {
+                    setState(XaState::PLAYING);
+                }
+                break;
+            case XaState::PAUSE:
+                setState(XaState::PAUSE_ACK);
+                break;
+            default:
+                break;
+        }
+        return false;
+    }
+
+  private:
+    volatile bool m_pauseRequested = false;
+    volatile bool m_abort = false;
+};
+
+XaAction s_action;
+
+/* Custom Demute action (INT3 ack only; psyqo's unmute() wrongly waits for INT2). */
+enum class DemuteState : uint8_t { IDLE, DEMUTE };
+class DemuteAction : public psyqo::CDRomDevice::Action<DemuteState> {
+  public:
+    DemuteAction() : Action("SrDemuteAction") {}
+    void start(volatile bool *done) {
+        registerMe(g_ps1CDRom);
+        m_done = done;
+        setCallback([this](bool) {
+            *m_done = true;
+            eastl::atomic_signal_fence(eastl::memory_order_release);
+        });
+        setState(DemuteState::DEMUTE);
+        psyqo::Hardware::CDRom::Command.send(CDL::UNMUTE);
+    }
+    bool acknowledge(const psyqo::CDRomDevice::Response &) override {
+        setSuccess(true);
+        return true;
+    }
+
+  private:
+    volatile bool *m_done = nullptr;
+};
+
+DemuteAction s_demute;
+
+void waitIdle() {
+    uint32_t last = hblNow(), waited = 0;
+    bool aborted = false;
+    while (s_xa.running && g_ps1GPU) {
+        g_ps1GPU->pumpCallbacks();
+        const uint32_t now = hblNow();
+        waited += (now - last) & 0xFFFFu;
+        last = now;
+        if (waited > XA_WAIT_HBL) {
+            waited = 0;
+            if (!aborted) {
+                aborted = true;
+                g_srXaAborts = g_srXaAborts + 1u;
+                s_action.abort();
+            } else {
+                g_srXaGiveUps = g_srXaGiveUps + 1u;
+                s_xa.running = false;
+                break;
+            }
+        }
+    }
+}
+
+uint32_t currentRows() {
+    uint32_t rows = s_xa.posBase;
+    if (s_xa.running && !s_xa.paused && !s_xa.ended && s_action.isPlaying()) {
+        /* 18.75 rows/s = 3 / 160 rows/ms (exact 32-bit math, zero 64-bit div). */
+        rows += (nowUs() - s_xa.posT0) / 1000u * 3u / 160u;
+    }
+    return rows;
+}
+
+void startStreamAt(uint32_t rowOffset) {
+    const uint32_t lba = rowLba(s_xa.fileNo, s_xa.channel, s_xa.startRow + rowOffset);
+    if (!lba) return;
+    s_xa.stopping = false;
+    s_xa.running = true;
+    s_xa.posBase = rowOffset;
+    s_xa.posT0 = nowUs();
+    s_action.clearPauseRequest();
+    s_action.clearAbort();
+    eastl::atomic_signal_fence(eastl::memory_order_release);
+    s_action.start(lba);
+}
+
+}  // namespace
+
+bool PS1XaInit() {
+    if (s_ready) return true;
+    if (!g_ps1CDRom || !g_ps1GPU) return false;
+
+    uint32_t lba = 0, sz = 0;
+    if (!sr_ftbFind("MUSIC.TBL", &lba, &sz) || sz < 24u) {
+        printf("SRUSH xa: MUSIC.TBL not on disc\n");
+        return false;
+    }
+    uint8_t *raw = static_cast<uint8_t *>(snd_out_read_file("MUSIC.TBL", 0, sz));
+    if (!raw) return false;
+
+    const uint16_t ver = le16(raw + 12);
+    const uint16_t il = le16(raw + 14);
+    const uint32_t nf = le32(raw + 16);
+    const uint32_t recOff = 24u + nf * 4u;
+    if (memcmp(raw, "MUSIC-TBL", 9) != 0 || ver != 2u || il != XA_INTERLEAVE || nf == 0 || nf > XA_MAX_FILES ||
+        recOff > sz) {
+        free(raw);
+        return false;
+    }
+
+    s_fileCount = nf;
+    uint32_t presentFiles = 0;
+    for (uint32_t i = 0; i < nf; ++i) {
+        char fname[16];
+        snprintf(fname, sizeof(fname), "MUSIC%02u.XA", (unsigned)(i + 1u));
+        uint32_t flba = 0, fsz = 0;
+        if (sr_ftbFind(fname, &flba, &fsz) && flba != 0) {
+            s_fileLba[i] = flba;
+            ++presentFiles;
+        } else {
+            s_fileLba[i] = 0;
+        }
+    }
+
+    const uint32_t nRec = (sz - recOff) / sizeof(MusicRec);
+    s_trackCount = nRec > XA_MAX_TRACKS ? XA_MAX_TRACKS : nRec;
+    s_tracks = static_cast<MusicRec *>(malloc(s_trackCount * sizeof(MusicRec)));
+    if (!s_tracks) {
+        free(raw);
+        return false;
+    }
+    memcpy(s_tracks, raw + recOff, s_trackCount * sizeof(MusicRec));
+    free(raw);
+
+    /* Demute CD-XA audio output on the CD-ROM controller. */
+    static volatile bool s_demuted = false;
+    s_demuted = false;
+    s_demute.start(&s_demuted);
+    while (!s_demuted) g_ps1GPU->pumpCallbacks();
+
+    sr_cdSetPreReadHook(PS1XaStopForFileRead);
+    s_ready = true;
+    g_srXaReady = 1;
+    printf("SRUSH xa: ready (%u tracks, %u/%u XA files on disc)\n",
+           (unsigned)s_trackCount, (unsigned)presentFiles, (unsigned)s_fileCount);
+    return true;
+}
+
+int PS1XaFindTrack(const char *slug) {
+    if (!s_ready || !slug || !slug[0]) return -1;
+    char key[25];
+    size_t n = 0;
+    while (slug[n] && n < 24u) {
+        key[n] = slug[n];
+        ++n;
+    }
+    key[n] = 0;
+    for (uint32_t i = 0; i < s_trackCount; ++i) {
+        if (strncmp(s_tracks[i].slug, key, 24) == 0) return (int)i;
+    }
+    return -1;
+}
+
+void PS1XaPlay(int track, bool loop) {
+    if (!s_ready || !g_ps1CDRom || track < 0 || (uint32_t)track >= s_trackCount) return;
+    const MusicRec &r = s_tracks[track];
+    if (r.file == 0 || r.file > s_fileCount || s_fileLba[r.file - 1] == 0) return;
+
+    if (s_xa.running) {
+        PS1XaStopAsync();
+        s_xa.pend = {true, track, loop};
+        return;
+    }
+    s_xa.pend.on = false;
+    s_xa.track = track;
+    s_xa.fileNo = r.file;
+    s_xa.channel = r.channel;
+    s_xa.startRow = r.startRow;
+    s_xa.audioRows = r.audioRows;
+    s_xa.loopStart = r.loopStart;
+    s_xa.loopEnd = r.loopEnd;
+    s_xa.loop = loop && (r.loopStart != 0xFFFFFFFFu) && (r.loopEnd != 0xFFFFFFFFu) && (r.loopEnd > r.loopStart);
+    s_xa.ended = false;
+    s_xa.paused = false;
+    s_xa.resumeRow = 0;
+    s_xa.seamMode = 0;
+
+    g_srXaStarts = g_srXaStarts + 1u;
+    g_srXaTrack = track;
+    g_srXaChannel = (int32_t)r.channel;
+    startStreamAt(0);
+}
+
+bool PS1XaSetChannel(uint8_t newChannel) {
+    if (!s_ready || newChannel >= XA_INTERLEAVE) return false;
+    if (s_xa.channel == newChannel) return true;
+    if (!s_xa.running || s_xa.stopping || s_xa.paused || s_xa.ended) {
+        s_xa.channel = newChannel;
+        g_srXaChannel = (int32_t)newChannel;
+        return false;
+    }
+    if (s_action.requestSwitchChannel(newChannel)) {
+        g_srXaLayerSwitches = g_srXaLayerSwitches + 1u;
+        return true;
+    }
+    return false;
+}
+
+void PS1XaStop() {
+    s_xa.pend.on = false;
+    if (s_xa.running) {
+        if (!s_xa.stopping) s_action.requestPause();
+        waitIdle();
+    }
+    s_xa.stopping = false;
+    s_xa.paused = false;
+    s_xa.seamMode = 0;
+}
+
+void PS1XaStopAsync() {
+    s_xa.pend.on = false;
+    if (s_xa.running && !s_xa.stopping) {
+        s_action.requestPause();
+        s_xa.stopping = true;
+    }
+    s_xa.paused = false;
+    s_xa.seamMode = 0;
+}
+
+void PS1XaPause() {
+    if (s_xa.running && !s_xa.ended && !s_xa.paused) {
+        s_xa.resumeRow = currentRows();
+        if (s_xa.audioRows && s_xa.resumeRow >= s_xa.audioRows) {
+            s_xa.resumeRow = s_xa.loop ? s_xa.loopStart : (s_xa.audioRows - 1u);
+        }
+        s_action.requestPause();
+        waitIdle();
+        s_xa.paused = true;
+        s_xa.seamMode = 0;
+        g_srXaPauses = g_srXaPauses + 1u;
+    }
+}
+
+void PS1XaResume() {
+    if (s_xa.paused && !s_xa.running && s_xa.track >= 0) {
+        s_xa.paused = false;
+        s_xa.seamMode = 0;
+        g_srXaResumes = g_srXaResumes + 1u;
+        startStreamAt(s_xa.resumeRow);
+    }
+}
+
+void PS1XaService() {
+    if (!s_ready) return;
+    if (!s_xa.running) {
+        s_xa.stopping = false;
+        if (s_xa.pend.on) {
+            const int tr = s_xa.pend.track;
+            const bool lp = s_xa.pend.loop;
+            s_xa.pend.on = false;
+            PS1XaPlay(tr, lp);
+        }
+        return;
+    }
+    if (s_xa.stopping || s_xa.paused || s_xa.ended || !s_action.isPlaying()) return;
+
+    const uint32_t rows = currentRows();
+    if (s_xa.loop) {
+        if (rows >= s_xa.loopEnd) {
+            const uint32_t target = rowLba(s_xa.fileNo, s_xa.channel, s_xa.startRow + s_xa.loopStart);
+            if (target && s_action.requestLoopJump(target)) {
+                s_xa.posBase = s_xa.loopStart;
+                s_xa.posT0 = nowUs();
+                s_xa.seamMode = 1;
+                s_xa.seamT0 = hblNow();
+                g_srXaLoops = g_srXaLoops + 1u;
+            }
+        }
+    } else if (s_xa.audioRows && rows >= s_xa.audioRows) {
+        s_xa.ended = true;
+        s_xa.stopping = true;
+        s_action.requestPause();
+        g_srXaEnds = g_srXaEnds + 1u;
+    }
+}
+
+uint32_t PS1XaSeamGain() {
+    const uint32_t mode = s_xa.seamMode;
+    if (mode == 0) return 0x7FFFu;
+    const uint32_t t = hblSince(s_xa.seamT0);
+    if (mode == 1) {
+        if (t >= SEAM_HBL) {
+            s_xa.seamMode = 2;
+            s_xa.seamT0 = hblNow();
+            return 0u;
+        }
+        return 0x7FFFu - (0x7FFFu * t) / SEAM_HBL;
+    }
+    if (mode == 2) {
+        if (t >= SEAM_HOLD_HBL) {
+            s_xa.seamMode = 3;
+            s_xa.seamT0 = hblNow();
+        }
+        return 0u;
+    }
+    if (mode == 3) {
+        if (t >= SEAM_HBL) {
+            s_xa.seamMode = 0;
+            return 0x7FFFu;
+        }
+        return (0x7FFFu * t) / SEAM_HBL;
+    }
+    return 0x7FFFu;
+}
+
+bool PS1XaIdle() { return !s_xa.running; }
+bool PS1XaPlaying() { return (s_xa.running && !s_xa.ended && !s_xa.stopping) || s_xa.pend.on; }
+bool PS1XaPaused() { return s_xa.paused; }
+bool PS1XaEnded() { return s_xa.ended && !s_xa.pend.on && !s_xa.stopping; }
+
+void PS1XaStopForFileRead() {
+    if (!s_xa.running) return;
+    g_srXaForcedStops = g_srXaForcedStops + 1u;
+    PS1XaStop();
+}

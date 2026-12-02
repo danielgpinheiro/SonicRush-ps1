@@ -20,8 +20,6 @@ int snd_bank_load(SndBank *b, const char *path) {
         free(h);
         b->meta = (uint8_t *)snd_out_read_file(path, 0, meta);
         if (!b->meta) return -3;
-        blob = (uint8_t *)snd_out_read_file(path, meta, blob_size);
-        if (!blob) { free(b->meta); b->meta = NULL; return -3; }
         b->hdr = (const SrbHeader *)b->meta;
         b->players = (const SrbPlayer *)(b->meta + b->hdr->off_players);
         b->ssar = (const SrbSsar *)(b->meta + b->hdr->off_ssar);
@@ -29,8 +27,15 @@ int snd_bank_load(SndBank *b, const char *path) {
         b->waves = (const SrbWave *)(b->meta + b->hdr->off_waves);
         b->tab = (const SrbTables *)(b->meta + b->hdr->off_tables);
         b->blob_size = blob_size;
+#if defined(SRUSH_PS1) && defined(__mips__)
+        (void)blob;
+        if (snd_out_upload_stream(b, path, meta, blob_size)) { free(b->meta); memset(b, 0, sizeof *b); return -4; }
+#else
+        blob = (uint8_t *)snd_out_read_file(path, meta, blob_size);
+        if (!blob) { free(b->meta); b->meta = NULL; return -3; }
         if (snd_out_upload(b, blob, blob_size)) { free(blob); free(b->meta); memset(b, 0, sizeof *b); return -4; }
         free(blob);
+#endif
     }
     return 0;
 }

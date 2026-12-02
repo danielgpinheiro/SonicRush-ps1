@@ -24,7 +24,11 @@
 
 /* ------------------------------------------------------------ bank (.srb) */
 #define SRB_MAGIC 0x42535253u /* 'SRSB' */
+#if defined(SRUSH_PS1) && defined(__mips__)
+#define SRB_VERSION 3
+#else
 #define SRB_VERSION 2
+#endif
 
 typedef struct {
     uint32_t magic, version;
@@ -44,8 +48,19 @@ typedef struct { uint32_t n_seq, off_rec, off_data, data_size; } SrbSsar;
 /* SSAR record (NNSSndArcSeqArcSeqInfo): 12 bytes */
 typedef struct { uint32_t offset; uint16_t bank; uint8_t volume, channel_prio, player_prio, player; uint16_t pad; } SrbSeqInfo;
 typedef struct { uint32_t off, size; int16_t wave_base[4]; uint16_t wave_count[4]; } SrbBank;
+#if defined(SRUSH_PS1) && defined(__mips__)
+typedef struct {
+    uint32_t data_off, samples, loop_start;
+    uint16_t timer;
+    uint8_t format, loop;
+    uint32_t spu_bytes;
+    uint16_t loop_block, reserved;
+} SrbWave;
+enum { SRB_FMT_ADPCM = 0, SRB_FMT_PCM16 = 1, SRB_FMT_PCM8 = 2, SRB_FMT_SPU = 3 };
+#else
 typedef struct { uint32_t data_off, samples, loop_start; uint16_t timer; uint8_t format, loop; } SrbWave;
 enum { SRB_FMT_ADPCM = 0, SRB_FMT_PCM16 = 1, SRB_FMT_PCM8 = 2 };
+#endif
 
 typedef struct {
     int16_t dbsq[128];    /* ARM7 SNDi_DecibelSquareTable */
@@ -124,6 +139,9 @@ void snd_drv_trace(uint32_t frame);                     /* log summed output lev
 void snd_out_init(void);
 void snd_out_shutdown(void);
 int  snd_out_upload(SndBank *b, const void *blob, uint32_t size); /* sets b->aram */
+#if defined(SRUSH_PS1) && defined(__mips__)
+int  snd_out_upload_stream(SndBank *b, const char *path, uint32_t off, uint32_t size);
+#endif
 void snd_out_release(SndBank *b);
 /* fmt SRB_FMT_*, freq in Hz, vol = linear amplitude q16 (65535 = 0 dB), pan 0..255 (KOS) */
 void snd_out_start(int ch, uint32_t aram, int fmt, uint32_t samples, int loop, uint32_t loop_start,

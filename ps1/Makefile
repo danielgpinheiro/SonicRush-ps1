@@ -23,6 +23,8 @@ PAK ?= 0
 STAGE_BENCH ?= 0
 MODEL_BENCH ?= 0
 CORE ?= 0
+AUDIO ?= 0
+AUDIO_TEST ?= 0
 LIMB_ASM ?= 1
 STAGE_ASM ?= 0
 
@@ -74,6 +76,9 @@ KIND := playz11
 ifeq ($(DEBUG_OVERLAY),1)
 KIND := playz11dbg
 endif
+ifeq ($(AUDIO_TEST),1)
+KIND := audt
+endif
 endif
 endif
 
@@ -83,7 +88,7 @@ STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nog
 .PHONY: all disc dist check clean
 
 all:
-	@mkdir -p $(OUT)/platform $(OUT)/render $(OUT)/game $(OUT)/player $(OUT)/camera $(OUT)/zonefx $(OUT)/objects $(OUT)/ui
+	@mkdir -p $(OUT)/platform $(OUT)/render $(OUT)/game $(OUT)/player $(OUT)/camera $(OUT)/zonefx $(OUT)/objects $(OUT)/ui $(OUT)/audio $(OUT)/sound
 	@{ echo '#define SR_STAMP "$(STAMP)"'; \
 	   echo '#define SR_TEST $(TEST)'; \
 	   echo '#define SR_PERF $(PERF)'; \
@@ -92,10 +97,12 @@ all:
 	   echo '#define SR_STAGE_BENCH $(STAGE_BENCH)'; \
 	   echo '#define SR_MODEL_BENCH $(MODEL_BENCH)'; \
 	   echo '#define SR_CORE $(CORE)'; \
+	   echo '#define SR_AUDIO $(AUDIO)'; \
+	   echo '#define SR_AUDIO_TEST $(AUDIO_TEST)'; \
 	   echo '#define SR_STAGE_ASM $(STAGE_ASM)'; \
 	   echo '#define SR_LIMB_ASM $(LIMB_ASM)'; } >$(OUT)/srbuild.h.tmp
 	@if cmp -s $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; then rm -f $(OUT)/srbuild.h.tmp; else mv $(OUT)/srbuild.h.tmp $(OUT)/srbuild.h; fi
-	@$(MAKE) --no-print-directory -C $(OUT) -f $(ROOT)/ps1/build.mk ROOT=$(ROOT) PAK=$(PAK) CORE=$(CORE) MODEL_BENCH=$(MODEL_BENCH) STAGE_ASM=$(STAGE_ASM) LIMB_ASM=$(LIMB_ASM) DEBUG_OVERLAY=$(DEBUG_OVERLAY)
+	@$(MAKE) --no-print-directory -C $(OUT) -f $(ROOT)/ps1/build.mk ROOT=$(ROOT) PAK=$(PAK) CORE=$(CORE) MODEL_BENCH=$(MODEL_BENCH) AUDIO=$(AUDIO) AUDIO_TEST=$(AUDIO_TEST) STAGE_ASM=$(STAGE_ASM) LIMB_ASM=$(LIMB_ASM) DEBUG_OVERLAY=$(DEBUG_OVERLAY)
 	@python3 -I $(ROOT)/tools/ps1/ovlgraph.py $(OUT)/srush.elf --check
 
 disc: all

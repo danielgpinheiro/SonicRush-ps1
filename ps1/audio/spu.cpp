@@ -1,0 +1,223 @@
+/*
+ * P10 WP1: Bare-metal 24-voice PS1 SPU driver.
+ * Strictly 16-bit halfword MMIO writes via nugget common/hardware/spu.h.
+ * Silent ADPCM loop block parked at 0x7FFE0; 8 exact 56-sample (7x8) DS PSG
+ * duty-cycle ADPCM loops parked at 0x7F800..0x7F9FF.
+ */
+#include "audio/spu.hh"
+
+#include <common/hardware/dma.h>
+#include <common/hardware/hwregs.h>
+#include <common/hardware/spu.h>
+
+#define CTRL_ENABLE    0x8000u
+#define CTRL_DAC       0x4000u
+#define CTRL_NOISE_MSK 0x3F00u
+#define CTRL_XFER_MASK 0x0030u
+#define CTRL_XFER_DMAW 0x0020u
+#define CTRL_XFER_DMAR 0x0030u
+#define CTRL_CD_AUDIO  0x0001u
+
+#define DMA_CHUNK_WORDS 16u
+
+volatile uint32_t g_ps1SpuDmaBytes = 0;
+
+namespace {
+
+alignas(4) const uint8_t s_dummyBlock[16] = {0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+void delayUs(unsigned us) {
+    for (volatile unsigned i = 0; i < us * 10u; ++i) {
+    }
+}
+
+void waitDmaDone() {
+    while (DMA_CTRL[DMA_SPU].CHCR & (1u << 24)) {
+    }
+    delayUs(2u * DMA_CHUNK_WORDS);
+}
+
+void setTransferMode(uint16_t mode) {
+    uint16_t ctrl = SPU_CTRL & (uint16_t)~CTRL_XFER_MASK;
+    SPU_CTRL = ctrl;
+    while (SPU_STATUS & CTRL_XFER_MASK) {
+    }
+    SPU_CTRL = (uint16_t)(ctrl | mode);
+    while ((SPU_STATUS & CTRL_XFER_MASK) != mode) {
+    }
+}
+
+void startDma(uint32_t addr, const void *data, uint32_t len, bool write) {
+    waitDmaDone();
+    uint32_t words = (len + 3u) / 4u;
+    uint32_t chunk = words < DMA_CHUNK_WORDS ? words : DMA_CHUNK_WORDS;
+    uint32_t count = words < DMA_CHUNK_WORDS ? 1u : words / DMA_CHUNK_WORDS;
+    setTransferMode(0);
+    SPU_RAM_DTA = (uint16_t)(addr / 8u);
+    setTransferMode(write ? CTRL_XFER_DMAW : CTRL_XFER_DMAR);
+    SBUS_DEV4_CTRL = (SBUS_DEV4_CTRL & ~(0xfu << 24)) | ((write ? 0u : 2u) << 24);
+    DPCR = (DPCR & ~(7u << 16)) | (4u << 16) | (1u << 19);
+    DMA_CTRL[DMA_SPU].MADR = (uintptr_t)data;
+    DMA_CTRL[DMA_SPU].BCR = chunk | (count << 16);
+    DMA_CTRL[DMA_SPU].CHCR = (write ? 1u : 0u) | (1u << 9) | (1u << 24);
+}
+
+/* Upload 8 exact 56-sample (7 x 8) DS PSG square waves using SPU ADPCM filter 0
+ * (zero predictor feedback -> zero ringing, exact 8-sample period at DS timer rate). */
+void uploadPsgLoops() {
+    alignas(4) uint8_t buf[8 * 32];
+    for (int d = 0; d < 8; ++d) {
+        uint8_t *dst = buf + d * 32;
+        const int highStart = 7 - d; /* duty 0: 1/8 high .. duty 6: 7/8 high, duty 7: silent */
+        for (int blk = 0; blk < 2; ++blk) {
+            uint8_t *b = dst + blk * 16;
+            b[0] = 0x01;              /* filter 0, shift 1 -> nibble +/-7 = +/-14336 */
+            b[1] = blk == 0 ? 0x04 : 0x03; /* blk 0: loop start; blk 1: loop end + repeat */
+            for (int p = 0; p < 14; ++p) {
+                const int s0 = blk * 28 + p * 2;
+                const int s1 = s0 + 1;
+                uint8_t n0 = 0, n1 = 0;
+                if (d < 7) {
+                    n0 = ((s0 & 7) >= highStart) ? 0x7u : 0x9u;
+                    n1 = ((s1 & 7) >= highStart) ? 0x7u : 0x9u;
+                }
+                b[2 + p] = (uint8_t)((n1 << 4) | n0);
+            }
+        }
+    }
+    PS1SpuWrite(PS1_SPU_PSG_BASE, buf, sizeof(buf));
+}
+
+}  // namespace
+
+void PS1SpuWrite(uint32_t addr, const void *data, uint32_t len) {
+    /* Transfer in 64-byte multiples first, then any remaining 16/32/48-byte tail. */
+    const uint8_t *src = static_cast<const uint8_t *>(data);
+    const uint32_t bulk = len & ~63u;
+    if (bulk) {
+        startDma(addr, src, bulk, true);
+        waitDmaDone();
+        addr += bulk;
+        src += bulk;
+    }
+    const uint32_t rem = len & 63u;
+    if (rem) {
+        startDma(addr, src, rem, true);
+        waitDmaDone();
+    }
+    g_ps1SpuDmaBytes = g_ps1SpuDmaBytes + len;
+}
+
+void PS1SpuRead(uint32_t addr, void *data, uint32_t len) {
+    uint8_t *dst = static_cast<uint8_t *>(data);
+    const uint32_t bulk = len & ~63u;
+    if (bulk) {
+        startDma(addr, dst, bulk, false);
+        waitDmaDone();
+        addr += bulk;
+        dst += bulk;
+    }
+    const uint32_t rem = len & 63u;
+    if (rem) {
+        startDma(addr, dst, rem, false);
+        waitDmaDone();
+    }
+}
+
+void PS1SpuInit() {
+    SPU_CTRL = CTRL_ENABLE;
+    while (SPU_STATUS & CTRL_XFER_MASK) {
+    }
+    SPU_VOL_MAIN_LEFT = 0x3fff;
+    SPU_VOL_MAIN_RIGHT = 0x3fff;
+    SPU_REVERB_LEFT = 0;
+    SPU_REVERB_RIGHT = 0;
+    SPU_REVERB_ADDR = (uint16_t)(PS1_SPU_REVERB_ADDR / 8u);
+    SPU_VOL_CD_LEFT = 0;
+    SPU_VOL_CD_RIGHT = 0;
+    SPU_VOL_EXT_LEFT = 0;
+    SPU_VOL_EXT_RIGHT = 0;
+
+    PS1SpuWrite(PS1_SPU_DUMMY_ADDR, s_dummyBlock, sizeof(s_dummyBlock));
+    uploadPsgLoops();
+
+    for (int v = 0; v < 24; ++v) {
+        SPU_VOICES[v].volumeLeft = 0;
+        SPU_VOICES[v].volumeRight = 0;
+        SPU_VOICES[v].sampleRate = PS1_SPU_PITCH_UNIT;
+        SPU_VOICES[v].sampleStartAddr = (uint16_t)(PS1_SPU_DUMMY_ADDR / 8u);
+        SPU_VOICES[v].adsrLo = 0x00ff;
+        SPU_VOICES[v].adsrHi = 0x0000;
+    }
+    SPU_PITCH_MOD_LOW = 0;
+    SPU_PITCH_MOD_HIGH = 0;
+    SPU_NOISE_EN_LOW = 0;
+    SPU_NOISE_EN_HIGH = 0;
+    SPU_REVERB_EN_LOW = 0;
+    SPU_REVERB_EN_HIGH = 0;
+    SPU_KEY_ON_LOW = 0xffff;
+    SPU_KEY_ON_HIGH = 0x00ff;
+
+    SPU_CTRL = CTRL_ENABLE | CTRL_DAC | CTRL_CD_AUDIO;
+}
+
+void PS1SpuVoicePlay(int voice, uint32_t addr, uint32_t pitch, uint16_t volL, uint16_t volR) {
+    if (voice < 0 || voice >= 24) return;
+    volatile SPUVoice &v = SPU_VOICES[voice];
+    v.volumeLeft = volL & 0x3fffu;
+    v.volumeRight = volR & 0x3fffu;
+    v.sampleRate = (uint16_t)(pitch > 0x3fffu ? 0x3fffu : pitch);
+    v.sampleStartAddr = (uint16_t)(addr / 8u);
+    /* Instant attack (0), sustain level 15, decay/sustain/release rates 0:
+     * DS envelope is computed per 192 Hz tick in snd_drv.c and written to volL/volR. */
+    v.adsrLo = 0x00ff;
+    v.adsrHi = 0x0000;
+    v.currentVolume = 0x7fff;
+    if (voice < 16)
+        SPU_KEY_ON_LOW = (uint16_t)(1u << voice);
+    else
+        SPU_KEY_ON_HIGH = (uint16_t)(1u << (voice - 16));
+}
+
+void PS1SpuVoiceVolume(int voice, uint16_t volL, uint16_t volR) {
+    if (voice < 0 || voice >= 24) return;
+    volatile SPUVoice &v = SPU_VOICES[voice];
+    v.volumeLeft = volL & 0x3fffu;
+    v.volumeRight = volR & 0x3fffu;
+}
+
+void PS1SpuVoicePitch(int voice, uint32_t pitch) {
+    if (voice < 0 || voice >= 24) return;
+    SPU_VOICES[voice].sampleRate = (uint16_t)(pitch > 0x3fffu ? 0x3fffu : pitch);
+}
+
+void PS1SpuVoiceStop(uint32_t voiceMask) {
+    SPU_KEY_OFF_LOW = (uint16_t)(voiceMask & 0xffffu);
+    SPU_KEY_OFF_HIGH = (uint16_t)((voiceMask >> 16) & 0x00ffu);
+}
+
+void PS1SpuVoiceSetNoise(int voice, bool enable) {
+    if (voice < 0 || voice >= 24) return;
+    if (voice < 16) {
+        uint16_t m = SPU_NOISE_EN_LOW;
+        SPU_NOISE_EN_LOW = enable ? (uint16_t)(m | (1u << voice)) : (uint16_t)(m & ~(1u << voice));
+    } else {
+        uint16_t m = SPU_NOISE_EN_HIGH;
+        SPU_NOISE_EN_HIGH = enable ? (uint16_t)(m | (1u << (voice - 16))) : (uint16_t)(m & ~(1u << (voice - 16)));
+    }
+}
+
+void PS1SpuSetNoiseClock(uint8_t stepShift) {
+    uint16_t ctrl = SPU_CTRL & (uint16_t)~CTRL_NOISE_MSK;
+    SPU_CTRL = (uint16_t)(ctrl | (((uint16_t)(stepShift & 0x3fu)) << 8));
+}
+
+uint16_t PS1SpuVoiceEnvelope(int voice) {
+    if (voice < 0 || voice >= 24) return 0;
+    return SPU_VOICES[voice].currentVolume;
+}
+
+void PS1SpuSetCdVolume(uint16_t left, uint16_t right) {
+    SPU_VOL_CD_LEFT = left & 0x7fffu;
+    SPU_VOL_CD_RIGHT = right & 0x7fffu;
+}

@@ -24,6 +24,7 @@
 #include <psyqo/xprintf.h>
 
 #include "platform/arena.hh"
+#include "platform/cdread.hh"
 #include "debug_overlay.h"
 #include "demo.hh"
 #include "fiber.hh"
@@ -195,6 +196,7 @@ psyqo::Coroutine<> SrApp::boot() {
                 ftbFind(ftb, files, "TEST.OVL", &lba, &size);
     }
     test(sr::kTestFtb, ftbOk);
+    if (ftbOk) sr_ftbBind(ftb, files);
     {
         const uint32_t before = g_srDirSeeks;
         bool ok = ftbOk && lba != 0 && size > 0 && size <= SR_ARENA_OVERLAY_BYTES;
