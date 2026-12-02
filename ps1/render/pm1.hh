@@ -12,8 +12,10 @@ namespace sr {
 
 /* Generic P06 model API (used by model, z11m, boss1, bossf benchmarks). */
 bool pm1Load(const uint8_t *image, uint32_t size);
+bool pm1LoadResident(const uint8_t *resImage, uint32_t resSize, uint32_t totalFileSize);
 void pm1SetVramBase(uint16_t pageX0, uint16_t pageY0, uint16_t pageCols, uint16_t clutY0);
 void pm1Upload();
+bool pm1UploadFromCd(uint32_t pakLba, uint8_t *scratch32k);
 unsigned pm1Models();
 void pm1Select(unsigned model);
 void pm1DrawModel(unsigned model, unsigned frame, int screenX, int screenY, int z);
@@ -28,5 +30,6 @@ void pm1PlayerSetSpeed(int32_t speedShift4);
 void pm1PlayerSetSlotSpeed(int32_t fx12);
 void pm1PlayerStep(DcPlayer *p, int paused);
 void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY);
+void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY);
 
 }  // namespace sr

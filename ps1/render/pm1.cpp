@@ -11,10 +11,16 @@
 #include <psyqo/gte-registers.hh>
 #include "gpu_chain.hh"
 #include "render/limb_hot.hh"
+#if SR_CORE
+#include "platform/cdread.hh"
+#endif
 
 #if SR_CORE
 extern "C" {
 #include "player/dcp_player.h"
+#if SR_MODEL_BENCH
+#include "objects/objects.h"
+#endif
 }
 #endif
 
@@ -398,7 +404,9 @@ void evalDaniAnimation(int animId, int frameInt, const int32_t *rootRot) {
                 int f = frameInt;
                 if (f < 0) f = 0;
                 if ((unsigned)f >= nf) f = (int)nf - 1;
-                if (stride == 2) {
+                if ((unsigned)f == nf - 1) {
+                    s0 = s1 = ns - 1;
+                } else if (stride == 2) {
                     s0 = (unsigned)(f >> 1);
                     if (s0 >= ns) s0 = ns - 1;
                     if ((f & 1) && s0 + 1 < ns) { s1 = s0 + 1; interp = true; }
@@ -725,17 +733,26 @@ void pm1SetVramBase(uint16_t pageX0, uint16_t pageY0, uint16_t pageCols, uint16_
     if (s_nmodels) prepareMaps();
 }
 
-bool pm1Load(const uint8_t *image, uint32_t size) {
-    s_img = image; s_size = size;
-    if (!image || size < 32 || image[0] != 'R' || image[1] != 'P' || image[2] != 'A' || image[3] != 'K') return false;
-    s_nsec = le16(image + 6);
-    if (s_nsec > 16 || le32(image + 8) != size || 32 + s_nsec * 16 > size) return false;
-    for (unsigned i = 0; i < s_nsec; i++) {
+uint32_t s_pgOff, s_pgLen, s_plOff, s_plLen;
+
+bool pm1LoadCommon(const uint8_t *image, uint32_t resSize, uint32_t totalSize, bool requireTexturesInRam) {
+    s_img = image; s_size = resSize;
+    s_pgOff = s_pgLen = s_plOff = s_plLen = 0;
+    if (!image || resSize < 32 || totalSize < resSize || image[0] != 'R' || image[1] != 'P' || image[2] != 'A' || image[3] != 'K') return false;
+    const unsigned n = le16(image + 6);
+    if (n > 16 || le32(image + 8) != totalSize || 32 + n * 16 > resSize) return false;
+    s_nsec = 0;
+    for (unsigned i = 0; i < n; i++) {
         const uint8_t *e = image + 32 + i * 16;
         const uint32_t off = le32(e + 4), len = le32(e + 8);
-        if ((off & 2047) || off > size || len > size - off) return false;
-        for (int k = 0; k < 4; k++) s_sec[i].tag[k] = (char)e[k];
-        s_sec[i].data = image + off; s_sec[i].size = len;
+        if ((off & 2047) || off > totalSize || len > totalSize - off) return false;
+        if (e[0] == 'M' && e[1] == 'T' && e[2] == 'P' && e[3] == 'G') { s_pgOff = off; s_pgLen = len; }
+        if (e[0] == 'M' && e[1] == 'T' && e[2] == 'P' && e[3] == 'L') { s_plOff = off; s_plLen = len; }
+        if (off + len <= resSize) {
+            for (int k = 0; k < 4; k++) s_sec[s_nsec].tag[k] = (char)e[k];
+            s_sec[s_nsec].data = image + off; s_sec[s_nsec].size = len;
+            s_nsec++;
+        }
     }
     loadHeader();
     prepareMaps();
@@ -767,7 +784,14 @@ bool pm1Load(const uint8_t *image, uint32_t size) {
         s_pl.nAnims = le16(da->data);
         s_pl.ok = true;
     }
-    return sec("MDLH") && sec("MLIM") && sec("MVTX") && sec("MFAC") && sec("MTPG") && sec("MTPL");
+    bool baseOk = sec("MDLH") && sec("MLIM") && sec("MVTX") && sec("MFAC");
+    if (requireTexturesInRam) return baseOk && sec("MTPG") && sec("MTPL");
+    return baseOk && s_pgLen >= kPageBytes && s_plLen >= kClutBytes;
+}
+
+bool pm1Load(const uint8_t *image, uint32_t size) { return pm1LoadCommon(image, size, size, true); }
+bool pm1LoadResident(const uint8_t *resImage, uint32_t resSize, uint32_t totalFileSize) {
+    return pm1LoadCommon(resImage, resSize, totalFileSize, false);
 }
 
 unsigned pm1Models() { return s_nmodels; }
@@ -793,6 +817,37 @@ void pm1Upload() {
                                {.pos = {{.x = (int16_t)s_clutX[k], .y = (int16_t)s_clutY[k]}},
                                 .size = {{.w = 16, .h = 1}}});
     }
+}
+
+bool pm1UploadFromCd(uint32_t pakLba, uint8_t *scratch32k) {
+#if SR_CORE
+    if (!scratch32k || s_pgLen < kPageBytes || s_plLen < kClutBytes) return false;
+    for (unsigned i = 0; i < 256; i++) {
+        if (s_pageMap[i] < 0) continue;
+        const uint32_t off = s_pgOff + i * kPageBytes;
+        if (off + kPageBytes > s_pgOff + s_pgLen) continue;
+        if (!sr_cdReadBlocking(pakLba + (off >> 11), kPageBytes >> 11, scratch32k)) return false;
+        unsigned k = (unsigned)s_pageMap[i];
+        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k),
+                               {.pos = {{.x = (int16_t)s_pageX[k], .y = (int16_t)s_pageY[k]}},
+                                .size = {{.w = 64, .h = 256}}});
+    }
+    const uint32_t plSectors = (s_plLen + 2047u) >> 11;
+    if (plSectors == 0 || plSectors > 16) return false;
+    if (!sr_cdReadBlocking(pakLba + (s_plOff >> 11), plSectors, scratch32k)) return false;
+    for (unsigned i = 0; i < 256; i++) {
+        if (s_clutMap[i] < 0) continue;
+        if ((i + 1) * kClutBytes > s_plLen) continue;
+        unsigned k = (unsigned)s_clutMap[i];
+        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k + i * kClutBytes),
+                               {.pos = {{.x = (int16_t)s_clutX[k], .y = (int16_t)s_clutY[k]}},
+                                .size = {{.w = 16, .h = 1}}});
+    }
+    return true;
+#else
+    (void)pakLba; (void)scratch32k;
+    return false;
+#endif
 }
 
 void pm1Draw(unsigned frame, int screenX, int screenY, int z) { pm1DrawModel(0, frame, screenX, screenY, z); }
@@ -995,6 +1050,232 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
     emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr);
 }
 
+#if SR_MODEL_BENCH
+/* Render a StageObj_LoadModelSimple 3D effect model (eff_barrier / eff_magnet):
+ * supports both textured and untextured flat-shaded materials + PS1 semi-transparency. */
+static void emitEffectModel(int screenX, int screenY, int hFocal, int zShift, int32_t cz,
+                            const int32_t rot[9], uint32_t visMask) {
+    const Section *lim = sec("MLIM"), *vtx = sec("MVTX"), *fac = sec("MFAC"),
+                  *mat = sec("MMAT"), *tex = sec("MTEX");
+    if (!lim || !vtx || !fac || !mat) return;
+
+    /* Transpose row-vector rot[9] into column-vector 3x4 with zero translation (shape-local origin). */
+    int32_t m[12];
+    m[0] = rot[0]; m[1] = rot[3]; m[2] = rot[6];
+    m[3] = rot[1]; m[4] = rot[4]; m[5] = rot[7];
+    m[6] = rot[2]; m[7] = rot[5]; m[8] = rot[8];
+    m[9] = 0;      m[10] = 0;     m[11] = 0;
+
+    uint32_t gteMat[8];
+    packGteMat(gteMat, m, s_h.shift, zShift, cz);
+    gteLoadFast(gteMat);
+    write<Register::OFX>((uint32_t)(screenX + 160) << 16);
+    write<Register::OFY>((uint32_t)(screenY + 120) << 16);
+    write<Register::H>((uint32_t)hFocal);
+
+    for (unsigned li = 0; li < s_h.nl; li++) {
+        const uint8_t *le = lim->data + (s_h.fl + li) * 16;
+        const unsigned vis = le[11];
+        if (vis < 32 && !((visMask >> vis) & 1u)) continue;
+
+        const unsigned fv = *(const uint16_t *)(le + 2), nv = *(const uint16_t *)(le + 4);
+        const unsigned ff = *(const uint16_t *)(le + 6), nf = *(const uint16_t *)(le + 8);
+        const unsigned material = le[10];
+        const uint8_t *me = mat->data + (s_h.fm + material) * 28;
+        const unsigned ti = *(const uint16_t *)me;
+        const uint16_t mflags = *(const uint16_t *)(me + 2);
+        if (mflags & 0x80u) continue; /* MF_WIREFRAME (alpha == 0) */
+
+        const bool semiTrans = (mflags & 0x10u) != 0; /* MF_TRANSLUCENT */
+        const bool hasTex = (ti < s_h.nt) && tex;
+        uint32_t pageHi = 0, clutHi = 0, flatBgr = 0x00808080u;
+        if (hasTex) {
+            const uint8_t *te = tex->data + (s_h.ft + ti) * 12;
+            const int16_t page = s_pageMap[te[0]], cl = s_clutMap[*(const uint16_t *)(te + 2)];
+            if (page < 0 || cl < 0) continue;
+            /* ABR = 0 (0.5*B + 0.5*F) for clean translucent energy bubble over Sonic. */
+            pageHi = texpageAttr((unsigned)page) << 16;
+            clutHi = clutAttr((unsigned)cl) << 16;
+        } else {
+            const uint32_t diff = le32(me + 4);
+            const uint32_t r = (diff >> 16) & 0xFFu;
+            const uint32_t g = (diff >> 8) & 0xFFu;
+            const uint32_t b = diff & 0xFFu;
+            flatBgr = (b << 16) | (g << 8) | r;
+        }
+
+        const uint8_t *baseV = vtx->data + (s_h.fv + fv) * 20;
+        const unsigned countV = nv > 64 ? 64 : nv;
+        const bool cullBack = (mflags & kMfCullBack) != 0;
+        const bool cullFront = (mflags & kMfCullFront) != 0;
+        /* Keep untextured shield rings visible from both sides as they spin 360 deg around the player. */
+        const unsigned cullMode = !hasTex ? 0u : ((cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u));
+
+        for (unsigned k = 0; k < countV; k++) {
+            const uint8_t *vk = baseV + k * 20;
+            write<Register::VXY0>((uint32_t)le16(vk) | ((uint32_t)le16(vk + 2) << 16));
+            write<Register::VZ0>(le16(vk + 4));
+            asm volatile("nop\nnop" ::: "memory");
+            Kernels::rtps();
+            s_rec[k].sxy = (int32_t)readRaw<Register::SXY2>();
+            s_rec[k].sz = (int32_t)(uint16_t)readRaw<Register::SZ3>();
+            s_uv[k] = le16(vk + 14);
+        }
+
+        for (unsigned fi = 0; fi < nf; fi++) {
+            const uint8_t *fe = fac->data + (s_h.ff + ff + fi) * 8;
+            const unsigned n = fe[0] == 4 ? 4 : 3;
+            const unsigned i0 = fe[4], i1 = fe[5], i2 = fe[6];
+            if (s_rec[i0].sz < 16 || s_rec[i1].sz < 16 || s_rec[i2].sz < 16) continue;
+            const unsigned i3 = (n == 4) ? fe[7] : i2;
+            if (n == 4 && s_rec[i3].sz < 16) continue;
+            const int32_t sxy0 = s_rec[i0].sxy, sxy1 = s_rec[i1].sxy, sxy2 = s_rec[i2].sxy;
+            if (cullMode) {
+                const int x0 = (int16_t)sxy0, y0 = sxy0 >> 16;
+                const int x1 = (int16_t)sxy1, y1 = sxy1 >> 16;
+                const int x2 = (int16_t)sxy2, y2 = sxy2 >> 16;
+                const int cross1 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+                bool cull = (cullMode == 1) ? (cross1 >= 0) : (cross1 <= 0);
+                if (cull && n == 4) {
+                    const int32_t sxy3 = s_rec[i3].sxy;
+                    const int x3 = (int16_t)sxy3, y3 = sxy3 >> 16;
+                    const int cross2 = (x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1);
+                    cull = (cullMode == 1) ? (cross2 >= 0) : (cross2 <= 0);
+                }
+                if (cull) continue;
+            }
+            const int dz = (s_rec[i0].sz + s_rec[i1].sz + s_rec[i2].sz + s_rec[i3].sz) >> 2;
+            int b = 160 + (dz >> 6);
+            if (b < 160) b = 160;
+            else if (b > 860) b = 860;
+            if (hasTex) {
+                if (n == 4) {
+                    uint32_t *p = chainPrim(9, b);
+                    if (!p) break;
+                    p[0] = semiTrans ? 0x2E808080u : 0x2C808080u;
+                    p[1] = (uint32_t)sxy0;          p[2] = clutHi | s_uv[i0];
+                    p[3] = (uint32_t)sxy1;          p[4] = pageHi | s_uv[i1];
+                    p[5] = (uint32_t)sxy2;          p[6] = s_uv[i2];
+                    p[7] = (uint32_t)s_rec[i3].sxy; p[8] = s_uv[i3];
+                } else {
+                    uint32_t *p = chainPrim(7, b);
+                    if (!p) break;
+                    p[0] = semiTrans ? 0x26808080u : 0x24808080u;
+                    p[1] = (uint32_t)sxy0; p[2] = clutHi | s_uv[i0];
+                    p[3] = (uint32_t)sxy1; p[4] = pageHi | s_uv[i1];
+                    p[5] = (uint32_t)sxy2; p[6] = s_uv[i2];
+                }
+            } else {
+                if (n == 4) {
+                    uint32_t *p = chainPrim(6, b);
+                    if (!p) break;
+                    p[0] = 0xE1000200u; /* DR_TPAGE: ABR=0 (50/50 semi-trans), DFE=1 */
+                    p[1] = (semiTrans ? 0x2A000000u : 0x28000000u) | flatBgr;
+                    p[2] = (uint32_t)sxy0;
+                    p[3] = (uint32_t)sxy1;
+                    p[4] = (uint32_t)sxy2;
+                    p[5] = (uint32_t)s_rec[i3].sxy;
+                } else {
+                    uint32_t *p = chainPrim(5, b);
+                    if (!p) break;
+                    p[0] = 0xE1000200u;
+                    p[1] = (semiTrans ? 0x22000000u : 0x20000000u) | flatBgr;
+                    p[2] = (uint32_t)sxy0;
+                    p[3] = (uint32_t)sxy1;
+                    p[4] = (uint32_t)sxy2;
+                }
+            }
+        }
+    }
+}
+
+void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY) {
+    if (!s_pl.ok || s_nmodels < 3) return;
+
+    /* 1. Active ObjModelView instances from Dreamcast objects (Barrier shield: model index 2). */
+    const int n = objects_model_count();
+    for (int i = 0; i < n; i++) {
+        ObjModelView v;
+        if (!objects_model_get(i, &v) || !v.visible || !v.model) continue;
+        if (strcmp(v.model, "mod__eff_barrier__eff_barrier") == 0) {
+            pm1Select(2);
+            /* Map Barrier shape bitmask (v.shapes) to eff_barrier vis_node bits:
+             * shape 0 -> vis 1, shape 1 -> vis 2 (stripped wireframe), shape 2 -> vis 3, shapes 3..5 -> vis 4. */
+            uint32_t visMask = 0;
+            if (v.shapes & 0x01u) visMask |= (1u << 1);
+            if (v.shapes & 0x04u) visMask |= (1u << 3);
+            if (v.shapes & 0x38u) visMask |= (1u << 4);
+            if (!visMask) continue;
+
+            const int sx = (int)((v.x >> 8) - camX - 160);
+            const int sy = (int)((v.y >> 8) - camY - 120);
+            if (sx < -224 || sx > 224 || sy < -184 || sy > 184) continue;
+
+            int32_t ident[9] = {4096, 0, 0, 0, 4096, 0, 0, 0, 4096};
+            const int32_t *rot = v.mtx ? v.mtx : ident;
+            const int zShift = (s_h.shift > 9) ? (int)(s_h.shift - 9) : 0;
+            const int effShift = (int)s_h.shift - zShift;
+            const int32_t cz = (int32_t)(((uint32_t)kStageZMilli << effShift) / 1000u);
+            emitEffectModel(sx, sy, kStageH, zShift, cz, rot, visMask);
+        }
+    }
+
+    /* 2. Magnet shield (p->pf & 0x20000000, item box kind 7): 1:1 Magnet_State_Main.c 3-layer rotation. */
+    if (p && (p->pf & 0x20000000u) && !(p->disp_flags & 0x20u) && s_nmodels >= 4) {
+        static uint16_t s_magA = 0, s_magB = 0, s_magC = 0;
+        static uint32_t s_magFrame = 0;
+        if ((s_magFrame & 7u) == 0) {
+            s_magA = (uint16_t)(s_magA + 0x2aaau);
+            s_magB = (uint16_t)(s_magB * 0x41c6u + 0x3039u);
+        }
+        s_magC = (uint16_t)((s_magC + 0x600u) & 0x7fffu);
+        s_magFrame++;
+
+        const int sx = (int)((p->x >> 8) - camX - 160);
+        const int sy = (int)((p->y >> 8) - camY - 120);
+        if (sx >= -224 && sx <= 224 && sy >= -184 && sy <= 184) {
+            pm1Select(3);
+            const int zShift = (s_h.shift > 9) ? (int)(s_h.shift - 9) : 0;
+            const int effShift = (int)s_h.shift - zShift;
+            const int32_t cz = (int32_t)(((uint32_t)kStageZMilli << effShift) / 1000u);
+
+            int32_t r[9], ry[9], rz[9];
+            /* Group 1 (vis 2, 3, 4): RotZ(s_magA) */
+            {
+                const int32_t s = dcp_sin(s_magA), c = dcp_cos(s_magA);
+                r[0] = c; r[1] = s; r[2] = 0;
+                r[3] = -s; r[4] = c; r[5] = 0;
+                r[6] = 0; r[7] = 0; r[8] = 4096;
+                emitEffectModel(sx, sy, kStageH, zShift, cz, r, (1u << 2) | (1u << 3) | (1u << 4));
+            }
+            /* Group 2 (vis 1): RotZ(s_magB) */
+            {
+                const int32_t s = dcp_sin(s_magB), c = dcp_cos(s_magB);
+                r[0] = c; r[1] = s; r[2] = 0;
+                r[3] = -s; r[4] = c; r[5] = 0;
+                r[6] = 0; r[7] = 0; r[8] = 4096;
+                emitEffectModel(sx, sy, kStageH, zShift, cz, r, (1u << 1));
+            }
+            /* Group 3 (vis 5, 6): RotY(-s_magC) * RotZ(-22.5 deg) */
+            {
+                const int32_t sy_ = dcp_sin((uint16_t)(-(int32_t)s_magC));
+                const int32_t cy_ = dcp_cos((uint16_t)(-(int32_t)s_magC));
+                ry[0] = cy_; ry[1] = 0; ry[2] = -sy_;
+                ry[3] = 0;   ry[4] = 4096; ry[5] = 0;
+                ry[6] = sy_; ry[7] = 0; ry[8] = cy_;
+                rz[0] = 3784; rz[1] = -1567; rz[2] = 0;
+                rz[3] = 1567; rz[4] = 3784;  rz[5] = 0;
+                rz[6] = 0;    rz[7] = 0;     rz[8] = 4096;
+                mul3x3(r, ry, rz);
+                emitEffectModel(sx, sy, kStageH, zShift, cz, r, (1u << 5) | (1u << 6));
+            }
+        }
+    }
+}
+#else
+void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t) {}
+#endif
+
 #else
 bool pm1PlayerAttach(DcPlayer *) { return false; }
 void pm1PlayerSetAnim(DcPlayer *, int32_t) {}
@@ -1002,6 +1283,7 @@ void pm1PlayerSetSpeed(int32_t) {}
 void pm1PlayerSetSlotSpeed(int32_t) {}
 void pm1PlayerStep(DcPlayer *, int) {}
 void pm1PlayerDraw(const DcPlayer *, int32_t, int32_t) {}
+void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t) {}
 #endif
 
 }  // namespace sr

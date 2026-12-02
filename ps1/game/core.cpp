@@ -348,12 +348,33 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     }
 
     uint8_t *modBuf = nullptr;
-    uint32_t modSz = 0;
+    uint32_t modResSz = 0, modFileSz = 0, modLba = 0;
     const char *modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
     if (!ftbFind(ftb, files, modFile, &lba, &sz)) modFile = "M06.PAK";
-    if (ftbFind(ftb, files, modFile, &lba, &sz) && sz >= 32) {
-        modBuf = g_arena[kArPool].alloc((sz + 2047u) & ~2047u, 64);
-        if (modBuf && sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, modBuf)) modSz = sz;
+    if (ftbFind(ftb, files, modFile, &lba, &sz) && sz >= 2048) {
+        /* Read 1-sector RPAK header first to find MTPG tail offset so only the resident prefix
+         * stays in PoolArena (~410 KiB Sonic / ~466 KiB Blaze) while MTPG+MTPL stream to VRAM. */
+        uint8_t *hdrSec = g_arena[kArPool].alloc(2048, 64);
+        if (hdrSec && sr_cdReadBlocking(lba, 1, hdrSec) &&
+            hdrSec[0] == 'R' && hdrSec[1] == 'P' && hdrSec[2] == 'A' && hdrSec[3] == 'K') {
+            uint32_t resBytes = sz;
+            const uint16_t nsec = le16(hdrSec + 6);
+            for (uint16_t si = 0; si < nsec && 32u + (si + 1u) * 16u <= 2048u; si++) {
+                const uint8_t *e = hdrSec + 32u + si * 16u;
+                if (e[0] == 'M' && e[1] == 'T' && e[2] == 'P' && (e[3] == 'G' || e[3] == 'L')) {
+                    const uint32_t off = le32(e + 4);
+                    if (off < resBytes) resBytes = off;
+                }
+            }
+            g_arena[kArPool].reset();
+            const uint32_t resAligned = (resBytes + 2047u) & ~2047u;
+            modBuf = g_arena[kArPool].alloc(resAligned, 64);
+            if (modBuf && sr_cdReadBlocking(lba, resAligned >> 11, modBuf)) {
+                modResSz = resBytes;
+                modFileSz = sz;
+                modLba = lba;
+            }
+        }
     }
 #endif
 
@@ -366,11 +387,13 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     /* 4. Upload stage VRAM + 3D player model VRAM + init Dreamcast objects, camera, zonefx, UI! */
     if (stageParse(s_stage, stgBuf, stgSz) && stageUpload(s_stage)) s_hasStage = true;
 #if SR_MODEL_BENCH
-    if (modBuf && modSz && pm1Load(modBuf, modSz)) {
+    if (modBuf && modResSz && pm1LoadResident(modBuf, modResSz, modFileSz)) {
         pm1SetVramBase(896, 0, 2, 505);
-        pm1Upload();
-        pm1PlayerAttach(&s_player);
-        s_hasModel = true;
+        uint8_t *vramScratch = g_arena[kArPool].alloc(32768, 64);
+        if (vramScratch && pm1UploadFromCd(modLba, vramScratch)) {
+            pm1PlayerAttach(&s_player);
+            s_hasModel = true;
+        }
     }
     if (sprOk) {
         objects_set_paths("/cd/objects", "/cd/sprites");
@@ -548,7 +571,10 @@ bool coreDraw() {
     stageDraw(s_stage, s_camX, s_camY, g_srCoreTick);
 #if SR_MODEL_BENCH
     if (s_hasObj) ps1ObjectsDraw(s_camX, s_camY);
-    if (s_hasModel) pm1PlayerDraw(&s_player, s_camX, s_camY);
+    if (s_hasModel) {
+        pm1PlayerDraw(&s_player, s_camX, s_camY);
+        pm1DrawObjectModels(&s_player, s_camX, s_camY);
+    }
     if (s_hasUi) ps1UiDraw();
 #endif
     return true;

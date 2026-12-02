@@ -127,17 +127,17 @@ def _clamp16(v: int) -> int:
 
 
 def _mat_to_quat_q14(m_q14: tuple[int, ...]) -> tuple[int, int, int, int] | None:
-    """Convert a Q14 row-vector rotation matrix to a Q14 unit quaternion (w,x,y,z) if nearly orthonormal (det>0.85)."""
+    """Convert a Q14 row-vector rotation matrix to a Q14 unit quaternion (w,x,y,z) if nearly orthonormal (det>0.80)."""
     r = [v / 16384.0 for v in m_q14]
     det = (r[0] * (r[4] * r[8] - r[5] * r[7])
            - r[1] * (r[3] * r[8] - r[5] * r[6])
            + r[2] * (r[3] * r[7] - r[4] * r[6]))
-    if det < 0.85:
+    if det < 0.80:
         return None
     for a in range(3):
         for b in range(3):
             d = r[a * 3] * r[b * 3] + r[a * 3 + 1] * r[b * 3 + 1] + r[a * 3 + 2] * r[b * 3 + 2]
-            if abs(d - (1.0 if a == b else 0.0)) > 0.16:
+            if abs(d - (1.0 if a == b else 0.0)) > 0.25:
                 return None
     # Gram-Schmidt orthonormalize rows to remove minor DS NNS pivot-interp drift before extracting quaternion
     l0 = math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
@@ -307,10 +307,10 @@ def main():
     N = 0x68
     tab_jnt = list(animtab[0:N])
     if chara == "son":
-        models = ["son", "son_ball"]
+        models = ["son", "son_ball", "eff_barrier", "eff_magnet"]
         keep = set(tab_jnt[:0x4B]) | {0x26, 0x27}
     elif chara == "blz":
-        models = ["blz", "blz_spin"]
+        models = ["blz", "blz_spin", "eff_barrier", "eff_magnet"]
         keep = set(tab_jnt[:0x30] + tab_jnt[0x4B:0x66]) | {0x48, 0x49}
     else:
         raise SystemExit(f"bad --chara {chara}")
@@ -330,12 +330,18 @@ def main():
         h = list(struct.unpack_from(MODEL_FMT, mh, k * 64))
         nj, npal, nmat, ntex, nlimb, nvtx, nface = h[3:10]
         jf, pf, mf, tf, lf, vf, ff = h[10:17]
+        is_effect = name.startswith("eff_")
         new_tex = bytearray()
         for t in range(ntex):
             page, flags, pal, tx, ty, tw, th = struct.unpack_from(TEX_FMT, M["MTEX"], (tf + t) * 12)
             srcpage = M["MTPG"][page * PAGE_BYTES:(page + 1) * PAGE_BYTES]
             p, x, y = atlas.add(rect(srcpage, tx, ty, tw, th), tw, th)
             palbytes = M["MTPL"][pal * CLUT:(pal + 1) * CLUT]
+            if is_effect:
+                # Set PS1 STP (bit 15) on all non-transparent texels so semi-transparent polygons blend cleanly.
+                cols = list(struct.unpack("<16H", palbytes))
+                cols = [(c | 0x8000) if c != 0 else 0 for c in cols]
+                palbytes = struct.pack("<16H", *cols)
             if palbytes not in cmap:
                 cmap[palbytes] = len(cluts)
                 cluts.append(palbytes)
@@ -345,28 +351,40 @@ def main():
         palettes += [M["MPAL"][(pf + p) * 8:(pf + p + 1) * 8] for p in range(npal)]
         m_mats = [M["MMAT"][(mf + m) * 28:(mf + m + 1) * 28] for m in range(nmat)]
         m_texs = [bytes(new_tex[t * 12:(t + 1) * 12]) for t in range(ntex)]
-        m_limbs = [M["MLIM"][(lf + l) * 16:(lf + l + 1) * 16] for l in range(nlimb)]
-        m_verts = [bytearray(M["MVTX"][(vf + v) * 20:(vf + v + 1) * 20]) for v in range(nvtx)]
-        for lb in m_limbs:
-            _pi, l_fv, l_nv, _ff, _nf, l_mat = struct.unpack_from("<HHHHHB", lb, 0)
-            if l_mat >= nmat:
-                continue
-            ti, mflags = struct.unpack_from("<HH", m_mats[l_mat], 0)
-            if ti >= ntex:
-                continue
-            _pg, _fl, _pal, tx, ty, tw, th = struct.unpack_from(TEX_FMT, m_texs[ti], 0)
-            rep_s, rep_t = bool(mflags & 1), bool(mflags & 2)
-            flp_s, flp_t = bool(mflags & 4), bool(mflags & 8)
-            for vi in range(l_fv, min(l_fv + l_nv, nvtx)):
-                u_q11, v_q11 = struct.unpack_from("<hh", m_verts[vi], 16)
-                u0 = (_wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
-                v0 = (_wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
-                struct.pack_into("<H", m_verts[vi], 14, (v0 << 8) | u0)
+        raw_limbs = [M["MLIM"][(lf + l) * 16:(lf + l + 1) * 16] for l in range(nlimb)]
+        raw_verts = [bytearray(M["MVTX"][(vf + v) * 20:(vf + v + 1) * 20]) for v in range(nvtx)]
+        raw_faces = [M["MFAC"][(ff + f) * 8:(ff + f + 1) * 8] for f in range(nface)]
+        m_limbs: list[bytes] = []
+        m_verts: list[bytes] = []
+        m_faces: list[bytes] = []
+        for lb in raw_limbs:
+            l_pi, l_fv, l_nv, l_ff, l_nf, l_mat, l_vis, l_visdef, l_fl, l_pad = struct.unpack_from(LIMB_FMT, lb, 0)
+            if is_effect and l_mat < nmat:
+                _ti, mflags = struct.unpack_from("<HH", m_mats[l_mat], 0)
+                if mflags & 0x80:  # MF_WIREFRAME (alpha=0 invisible shell in eff_barrier)
+                    continue
+            if l_mat < nmat:
+                ti, mflags = struct.unpack_from("<HH", m_mats[l_mat], 0)
+                if ti < ntex:
+                    _pg, _fl, _pal, tx, ty, tw, th = struct.unpack_from(TEX_FMT, m_texs[ti], 0)
+                    rep_s, rep_t = bool(mflags & 1), bool(mflags & 2)
+                    flp_s, flp_t = bool(mflags & 4), bool(mflags & 8)
+                    for vi in range(l_fv, min(l_fv + l_nv, nvtx)):
+                        u_q11, v_q11 = struct.unpack_from("<hh", raw_verts[vi], 16)
+                        u0 = (_wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
+                        v0 = (_wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
+                        struct.pack_into("<H", raw_verts[vi], 14, (v0 << 8) | u0)
+            new_fv = len(m_verts)
+            new_ff = len(m_faces)
+            m_verts += [bytes(raw_verts[vi]) for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
+            m_faces += [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
+            m_limbs.append(struct.pack(LIMB_FMT, l_pi, new_fv, l_nv, new_ff, l_nf, l_mat, l_vis, l_visdef, l_fl, l_pad))
         materials += m_mats
         texes += m_texs
         limbs += m_limbs
-        vertices += [bytes(v) for v in m_verts]
-        faces += [M["MFAC"][(ff + f) * 8:(ff + f + 1) * 8] for f in range(nface)]
+        vertices += m_verts
+        faces += m_faces
+        h[7], h[8], h[9] = len(m_limbs), len(m_verts), len(m_faces)
         h[10:17] = firsts
         headers.append(struct.pack(MODEL_FMT, *h))
 
