@@ -27,6 +27,57 @@
 > - **Reports:** every phase writes `docs/ps1/pNN-report.md` here (pins, the commands that really ran,
 >   PASS / FAIL / BLOCKED / NOT RUN per exit-gate line, budgets, retained evidence, cleanup), then deletes the
 >   run's dumps, captures and emulator state.
+>
+> ### Mandatory 1:1 Dreamcast Fidelity & First-Try PS1 Rules (Learned from P04–P09 Rework)
+>
+> **Do not repeat the P04–P09 rework.** Every upcoming phase (`P10`–`P18`) must follow these rules on the first try:
+>
+> 1. **Link the real Dreamcast C99 modules — NEVER write placeholder engines or text HUDs**:
+>    - Gameplay, objects, camera, zonefx, UI, bosses, special stages, menus, cutscenes, and VS must compile the real
+>      `dreamcast/game/<module>/*.c` behind thin integer PS1 render/audio/VFS adapters (`ps1/render/`, `ps1/audio/`,
+>      `ps1/game/`). Never invent stub object loops, fake rings/springs, single-anim character demos, or debug-font HUDs.
+>    - Replace Dreamcast float paths in UI/camera/bosses/special/menus with `#ifdef __mips__` integer/Q8/Q12 math, verified
+>      every time with `python3 tools/ps1/floatcheck.py` (`0` soft-float helpers), `mipsel-none-elf-objdump` (`0` COP1
+>      instructions), and `check_asm.py` (`0` COP2 hazards).
+> 2. **Mandatory visual sign-off on headless retail `SCPH-101` DuckStation**:
+>    - Console text logs and CRCs alone are **never** enough to declare a phase or fix done. Capture real frames on
+>      `SCPH-101` DuckStation and visually inspect every new state side-by-side against the Dreamcast port (or
+>      `tools/dreamcast/models/preview.py`): idle, full-speed run, boost aura/flames, jump/spin-ball, fast brake + smoke,
+>      ring pickup sparkles, monitors with interior icons, 3D shields/gimmicks, parallax scrolling, and BAC HUD/Title Card.
+> 3. **3D `.pm1` / `DANI` / GTE invariants (`rushconv/model.py`, `pack_player.py`, `pm1.cpp`, `limb_hot.S`)**:
+>    - **DS quad winding**: DS `_prim == 1` (`QUADS`) and `_prim == 3` (`QUAD_STRIP`) emit PS1 `POLY_FT4` Z-order
+>      `(v0, v1, v3, v2)` once in the converter; never double-swap at runtime. Threshold `ARGB4444` alpha at `>= 6/15`.
+>    - **2-triangle quad backface culling (`NCLIP`)**: For every 4-vertex quad (`POLY_FT4`/`POLY_F4`), test `NCLIP(i1, i3, i2)`
+>      when `NCLIP(i0, i1, i2)` culls — non-planar/thin quads (e.g. Sonic's upper head) have one degenerate triangle while
+>      the second triangle is visible. Apply in **both** `limb_hot.S` and C++ paths.
+>    - **Exact Dreamcast stage 3D projection**: `PM_SCALE = 0x34cc`, `H = 166`, `kStageZMilli = 50390`, rotation order
+>      `RotY(facing) * RotX(-rot2<<8) * RotY(-rot3<<8) * RotZ(-(angle+grav_rot)<<8)`, rotated `PM_OFS_Y = -16` on
+>      articulated character models, and `DCM_PAL_BB`/`BBY` axis-length preservation.
+>    - **`StageObj_LoadModelSimple` shape-only 3D effects & gimmicks (`eff_barrier`, `eff_magnet`, `gmk_*`)**:
+>      Render via `objects_model_count()`/`objects_model_get()` at `(v.x >> 8) - camX`, `(v.y >> 8) - camY` with **zero
+>      joint translation** and **no `PM_OFS_Y = -16`**. Support both textured (`POLY_FT4`/`FT3`) and untextured
+>      (`0xE1000200` + `POLY_F4`/`F3`) semi-transparent (`mflags & 0x10`) materials, strip/skip `mflags & 0x80`
+>      (`MF_WIREFRAME`, `alpha == 0`) shells, and set PS1 `STP = 0x8000` on non-zero CLUT entries of effect models.
+>    - **Full `.dca` (`DANI`) animations**: Honor `DCA_CF_ROT_MATRIX` (`flags & 1` = 18-byte Q14 matrices, NOT 8-byte
+>      quats); convert orthonormal channels (`det > 0.80`, dot tol `<= 0.25`) via Gram-Schmidt to Q14 unit quaternions and
+>      keep non-orthonormal channels as Q12 matrices (`rm = 4/5`). Always wire **all three** hooks (`anim`, `anim_speed`,
+>      `model_speed`), cache `invAcc` in Si3d scale propagation, and snap `f == nf - 1` directly to `s0 = s1 = ns - 1`
+>      (no odd-frame lerp) on even-length `stride == 2` animations.
+> 4. **2D stage, BAC sprite, OT, VRAM & RAM invariants (`stage.cpp`, `ps1_spr.cpp`, `pack_*_spr.py`, `memplan.h`)**:
+>    - **Never place persistent stage buffers (`CHRE`/`CHRO`) in Scratchpad (`0x1F800000`)** — `limb_hot.S` owns Scratchpad
+>      every frame.
+>    - **PS1 8-bit UV edge limit**: Pack every sprite/tile UV rectangle with `x + w <= 254` (even `x`) and `y + h <= 255`,
+>      and clamp in `ps1_spr.cpp` — reaching `256` wraps to `0` and corrupts ring sparkles and right-edge sprites.
+>    - **Distinct buckets for all 64 DS OAM orders**: Keep all OAM orders `0..63` mapped to separate buckets inside the
+>      1,024-bucket OT so monitor interior icons (order 19) never Z-fight behind monitor boxes (order 20).
+>    - **Player/common effect BACs & semi-transparency**: Include player effect slots (`boost`, `spin01/02`, `trick`,
+>      `special`, `brake`) in every zone sprite pack with PS1 `STP = 0x8000` on semi-transparent CLUT entries.
+>    - **Conflict-free 1 MiB VRAM map (clear of `FB1` at `y=256..495`)**: CLUTs at `y=496..511` (`stage 496`, `BGPL 497..498`,
+>      `BAC 499..504`, `3D 505..511`); `BGCH` at `(448,0)`; BAC 4bpp pages at `(320..767, 0..511)`; 32-slot stage block cache
+>      at `(768..895, 0..511)`; 3D player + shield pages at `(896..1023, 0..255)` (2 pages).
+>    - **Streamed VRAM tails for large `.PAK`s**: Place `MTPG`/`MTPL` at the end of `.PAK` files and stream them straight
+>      from CD into VRAM through a `32 KiB` scratch slice (`pm1LoadResident` + `pm1UploadFromCd`) so textures never consume
+>      permanent `PoolArena` RAM and dense stages (`z12`, Blaze, bosses) retain `>= 70 KiB` free heap for `objects_init` + `ui_init`.
 
 ## Building and running the PS1 program (P03)
 

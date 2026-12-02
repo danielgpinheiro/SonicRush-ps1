@@ -21,15 +21,18 @@ P09 was rebuilt **1:1 against the Dreamcast port** from P04 through P09 on stock
    - Linked real Dreamcast `camera/`, `zonefx/`, `objects/` (Leaf Storm gimmicks, springs, dash panels, vines, rings, Egg Pawns, Flappers, boost trails, decorations), and `ui/` (HUD, Tension Gauge, Title Card, Pause, Results, Game Over) directly into `SRUSH.EXE`.
    - Eliminated all MIPS COP1 FPU instructions and soft-float helpers (`0` COP1 instructions, `0` soft-float helpers) via `#ifdef __mips__` integer/Q8 UI coordinates (`320×240` native, `1x` crisp DS HUD in safe area `16..304 × 12..228`, `1.25x` screen art).
    - Deleted obsolete placeholder `ps1/game/stage_objs.{hh,cpp}` and `ps1/game/hud.{hh,cpp}`.
+5. **Post-Playtest Visual Fidelity & 3D Shield Pass (`13981712`, `35177e55`)**:
+   - **Running & high-speed braking animations**: Fixed `DCA_CF_ROT_MATRIX` (`flags & 1` = Q14 3×3 matrices) in `tools/ps1/pack_player.py` via Gram-Schmidt → Q14 unit quaternions (`det > 0.80`, dot tol `0.25`) + Q12 matrix fallback (`rm = 4/5`), wired `g_dcp_hooks.model_speed`, cached `invAcc` in Si3d joint scale propagation, and fixed even-length last-frame snapping (`f == nf - 1`) in `evalDaniAnimation()`.
+   - **Boost aura, ring sparkles, monitor icons, Sonic upper-head polygons**: Added player-effect BAC slots (`{145,146,147,148,151}`) with `STP = 0x8000` CLUTs in `pack_leafstorm_spr.py`, enforced PS1 8-bit UV limits (`x+w <= 254, y+h <= 255`) in packer & `ps1_spr.cpp`, gave all 64 DS OAM orders distinct OT buckets (`0..63`), and added second-triangle `NCLIP(i1, i3, i2)` quad culling checks in both `limb_hot.S` and `pm1.cpp`.
+   - **3D Barrier & Magnet shields + streamed VRAM upload**: Packed `eff_barrier` (model 2, stripping invisible `alpha=0` wireframe shell) and `eff_magnet` (model 3) into both Sonic and Blaze packs inside the existing 2 VRAM pages with `STP = 0x8000` CLUTs; added `emitEffectModel()` / `pm1DrawObjectModels()` supporting textured + untextured (`0xE1` + `POLY_F4`/`F3`) semi-transparent 3D rendering depth-sorted around Sonic; streamed `MTPG`/`MTPL` (`66 KiB`) straight from CD into VRAM via `pm1LoadResident()` + `pm1UploadFromCd()` (`SR_ARENA_PACK_BYTES = 472 KiB`, `SR_ARENA_POOL_BYTES = 500 KiB`, leaving ~`72 KiB` free heap so `playz11`, `playz12`, and `playblz` all boot `mod=1 obj=1 ui=1 vcache=1`).
 
 ## Verification Table
 
 | Target / Check | Hardware / Emulator | Result | VBlanks/frame | Steady / Peak Lines | GPU Tail | Stack Free | Guard | Notes |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| `playz11` (cold retail BIOS, 1550f) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | 230 / 312 | 0 | 7,448 B | 0 | `mod=1 obj=1 ui=1 vcache=1`; 3D Sonic, smooth boost trail, rings, vines, full BAC HUD |
-| `playz11` (fastboot, 900f) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | 229 / 344 | 0 | 7,448 B | 0 | `sim=52 stg=52 obj=4 pm1=109 ui=12` |
-| `playz12` (fastboot, 900f) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | — / 365 | 0 | 7,448 B | 0 | `z12` (`390×71`), Act 2 flowering vine pillar, red spring, boost trail, full BAC HUD |
-| `playblz` (fastboot, 900f) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | — / 358 | 0 | 7,448 B | 0 | Full 3D Blaze (`BLZ.PAK`) + Blaze `×3` HUD + fiery spin-boost + red spring |
+| `playz11` (fastboot, 840f, `35177e55`) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | 229 / 309 | 0 | 7,448 B | 0 | `mod=1 obj=1 ui=1 vcache=1`; 3D Sonic, 3D Barrier & Magnet shields, boost aura, ring sparkles, fast brake + smoke, full BAC HUD |
+| `playz12` (fastboot, 840f, `35177e55`) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | — / 311 | 0 | 7,448 B | 0 | `mod=1 obj=1 ui=1 vcache=1`; `z12` (`390×71`), Act 2 flowering vine pillar, monitor icons inside monitors, red spring, full BAC HUD |
+| `playblz` (fastboot, 840f, `35177e55`) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | — / 332 | 0 | 7,448 B | 0 | `mod=1 obj=1 ui=1 vcache=1`; Full 3D Blaze (`BLZ.PAK` + streamed VRAM) + Blaze `×3` HUD + fiery boost flames + 3D shields |
 | `playz11` (750 vsyncs) | PCSX-Redux `-2mb` OpenBIOS | **PASS** | — | — | — | 7,356 B | 0 | `bootDone=1 pass=0x7f fail=0 mod=1 obj=1 ui=1 vcache=1` |
 | `core`, `coreblz`, `corez12`, `coreblz12` | DuckStation `SCPH-101` | **PASS (4/4)** | 1 (60 fps) | 149–212 | 0 | 7,448 B | 0 | Bit-exact 600-tick CRC-32 parity (`bc771526`, `8dff5cc4`) |
 | `host_tests.sh --ps1sim` | macOS host | **PASS (15/15)** | — | — | — | — | — | `0` failed across all 15 suites |

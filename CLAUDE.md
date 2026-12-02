@@ -25,7 +25,9 @@ them before that brief establishes them.
 
 ## 3. Rules that still apply on this branch
 
+- **1:1 Dreamcast fidelity, zero placeholders**: always link real `dreamcast/game/` C99 modules behind thin integer PS1 adapters — never invent stub objects, text HUDs, or single-anim placeholders. Follow the P04–P09 hardware/rendering checklist in `AGENTS.md` (3D quad winding + 2-tri `NCLIP`, `DCA_CF_ROT_MATRIX` + `hookModelSpeed` + last-frame snap, `StageObj_LoadModelSimple` semi-transparent 3D effects, `<=254/255` UV wrap limit, 64 distinct OAM OT buckets, `STP=0x8000` on semi-trans CLUTs, streamed `MTPG/MTPL` VRAM tails, `CHRE`/`CHRO` out of Scratchpad).
+- **Mandatory visual verification on `SCPH-101` DuckStation**: inspect real captured frames side-by-side against Dreamcast for every visual feature/fix — logs alone never close a phase.
 - No ROM, asset or converted bytes in Git; the pre-commit hook enforces it.
 - No runtime asset decoding: everything converts offline in `tools/ps1/rushconv`.
-- 2 MiB retail budget always; frame skip is not a performance strategy.
+- 2 MiB retail budget always; frame skip is not a performance strategy; `0` COP1 FPU instructions, `0` soft-float helpers, `0` COP2 hazards.
 - Report each phase in `docs/ps1/pNN-report.md`, then delete the run's dumps, captures and emulator state.
