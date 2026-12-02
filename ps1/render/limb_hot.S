@@ -205,6 +205,7 @@ srLimbDraw:
     lw $a0, 0($t0)              /* sxy0 */
     lw $a1, 0($t1)              /* sxy1 */
     lw $a2, 0($t2)              /* sxy2 */
+    lbu $t9, 0($s1)             /* n (3 or 4) */
 
     beqz $s6, .Lnocull
     mtc2 $a0, $12               /* SXY0 */
@@ -216,18 +217,47 @@ srLimbDraw:
     mfc2 $v0, $24               /* MAC0 */
     li $v1, 1
     beq $s6, $v1, .Lcull_back
-    blez $v0, .Lfnext           /* cullFront: skip if cross <= 0 */
-    b .Lcull_done
+    bgtz $v0, .Lcull_done       /* cullFront: pass if cross > 0 */
+    li $v1, 4
+    bne $t9, $v1, .Lfnext       /* tri failed cullFront */
+    lbu $t6, 7($s1)             /* quad: test 2nd triangle (i1, i3, i2) */
+    sll $t6, $t6, 3
+    addu $t6, $t6, $s7          /* p3 */
+    lw $t8, 0($t6)              /* sxy3 */
+    mtc2 $a1, $12               /* SXY0 = sxy1 */
+    mtc2 $t8, $13               /* SXY1 = sxy3 */
+    mtc2 $a2, $14               /* SXY2 = sxy2 */
+    lhu $t7, 4($t6)             /* sz3 (hides COP2 load latency) */
+    sltiu $v0, $t7, 16
+    bnez $v0, .Lfnext
+    NCLIP
+    mfc2 $v0, $24
+    blez $v0, .Lfnext           /* both quad tris culled */
+    b .Lquad_have_p3
 .Lcull_back:
-    bgez $v0, .Lfnext           /* cullBack: skip if cross >= 0 */
-    b .Lcull_done
+    bltz $v0, .Lcull_done       /* cullBack: pass if cross < 0 */
+    li $v1, 4
+    bne $t9, $v1, .Lfnext       /* tri failed cullBack */
+    lbu $t6, 7($s1)             /* quad: test 2nd triangle (i1, i3, i2) */
+    sll $t6, $t6, 3
+    addu $t6, $t6, $s7          /* p3 */
+    lw $t8, 0($t6)              /* sxy3 */
+    mtc2 $a1, $12               /* SXY0 = sxy1 */
+    mtc2 $t8, $13               /* SXY1 = sxy3 */
+    mtc2 $a2, $14               /* SXY2 = sxy2 */
+    lhu $t7, 4($t6)             /* sz3 (hides COP2 load latency) */
+    sltiu $v0, $t7, 16
+    bnez $v0, .Lfnext
+    NCLIP
+    mfc2 $v0, $24
+    bgez $v0, .Lfnext           /* both quad tris culled */
+    b .Lquad_have_p3
 
 .Lnocull:
     addu $t3, $t3, $t4
     addu $t3, $t3, $t5
 
 .Lcull_done:
-    lbu $t9, 0($s1)             /* n (3 or 4) */
     li $v0, 4
     bne $t9, $v0, .Ltri
 
@@ -238,12 +268,13 @@ srLimbDraw:
     lhu $t7, 4($t6)             /* sz3 */
     sltiu $v0, $t7, 16
     bnez $v0, .Lfnext
+.Lquad_have_p3:
     addu $t3, $t3, $t7          /* sz0 + sz1 + sz2 + sz3 */
-    srl $t3, $t3, 8             /* dz >> 6 (fine depth resolution in 128..890) */
-    addiu $t3, $t3, 128
-    slti $v0, $t3, 891
+    srl $t3, $t3, 8             /* dz >> 6 (fine depth resolution in 160..860) */
+    addiu $t3, $t3, 160
+    slti $v0, $t3, 861
     bnez $v0, .Lq_b_ok
-    li $t3, 890
+    li $t3, 860
 .Lq_b_ok:
     /* Link into ot[b] */
     sll $t3, $t3, 2
@@ -287,10 +318,10 @@ srLimbDraw:
 .Ltri:
     addu $t3, $t3, $t5          /* sz0 + sz1 + sz2 + sz2 */
     srl $t3, $t3, 8             /* dz >> 6 */
-    addiu $t3, $t3, 128
-    slti $v0, $t3, 891
+    addiu $t3, $t3, 160
+    slti $v0, $t3, 861
     bnez $v0, .Lt_b_ok
-    li $t3, 890
+    li $t3, 860
 .Lt_b_ok:
     sll $t3, $t3, 2
     addu $t3, $t3, $s5          /* &ot[b] */

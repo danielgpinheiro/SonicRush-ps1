@@ -249,8 +249,10 @@ void buildPalette(const int32_t *rootRot) {
 
 /* Propagate Si3d joint hierarchy from local (t, r, sc) in s_world (applying rootRot once on root joints). */
 void propagateJoint(unsigned j, int parent, const int32_t t[3], const int32_t r[9], const int32_t sc[3],
-                    int32_t acc[64][3], bool one[64], unsigned nj, const int32_t *rootRot) {
-    const bool unit = (sc[0] == 4096 && sc[1] == 4096 && sc[2] == 4096);
+                    int32_t acc[64][3], int32_t invAcc[64][3], bool one[64], unsigned nj, const int32_t *rootRot) {
+    const bool unit = (sc[0] >= 4092 && sc[0] <= 4100 &&
+                       sc[1] >= 4092 && sc[1] <= 4100 &&
+                       sc[2] >= 4092 && sc[2] <= 4100);
     int32_t *w = s_world[j];
     if (parent >= 0 && (unsigned)parent < nj) {
         const int32_t *pw = s_world[parent];
@@ -267,6 +269,17 @@ void propagateJoint(unsigned j, int parent, const int32_t t[3], const int32_t r[
                 loc[i * 3 + 2] = qmul16(r[i * 3 + 2], fscale);
                 loc[9 + i] = pone ? t[i] : qmul(t[i], acc[parent][i]);
             }
+            if (!pone) {
+                for (int c = 0; c < 3; c++) {
+                    const int32_t inv = invAcc[parent][c];
+                    if (inv != 4096) {
+                        loc[0 + c] = qmul(loc[0 + c], inv);
+                        loc[3 + c] = qmul(loc[3 + c], inv);
+                        loc[6 + c] = qmul(loc[6 + c], inv);
+                        loc[9 + c] = qmul(loc[9 + c], inv);
+                    }
+                }
+            }
         }
         for (int i = 0; i < 3; i++) {
             const int32_t l0 = loc[i * 3 + 0], l1 = loc[i * 3 + 1], l2 = loc[i * 3 + 2];
@@ -278,10 +291,17 @@ void propagateJoint(unsigned j, int parent, const int32_t t[3], const int32_t r[
         w[9]  = pw[9]  + qmul(lx, pw[0]) + qmul(ly, pw[3]) + qmul(lz, pw[6]);
         w[10] = pw[10] + qmul(lx, pw[1]) + qmul(ly, pw[4]) + qmul(lz, pw[7]);
         w[11] = pw[11] + qmul(lx, pw[2]) + qmul(ly, pw[5]) + qmul(lz, pw[8]);
-        acc[j][0] = qmul(sc[0], acc[parent][0]);
-        acc[j][1] = qmul(sc[1], acc[parent][1]);
-        acc[j][2] = qmul(sc[2], acc[parent][2]);
         one[j] = pone && unit;
+        if (one[j]) {
+            acc[j][0] = acc[j][1] = acc[j][2] = 4096;
+            invAcc[j][0] = invAcc[j][1] = invAcc[j][2] = 4096;
+        } else {
+            for (int c = 0; c < 3; c++) {
+                const int32_t a = pone ? sc[c] : qmul(sc[c], acc[parent][c]);
+                acc[j][c] = a;
+                invAcc[j][c] = (a >= 4092 && a <= 4100) ? 4096 : (a ? ((4096 << 12) / a) : 4096);
+            }
+        }
     } else {
         int32_t tmp[12];
         for (int i = 0; i < 3; i++) {
@@ -293,7 +313,8 @@ void propagateJoint(unsigned j, int parent, const int32_t t[3], const int32_t r[
                 tmp[i * 3 + 2] = qmul16(r[i * 3 + 2], sc[i]);
             }
             tmp[9 + i] = t[i];
-            acc[j][i] = sc[i];
+            acc[j][i] = unit ? 4096 : sc[i];
+            invAcc[j][i] = unit ? 4096 : (sc[i] ? ((4096 << 12) / sc[i]) : 4096);
         }
         if (rootRot) {
             for (int i = 0; i < 3; i++) {
@@ -317,7 +338,7 @@ void propagateJoint(unsigned j, int parent, const int32_t t[3], const int32_t r[
 void evalAnimation(unsigned frame) {
     const Section *mj = sec("MJNT");
     const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
-    int32_t acc[64][3]; bool one[64];
+    int32_t acc[64][3], invAcc[64][3]; bool one[64];
     const unsigned f = s_animFrames ? (frame % s_animFrames) : 0;
     const uint8_t *pool = s_anim ? (s_anim + s_animNodes * 16) : nullptr;
     for (unsigned j = 0; j < nj; j++) {
@@ -350,7 +371,7 @@ void evalAnimation(unsigned frame) {
             const uint8_t *p = pool + ro + (rm == 3 ? f : 0) * 18;
             for (int k = 0; k < 9; k++) r[k] = (int16_t)le16(p + k * 2);
         }
-        propagateJoint(j, parent, t, r, sc, acc, one, nj, nullptr);
+        propagateJoint(j, parent, t, r, sc, acc, invAcc, one, nj, nullptr);
     }
     buildPalette(nullptr);
 }
@@ -359,7 +380,7 @@ void evalAnimation(unsigned frame) {
 void evalDaniAnimation(int animId, int frameInt, const int32_t *rootRot) {
     const Section *mj = sec("MJNT");
     const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
-    int32_t acc[64][3]; bool one[64];
+    int32_t acc[64][3], invAcc[64][3]; bool one[64];
 
     const uint8_t *chBase = nullptr;
     const uint8_t *pool = nullptr;
@@ -457,10 +478,16 @@ void evalDaniAnimation(int animId, int frameInt, const int32_t *rootRot) {
             }
             quatToRowsQ12(qw, qx, qy, qz, r);
         } else {
-            const uint8_t *p = pool + ro + (rm == 5 ? s0 : 0) * 18;
-            for (int k = 0; k < 9; k++) r[k] = (int16_t)le16(p + k * 2);
+            const uint8_t *p0 = pool + ro + (rm == 5 ? s0 : 0) * 18;
+            if (rm == 5 && interp) {
+                const uint8_t *p1 = pool + ro + s1 * 18;
+                for (int k = 0; k < 9; k++)
+                    r[k] = ((int32_t)(int16_t)le16(p0 + k * 2) + (int32_t)(int16_t)le16(p1 + k * 2)) >> 1;
+            } else {
+                for (int k = 0; k < 9; k++) r[k] = (int16_t)le16(p0 + k * 2);
+            }
         }
-        propagateJoint(j, parent, t, r, sc, acc, one, nj, rootRot);
+        propagateJoint(j, parent, t, r, sc, acc, invAcc, one, nj, rootRot);
     }
     buildPalette(nullptr);
 }
@@ -617,19 +644,25 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
             const unsigned i0 = fe[4], i1 = fe[5], i2 = fe[6];
             if (s_rec[i0].sz < 16 || s_rec[i1].sz < 16 || s_rec[i2].sz < 16) continue;
             const int32_t sxy0 = s_rec[i0].sxy, sxy1 = s_rec[i1].sxy, sxy2 = s_rec[i2].sxy;
+            const unsigned i3 = (n == 4) ? fe[7] : i2;
+            if (n == 4 && s_rec[i3].sz < 16) continue;
             if (cullMode) {
                 const int x0 = (int16_t)sxy0, y0 = sxy0 >> 16;
                 const int x1 = (int16_t)sxy1, y1 = sxy1 >> 16;
                 const int x2 = (int16_t)sxy2, y2 = sxy2 >> 16;
-                const int cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
-                if (cullMode == 1 && cross >= 0) continue;
-                if (cullMode == 2 && cross <= 0) continue;
+                const int cross1 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+                bool cull = (cullMode == 1) ? (cross1 >= 0) : (cross1 <= 0);
+                if (cull && n == 4) {
+                    const int32_t sxy3 = s_rec[i3].sxy;
+                    const int x3 = (int16_t)sxy3, y3 = sxy3 >> 16;
+                    const int cross2 = (x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1);
+                    cull = (cullMode == 1) ? (cross2 >= 0) : (cross2 <= 0);
+                }
+                if (cull) continue;
             }
-            const unsigned i3 = (n == 4) ? fe[7] : i2;
-            if (n == 4 && s_rec[i3].sz < 16) continue;
             int dz = (s_rec[i0].sz + s_rec[i1].sz + s_rec[i2].sz + s_rec[i3].sz) >> 2;
-            int b = 128 + (dz >> 6);
-            if (b < 128) b = 128; else if (b > 890) b = 890;
+            int b = 160 + (dz >> 6);
+            if (b < 160) b = 160; else if (b > 860) b = 860;
             if (n == 4) {
                 uint32_t *p = chainPrim(9, b);
                 if (!p) break;
@@ -815,7 +848,7 @@ void pm1DrawModelEx(unsigned model, unsigned frame, int screenX, int screenY, in
 
 static void hookAnim(void *, DcPlayer *p, s32 anim) { pm1PlayerSetAnim(p, anim); }
 static void hookSpeed(void *, DcPlayer *, s32 s) { pm1PlayerSetSpeed(s); }
-static void hookModelSpeed(void *, DcPlayer *, s32 fx) { pm1PlayerSetSlotSpeed(fx); }
+static void hookModelSpeed(void *, DcPlayer *, s32 fx) { s_pl.speed = fx; }
 
 bool pm1PlayerAttach(DcPlayer *p) {
     if (!s_pl.ok) return false;

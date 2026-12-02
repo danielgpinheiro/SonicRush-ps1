@@ -11,6 +11,7 @@ Sections emitted:
     DANI  compact Q11/Q14/Q12 character joint animation set (all character anims from son.dca)
 """
 import hashlib
+import math
 import struct
 import sys
 from pathlib import Path
@@ -125,6 +126,58 @@ def _clamp16(v: int) -> int:
     return -32768 if v < -32768 else (32767 if v > 32767 else v)
 
 
+def _mat_to_quat_q14(m_q14: tuple[int, ...]) -> tuple[int, int, int, int] | None:
+    """Convert a Q14 row-vector rotation matrix to a Q14 unit quaternion (w,x,y,z) if nearly orthonormal (det>0.85)."""
+    r = [v / 16384.0 for v in m_q14]
+    det = (r[0] * (r[4] * r[8] - r[5] * r[7])
+           - r[1] * (r[3] * r[8] - r[5] * r[6])
+           + r[2] * (r[3] * r[7] - r[4] * r[6]))
+    if det < 0.85:
+        return None
+    for a in range(3):
+        for b in range(3):
+            d = r[a * 3] * r[b * 3] + r[a * 3 + 1] * r[b * 3 + 1] + r[a * 3 + 2] * r[b * 3 + 2]
+            if abs(d - (1.0 if a == b else 0.0)) > 0.16:
+                return None
+    # Gram-Schmidt orthonormalize rows to remove minor DS NNS pivot-interp drift before extracting quaternion
+    l0 = math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
+    if l0 < 1e-6:
+        return None
+    r0 = (r[0] / l0, r[1] / l0, r[2] / l0)
+    d01 = r[3] * r0[0] + r[4] * r0[1] + r[5] * r0[2]
+    t1 = (r[3] - d01 * r0[0], r[4] - d01 * r0[1], r[5] - d01 * r0[2])
+    l1 = math.sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2])
+    if l1 < 1e-6:
+        return None
+    r1 = (t1[0] / l1, t1[1] / l1, t1[2] / l1)
+    r2 = (r0[1] * r1[2] - r0[2] * r1[1],
+          r0[2] * r1[0] - r0[0] * r1[2],
+          r0[0] * r1[1] - r0[1] * r1[0])
+    # Column-vector matrix M = R^T (matches nsbmd2dc.py mat_to_quat + pm1.cpp quatToRowsQ12)
+    m00, m01, m02 = r0[0], r1[0], r2[0]
+    m10, m11, m12 = r0[1], r1[1], r2[1]
+    m20, m21, m22 = r0[2], r1[2], r2[2]
+    tr = m00 + m11 + m22
+    if tr > 0.0:
+        s = math.sqrt(tr + 1.0) * 2.0
+        w, x, y, z = 0.25 * s, (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s
+    elif m00 > m11 and m00 > m22:
+        s = math.sqrt(1.0 + m00 - m11 - m22) * 2.0
+        w, x, y, z = (m21 - m12) / s, 0.25 * s, (m01 + m10) / s, (m02 + m20) / s
+    elif m11 > m22:
+        s = math.sqrt(1.0 + m11 - m00 - m22) * 2.0
+        w, x, y, z = (m02 - m20) / s, (m01 + m10) / s, 0.25 * s, (m12 + m21) / s
+    else:
+        s = math.sqrt(1.0 + m22 - m00 - m11) * 2.0
+        w, x, y, z = (m10 - m01) / s, (m02 + m20) / s, (m12 + m21) / s, 0.25 * s
+    nrm = math.sqrt(w * w + x * x + y * y + z * z)
+    if nrm < 1e-6:
+        return None
+    inv = 16384.0 / nrm
+    return (_clamp16(int(round(w * inv))), _clamp16(int(round(x * inv))),
+            _clamp16(int(round(y * inv))), _clamp16(int(round(z * inv))))
+
+
 def pack_dani(dca_path: Path, keep_indices: set[int], stride: int) -> bytes:
     """Pack selected animations from son.dca into compact Q11/Q14/Q12 DANI blob."""
     dca = dca_path.read_bytes()
@@ -158,8 +211,9 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int) -> bytes:
         chan_hdr = bytearray()
         pool = bytearray()
         for j in range(nj):
-            tm, rm, sm, _cp, to, ro, so = struct.unpack_from("<BBBBIII", dca, och + j * 16)
+            tm, rm, sm, fl, to, ro, so = struct.unpack_from("<BBBBIII", dca, och + j * 16)
             new_to = new_ro = new_so = 0
+            out_rm = rm
 
             if tm in (2, 3):
                 while len(pool) & 1:
@@ -178,17 +232,27 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int) -> bytes:
                     pool.append(0)
                 new_ro = len(pool)
                 frames = [0] if rm == 2 else sidx
-                for f in frames:
-                    q = struct.unpack_from("<4h", dca, oda + ro + f * 8)
-                    pool += struct.pack("<4h", *q)
-            elif rm in (4, 5):
-                while len(pool) & 1:
-                    pool.append(0)
-                new_ro = len(pool)
-                frames = [0] if rm == 4 else sidx
-                for f in frames:
-                    m = struct.unpack_from("<9h", dca, oda + ro + f * 18)
-                    pool += struct.pack("<9h", *m)
+                if fl & 1:
+                    # DCA_CF_ROT_MATRIX: source is int16[9] in Q14 (1.14).
+                    # Convert orthonormal rotation channels to compact 8-byte Q14 quaternions;
+                    # keep non-orthonormal channels as 18-byte Q12 matrices (out_rm = 4/5).
+                    raw_mats = [struct.unpack_from("<9h", dca, oda + ro + f * 18) for f in frames]
+                    quats = [_mat_to_quat_q14(m) for m in raw_mats]
+                    if all(q is not None for q in quats):
+                        prev = None
+                        for q in quats:
+                            if prev is not None and (prev[0] * q[0] + prev[1] * q[1] + prev[2] * q[2] + prev[3] * q[3]) < 0:
+                                q = (-q[0], -q[1], -q[2], -q[3])
+                            prev = q
+                            pool += struct.pack("<4h", *q)
+                    else:
+                        out_rm = 4 if rm == 2 else 5
+                        for m in raw_mats:
+                            pool += struct.pack("<9h", *[_clamp16(int(round(v / 4.0))) for v in m])
+                else:
+                    for f in frames:
+                        q = struct.unpack_from("<4h", dca, oda + ro + f * 8)
+                        pool += struct.pack("<4h", *q)
 
             if sm in (2, 3):
                 while len(pool) & 1:
@@ -202,7 +266,7 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int) -> bytes:
                                         _clamp16(int(round(sy * 4096.0))),
                                         _clamp16(int(round(sz * 4096.0))))
 
-            chan_hdr += struct.pack("<BBBBIII", tm, rm, sm, 0, new_to, new_ro, new_so)
+            chan_hdr += struct.pack("<BBBBIII", tm, out_rm, sm, 0, new_to, new_ro, new_so)
 
         body += struct.pack("<HHHH", nf, nj, st, ns)
         body += chan_hdr

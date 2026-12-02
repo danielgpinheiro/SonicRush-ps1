@@ -96,13 +96,18 @@ void emitQuadFT4(int otZ, int x0, int y0, int x1, int y1, unsigned pg, unsigned 
 
 void emitQuadFT4Free(int otZ, const int xs[4], const int ys[4], unsigned pg, unsigned cl,
                      uint32_t u0, uint32_t v0, uint32_t u1, uint32_t v1, uint32_t bgr, bool semi) {
+    if ((xs[0] < 0 && xs[1] < 0 && xs[2] < 0 && xs[3] < 0) ||
+        (xs[0] >= 320 && xs[1] >= 320 && xs[2] >= 320 && xs[3] >= 320) ||
+        (ys[0] < 0 && ys[1] < 0 && ys[2] < 0 && ys[3] < 0) ||
+        (ys[0] >= 240 && ys[1] >= 240 && ys[2] >= 240 && ys[3] >= 240))
+        return;
     if (otZ < 1) otZ = 1;
     else if (otZ > 1020) otZ = 1020;
     uint32_t *p = chainPrim(9, otZ);
     if (!p) return;
     const uint32_t cmd = semi ? 0x2E000000u : 0x2C000000u;
     const uint32_t clutHi = clutAttr(cl) << 16;
-    const uint32_t pageHi = pageAttr(pg) << 16;
+    const uint32_t pageHi = (pageAttr(pg) | (semi ? (0u << 5) : 0u)) << 16;
     /* xs/ys order: 0=TL, 1=TR, 2=BR, 3=BL -> PS1 Z-order: 0, 1, 3, 2 */
     p[0] = cmd | (bgr & 0x00ffffffu);
     p[1] = xy(xs[0], ys[0]); p[2] = clutHi | uv(u0, v0);
@@ -122,9 +127,10 @@ void emitTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi) 
     p[2] = ((uint32_t)(uint16_t)h << 16) | (uint32_t)(uint16_t)w;
 }
 
-/* Exact DS 10-band OT mapping:
- * BG1=990, OBJ prio3=975, LayerB=960, OBJ prio2=900, 3D=128..890, OBJ prio1=96, LayerA=64, OBJ prio0=48, HUD=1..32 */
-constexpr int kObjPrioZ[4] = {48, 96, 900, 975};
+/* Exact DS 10-band OT mapping with all 64 OAM orders (0..63) distinct per priority:
+ * BG1=1020, OBJ prio3=950..1013, LayerB=940, OBJ prio2=870..933,
+ * 3D=160..860, OBJ prio1=90..153, LayerA=85, OBJ prio0=20..83, HUD=10 */
+constexpr int kObjPrioZ[4] = {20, 90, 870, 950};
 
 void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, int32_t camX, int32_t camY, bool bac3d) {
     if (!s || s->hidden || !s->res || !s->res->loaded) return;
@@ -160,12 +166,14 @@ void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, in
 
     const int prio = (int)((s->flags >> 17) & 3u);
     const int order = s->order > 63 ? 63 : (int)s->order;
-    const int otZ = bac3d ? (520 + (order >> 2)) : (kObjPrioZ[prio] + (order >> 3));
+    const int otZ = bac3d ? (500 + (order >> 1)) : (kObjPrioZ[prio] + order);
 
-    const uint32_t u0 = hf ? (uint32_t)(ir.u + w) : (uint32_t)ir.u;
-    const uint32_t u1 = hf ? (uint32_t)ir.u : (uint32_t)(ir.u + w);
-    const uint32_t v0 = vf ? (uint32_t)(ir.v + h) : (uint32_t)ir.v;
-    const uint32_t v1 = vf ? (uint32_t)ir.v : (uint32_t)(ir.v + h);
+    const uint32_t uMax = (ir.u + w > 255u) ? 255u : (uint32_t)(ir.u + w);
+    const uint32_t vMax = (ir.v + h > 255u) ? 255u : (uint32_t)(ir.v + h);
+    const uint32_t u0 = hf ? uMax : (uint32_t)ir.u;
+    const uint32_t u1 = hf ? (uint32_t)ir.u : uMax;
+    const uint32_t v0 = vf ? vMax : (uint32_t)ir.v;
+    const uint32_t v1 = vf ? (uint32_t)ir.v : vMax;
 
     const int x0 = (int)(hf ? (sx - ((int32_t)w - img->origin_x)) : (sx - img->origin_x));
     const int y0 = (int)(vf ? (sy - ((int32_t)h - img->origin_y)) : (sy - img->origin_y));
@@ -335,7 +343,7 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
         if (!o->used || (o->h.obj_flags & 4)) continue;
         if (o->has_sprA) drawObjSpr(&o->sprA, o->sprA.x, o->sprA.y, 0, camX, camY, false);
         const bool is3d = (o->bac3d != 0);
-        if (o->has_spr && !(o->spr.flags & 0x80000u)) {
+        if (o->has_spr && (is3d || !(o->spr.flags & 0x80000u))) {
             drawObjSpr(&o->spr, o->spr.x, o->spr.y, 0, camX, camY, is3d);
         }
         for (int i = 0; i < o->n_xspr; i++) {
@@ -394,7 +402,7 @@ void ps1UiDraw() {
     for (int i = n - 1; i >= 0; i--) {
         const UiQuad *q = sorted[i];
         if (!q) continue;
-        const int otZ = 20;
+        const int otZ = 10;
 
         /* UiQuad coordinates are already in 320x240 PS1 screen px (integer, zero float) */
         const int x0 = (int)q->x;
@@ -437,10 +445,10 @@ void ps1UiDraw() {
         if (du1 < 0) du1 = 0; else if (du1 > iw) du1 = iw;
         if (dv0 < 0) dv0 = 0; else if (dv0 > ih) dv0 = ih;
         if (dv1 < 0) dv1 = 0; else if (dv1 > ih) dv1 = ih;
-        const uint32_t u0 = (uint32_t)(ir.u + du0);
-        const uint32_t u1 = (uint32_t)(ir.u + du1);
-        const uint32_t v0 = (uint32_t)(ir.v + dv0);
-        const uint32_t v1 = (uint32_t)(ir.v + dv1);
+        const uint32_t u0 = (ir.u + du0 > 255) ? 255u : (uint32_t)(ir.u + du0);
+        const uint32_t u1 = (ir.u + du1 > 255) ? 255u : (uint32_t)(ir.u + du1);
+        const uint32_t v0 = (ir.v + dv0 > 255) ? 255u : (uint32_t)(ir.v + dv0);
+        const uint32_t v1 = (ir.v + dv1 > 255) ? 255u : (uint32_t)(ir.v + dv1);
 
         /* PS1 GPU modulation: 0x80 = 1.0x brightness */
         const uint32_t mr = (r >> 1), mg = (g >> 1), mb = (b >> 1);

@@ -30,8 +30,8 @@ static uint8_t s_emptyBits[128];
 static uint8_t s_opaqueBits[128];
 
 constexpr int kScreenW = 320, kScreenH = 240;
-constexpr int kLayerZ[2] = {960, 64}; /* layer B behind, layer A in front */
-constexpr int kBgZ = 990;
+constexpr int kLayerZ[2] = {940, 85}; /* layer B behind OBJ prio2, layer A between OBJ prio1 & prio0 */
+constexpr int kBgZ = 1020;
 constexpr unsigned kBgCacheMax = 8192;
 static uint8_t s_bgRun[kBgCacheMax];
 static const uint8_t *s_bgRunMap;
@@ -239,7 +239,7 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
     if (bw == 0 || bh == 0 || mp->size < 4 + bw * bh * 2) return;
     const uint8_t *entries = mp->data + 4;
     const unsigned bgW = bw * 8, bgH = bh * 8;
-    if (uint32_t *tp = sr::chainPrim(1, 1000)) *tp = kBgTexpage;
+    if (uint32_t *tp = sr::chainPrim(1, 1021)) *tp = kBgTexpage;
     int bgX = 0, bgY = 0;
     const int mapH = (int)pack.heightPx > 256 ? (int)pack.heightPx : 256;
     if (pack.zone == 1) { /* Water Palace */

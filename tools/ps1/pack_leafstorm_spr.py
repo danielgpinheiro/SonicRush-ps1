@@ -52,19 +52,18 @@ def write_pak(items: list[tuple[str, bytes]]) -> bytes:
 
 
 def argb1555_to_ps1(c: int) -> int:
-    """Dreamcast PVR ARGB1555 (A=15, R=10..14, G=5..9, B=0..4) -> PS1 BGR555 (STP=15, B=10..14, G=5..9, R=0..4)."""
+    """Dreamcast PVR ARGB1555 (A=15, R=10..14, G=5..9, B=0..4) -> PS1 BGR555 with STP=1.
+    STP=1 is ignored by opaque POLY_FT4 (0x2C) and enables hardware blending on semi-transparent POLY_FT4 (0x2E)."""
     if not (c & 0x8000):
         return 0x0000
     r = (c >> 10) & 31
     g = (c >> 5) & 31
     b = c & 31
-    ps1 = (b << 10) | (g << 5) | r
-    return 0x8000 if ps1 == 0 else ps1
+    return 0x8000 | (b << 10) | (g << 5) | r
 
 
 def bgr555_to_ps1(c: int) -> int:
-    v = c & 0x7FFF
-    return 0x8000 if v == 0 else v
+    return 0x8000 | (c & 0x7FFF)
 
 
 def twiddle_idx(x: int, y: int, w: int, h: int) -> int:
@@ -121,8 +120,8 @@ def quantize_argb1555(pixels: list[int]) -> tuple[list[int], list[int]]:
             r = int(round(sum(t[0] * w for t, w in box) / tot))
             g = int(round(sum(t[1] * w for t, w in box) / tot))
             b = int(round(sum(t[2] * w for t, w in box) / tot))
-            col = (b << 10) | (g << 5) | r
-            chosen.append(0x8000 if col == 0 else col)
+            col = 0x8000 | (b << 10) | (g << 5) | r
+            chosen.append(col)
     clut = [0x0000] + chosen + [0x0000] * (15 - len(chosen))
     ctriples = [(c & 31, (c >> 5) & 31, (c >> 10) & 31) for c in chosen]
     cmap: dict[int, int] = {}
@@ -159,15 +158,18 @@ class PagePacker:
         key = hashlib.sha1(struct.pack("<HH", pw, h) + raw).digest()
         if key in self.cache:
             return self.cache[key]
+        # PS1 POLY_FT4 UV coordinates are unsigned 8-bit (0..255), so u+w and v+h must stay <= 255
+        # (never 256, which wraps to 0 on the PS1 GPU!). Keep x+pw <= 254 (2-px aligned) and y+h <= 255.
+        max_x, max_y = PAGE - 2, PAGE - 1
         placed = None
         for sh in self.shelves:
-            if sh[3] + pw <= PAGE and h <= sh[2]:
+            if sh[3] + pw <= max_x and h <= sh[2]:
                 placed = (sh[0], sh[3], sh[1])
                 sh[3] += pw
                 break
         if placed is None:
             for pi in range(len(self.pages)):
-                if self.used_y[pi] + h <= PAGE:
+                if self.used_y[pi] + h <= max_y:
                     y = self.used_y[pi]
                     placed = (pi, 0, y)
                     self.used_y[pi] = y + h
@@ -303,10 +305,10 @@ def collect_z11_z12_bac_ids(root: Path, trimmed_objdata: bytes) -> list[str]:
         off += sz
         off = (off + 3) & ~3
 
-    # Core + Zone 1 Leaf Storm BAC slot indices (0..53 + player effects 107..113)
-    # 0..37 = RING..EFF_BRAKE, 38..53 = ANIMAL01..16 (only Leaf Storm animals: 01, 02, 03!)
-    # 107..113 = EFF_BOOST, EFF_SPIN1, EFF_SPIN2, EFF_TRICK, EFF_VS, FIX_VS, EFF_SPECIAL
-    keep_slots = set(range(0, 38)) | {38, 39, 40, 107, 108, 109, 110, 113}
+    # Core + Zone 1 Leaf Storm BAC slot indices in objdata.bin v4 (nslots=152):
+    #   0..36 = RING..EFF_BRAKE, 37..39 = ANIMAL01..03 (Leaf Storm animals),
+    #   145..148, 151 = EFF_BOOST, EFF_SPIN1, EFF_SPIN2, EFF_TRICK, EFF_SPECIAL.
+    keep_slots = set(range(0, 40)) | {145, 146, 147, 148, 151}
     ids: list[str] = []
     seen: set[str] = set()
     for st in range(nstages):
@@ -428,7 +430,7 @@ def main():
         for ii, im in enumerate(imgs):
             pg, u, v = placed_map[(ridx, ii)]
             cidx = intern_clut(im["clut"])
-            if bid == "act__ac_fix_moji" and moji_white_clut is None and 0x7FFF in im["clut"]:
+            if bid == "act__ac_fix_moji" and moji_white_clut is None and 0xFFFF in im["clut"]:
                 moji_white_clut = im["clut"]
             img_entries += struct.pack("<BBBBBBH", pg, u, v, max(0, im["w"] - 1), max(0, im["h"] - 1), 0, cidx)
             total_imgs += 1
@@ -441,12 +443,12 @@ def main():
             total_anim_cluts += 1
         res_entries += struct.pack("<IHHHH", fnv1a(bid), first_img, len(imgs), first_ac, len(anim_pal))
 
-    # Pre-bake 7 Tension Gauge CLUTs (replace pure white 0x7FFF with gauge_bgr[k])
+    # Pre-bake 7 Tension Gauge CLUTs (replace pure white 0xFFFF with gauge_bgr[k])
     gauge_cluts = []
-    base_g = moji_white_clut if moji_white_clut is not None else ([0] + [0x7FFF] * 15)
+    base_g = moji_white_clut if moji_white_clut is not None else ([0] + [0xFFFF] * 15)
     for k in range(7):
         col = bgr555_to_ps1(gauge_bgr[k])
-        c16 = [col if c == 0x7FFF else c for c in base_g]
+        c16 = [col if c == 0xFFFF else c for c in base_g]
         gauge_cluts.append(intern_clut(c16))
 
     stbl = (struct.pack("<III7H", len(loaded_bacs), total_imgs, total_anim_cluts, *gauge_cluts)
