@@ -190,7 +190,7 @@ static void draw_restart(int y, int selected) {
                 continue;
             while (e + 1 < 62 && k_restart[r][e + 1] == ch)
                 e++;
-            ui_emit_flat(UI_SP_SCREEN, (float)(101 + c), (float)(y + r), (float)(e - c + 1), 1, restart_col(ch, !selected));
+            ui_emit_flat(UI_SP_SCREEN, (ui_f)(101 + c), (ui_f)(y + r), (ui_f)(e - c + 1), 1, restart_col(ch, !selected));
             c = e;
         }
 }

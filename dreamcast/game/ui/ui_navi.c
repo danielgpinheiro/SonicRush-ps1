@@ -614,29 +614,35 @@ void ui_navi_draw(void) {
     NaviMsgWork *m = &s_nm;
     ui_hud_metrics(&k, &x0, &y0, &x1, &y1);
     g_ui_screen = 1;   /* composed in from the sub screen */
+#ifdef __mips__
+#define NAVI_INF 0x10000000
+#else
+#define NAVI_INF 1e9f
+#endif
     if (s_nb.active) {
-        float pw = (float)(g[2] - g[0]), ph = (float)(g[3] - g[1]);
-        ui_space_set(UI_SP_NAVI_B, x1 - pw * k, y1 - ph * k, g[0], g[1], (float)k);
+        ui_f pw = (ui_f)(g[2] - g[0]), ph = (ui_f)(g[3] - g[1]);
+        ui_space_set(UI_SP_NAVI_B, x1 - pw * k, y1 - ph * k, g[0], g[1], (ui_f)k);
         navib_run();
         /* the BOSS box of <c>_b_b.bbg (sub BG2): behind the sprites, so emitted last */
-        ui_emit_image(UI_RES_NAVI, 0, UI_SP_NAVI_B, g[0], g[1], -1e9f, -1e9f, 1e9f, 1e9f, 0xffffffff);
+        ui_emit_image(UI_RES_NAVI, 0, UI_SP_NAVI_B, g[0], g[1], -NAVI_INF, -NAVI_INF, NAVI_INF, NAVI_INF, 0xffffffff);
     }
     if (m->active && (m->flags & 1) && m->alpha > 0) {
         u32 a = (u32)(m->alpha * 255 / 16) << 24 | 0xffffff;
-        float bx = (float)x0, by = (float)(y0 + 20 * k);
-        float fx = bx + (float)(g[6] - g[4]) * k + 2 * k;
-        ui_space_set(UI_SP_NAVI_MSG, bx, by, g[4], g[5], (float)k);
-        ui_space_set(UI_SP_NAVI_FACE, fx, by, 0, 0, (float)k);
+        ui_f bx = (ui_f)x0, by = (ui_f)(y0 + 20 * k);
+        ui_f fx = bx + (ui_f)(g[6] - g[4]) * k + 2 * k;
+        ui_space_set(UI_SP_NAVI_MSG, bx, by, g[4], g[5], (ui_f)k);
+        ui_space_set(UI_SP_NAVI_FACE, fx, by, 0, 0, (ui_f)k);
         if (m->face_shown >= 0)
             ui_emit_face(UI_SP_NAVI_FACE, 0, 0, m->face_shown, g[10] - g[8], g[11] - g[9], a);
         /* behind the face: the <c>_b_b background of that place (sub BG2 under BG1) */
-        ui_emit_image(UI_RES_NAVI, 7, UI_SP_NAVI_FACE, 0, 0, -1e9f, -1e9f, 1e9f, 1e9f, a);
+        ui_emit_image(UI_RES_NAVI, 7, UI_SP_NAVI_FACE, 0, 0, -NAVI_INF, -NAVI_INF, NAVI_INF, NAVI_INF, a);
         /* message panel (bg94, sub BG0 over the balloon) at its sub-screen place */
         if (m->panel_shown >= 0xf && m->panel_shown <= 0x13)
-            ui_emit_image(UI_RES_NAVI, 2 + (m->panel_shown - 0xf), UI_SP_NAVI_MSG, g[14], g[15], -1e9f, -1e9f, 1e9f,
-                          1e9f, a);
-        ui_emit_image(UI_RES_NAVI, 1, UI_SP_NAVI_MSG, g[4], g[5], -1e9f, -1e9f, 1e9f, 1e9f, a);
+            ui_emit_image(UI_RES_NAVI, 2 + (m->panel_shown - 0xf), UI_SP_NAVI_MSG, g[14], g[15], -NAVI_INF, -NAVI_INF,
+                          NAVI_INF, NAVI_INF, a);
+        ui_emit_image(UI_RES_NAVI, 1, UI_SP_NAVI_MSG, g[4], g[5], -NAVI_INF, -NAVI_INF, NAVI_INF, NAVI_INF, a);
     }
+#undef NAVI_INF
     g_ui_screen = 0;
 }
 

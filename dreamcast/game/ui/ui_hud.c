@@ -376,7 +376,11 @@ static void TimeDigit(UiSpr *d, u32 dig, int orange, s16 x, s16 y) {
  * middle of the viewport (ui_hud_center_ds) instead of a fixed offset from the top-left anchor. */
 #define TIME_MID 45
 static void Hud_DrawTime(HudWork *work) {
+#ifdef __mips__
+    s16 x = (s16)(work->unk4 + work->time.x + ui_hud_center_ds() + TIME_MID);
+#else
     s16 x = (s16)(work->unk4 + work->time.x + (s32)(ui_hud_center_ds() + TIME_MID + 0.5f));
+#endif
     s16 y = (s16)(work->unk6 + work->time.y + 0x12);
     s16 off = 0;
     s32 px, pq, px2;
@@ -752,7 +756,7 @@ void hud_ctx_save(void *dst) { memcpy(dst, &s_hud, sizeof s_hud); }
 void hud_ctx_load(const void *src) { memcpy(&s_hud, src, sizeof s_hud); }
 /* the Battle Play HUD of one player: Hud_SetRingCount / Hud_SetTime as ui_post_update does, no lives
  * (Battle Play has none) and no score, then the HUD quads alone */
-void ui_hud_viewport(float k, int x0, int y0, int x1, int y1, int *saved);   /* ui_data.c */
+void ui_hud_viewport(ui_f k, int x0, int y0, int x1, int y1, int *saved);   /* ui_data.c */
 void ui_hud_viewport_end(const int *saved);
 /* FixVsHud_Draw: the race position (ac_fix_vs anim 0 "1" / 1 "2", then anim 2 "/2" 0x18 to the right) at
  * DS (200, 4) of each player's screen; a new position pops (unk62 = 0x80: scale + (pop >> 4) * 8 / 0x100,
@@ -813,7 +817,11 @@ void ui_vs_hud_draw(const DcPlayer *p, u32 frame, int vy, int vh, int rank) {
     s_hud.flags = (s_hud.flags & ~0x17u) | 8 | 0x40000000u;
     /* the HUD's DS layout in the viewport (top-left / top-right / bottom-left anchors kept): the
      * viewport's height is 192 DS px at vh / 192, the single-player screen's safe-area inset scaled */
+#ifdef __mips__
+    ui_hud_viewport((vh << 8) / 192, 8, (vy >> 1) + 5, 312, ((vy + vh) >> 1) - 5, saved);
+#else
     ui_hud_viewport(vh / 192.0f, 16, vy + 10, 624, vy + vh - 10, saved);
+#endif
     Hud_Main();
     if (rank > 0)
         FixVsHud_Draw(p, rank);

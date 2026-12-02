@@ -404,12 +404,19 @@ void ui_draw_tr(void) {
     }
 }
 #else
-/* host build: no PVR */
+/* host / PS1 build: no PVR */
+#ifdef __mips__
+extern int ps1_ui_res_upload(UiRes *r);
+extern void ps1_ui_res_release(UiRes *r);
+int ui_res_upload(UiRes *r) { return ps1_ui_res_upload(r); }
+void ui_res_release(UiRes *r) { ps1_ui_res_release(r); }
+#else
 int ui_res_upload(UiRes *r) {
     (void)r;
     return 0;
 }
 void ui_res_release(UiRes *r) { (void)r; }
+#endif
 void ui_face_release(void) {}
 void ui_draw_tr(void) { sort_quads(); }
 int ui_debug_sorted(const UiQuad ***out) {

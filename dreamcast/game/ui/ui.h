@@ -120,7 +120,13 @@ int ui_titlecard_started(void);
 /* StageTitleCardPlayer_Draw: 1 while the title card's close-up of the player model replaces
  * the normal player draw; speed = per-slot animation speed (fx32), eye/at = LookAt (fx32 DS
  * units, y up), x/y = model translation (20.12), zoom = off-axis frustum phase */
+#ifdef __mips__
+typedef s32 ui_f;          /* integer px (or Q8 scale for k) on PS1 — zero COP1/soft-float */
+s32 ui_titlecard_light_scale(void);
+#else
+typedef float ui_f;
 float ui_titlecard_light_scale(void);
+#endif
 int ui_titlecard_player_draw(s32 *speed, s32 eye[3], s32 at[3], s32 *x, s32 *y, int *zoom);
 /* depth band for that close-up (PVR 1/w): above the title card BG quads (z 100 + 0.01 per quad),
  * below the title card sprites, which ui_draw_tr moves up by UI_TC_GAP while the close-up shows */
@@ -178,9 +184,9 @@ void ui_install_hooks(void);
 void ui_hud_layout(int scale, int safe_x0, int safe_y0, int safe_x1, int safe_y1);
 /* ScorePopups are drawn in world space: set the camera (top-left of the 256x192
  * world window, world px) once per frame before ui_draw_tr (main.c: g_cam_x/y). */
-void ui_set_camera(float x, float y);
+void ui_set_camera(ui_f x, ui_f y);
 /* screen px per world px of the world-anchored UI sprites (2.5; main.c: the single-player view's scale) */
-void ui_set_world_scale(float k);
+void ui_set_world_scale(ui_f k);
 
 /* ------------------------------------------- boss stages (ui_navi.c) */
 /* gBossStatus.unk8: the boss hit points NaviB shows. Call every frame of a boss
@@ -225,8 +231,13 @@ int ui_demo_label_shown(void);
 
 /* ------------------------------------------------ host test access */
 typedef struct UiQuad {
+#ifdef __mips__
+    s16 x, y, w, h;        /* 320x240 PS1 screen */
+    s16 u0, v0, u1, v1;    /* texels (flipped when u0 > u1) */
+#else
     float x, y, w, h;      /* 640x480 screen */
     float u0, v0, u1, v1;  /* texels (flipped when u0 > u1) */
+#endif
     u32 argb;
     int tex;               /* resource index, -1 flat */
     int image;

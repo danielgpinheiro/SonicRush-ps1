@@ -90,7 +90,7 @@ def _alpha(pixel: int, fmt: int) -> int:
     if fmt == 0:
         return (pixel >> 15) & 1
     if fmt == 2:
-        return (pixel >> 12) & 0xF
+        return 1 if ((pixel >> 12) & 0xF) >= 6 else 0
     return 1
 
 
@@ -334,7 +334,7 @@ def _lod_model(name: str, headers: list, limbs: list[bytes], vertices: list[byte
             kind, _p, _p2, a, b, c, d = struct.unpack_from(FACE_FMT, base_faces[ff + i], 0)
             triangles.append((a, b, c))
             if kind == 4:
-                triangles.append((a, c, d))
+                triangles.append((b, d, c))
         limbs_in.append((palette, material, vis, default, flags, vs, triangles))
 
     target = 600
@@ -438,9 +438,13 @@ def convert_models(models_dir: Path) -> dict:
                 raise ValueError("%s: strip %d runs past the vertex table"
                                  % (model["name"], strip_index))
             material, vis_node, vis_default = by_strip.get(strip_index, (0, 0xFFFF, 1))
-            # Quad-first: DS quads stay GT4 where the source is a quad or the
-            # even vertices of a quad strip; separate tris/quads stay separate;
-            # triangle strips become GT3 with alternating winding.
+            # Quad-first (1:1 with nsbmd2dc.py PVR strip order):
+            # - _prim == 0 (TRIS): 3-vert groups (v0, v1, v2), CCW front-facing.
+            # - _prim == 1 (QUADS): nsbmd2dc.py already stored each quad in PVR/PS1 Z-order
+            #   [v0, v1, v3, v2] where (v0, v1, v3) is CCW front-facing -> POLY_FT4 directly!
+            # - _prim == 3 (QUADSTRIP): DS/PVR order [v0, v1, v2, v3, ...] where each quad
+            #   (2i, 2i+1, 2i+2, 2i+3) is already in PS1 POLY_FT4 Z-order!
+            # - _prim == 2 (TRISTRIP): alternating winding (k,k+1,k+2) / (k+1,k,k+2).
             poly = []
             if _prim == 0 and count >= 3:
                 for i in range(0, count - 2, 3):
@@ -450,8 +454,8 @@ def convert_models(models_dir: Path) -> dict:
                     poly.append((first + i, first + i + 1, first + i + 2, first + i + 3, 4))
             elif _prim == 3 and count >= 4 and count % 2 == 0:
                 for i in range(count // 2 - 1):
-                    poly.append((first + 2 * i, first + 2 * i + 1, first + 2 * i + 3,
-                                 first + 2 * i + 2, 4))
+                    poly.append((first + 2 * i, first + 2 * i + 1, first + 2 * i + 2,
+                                 first + 2 * i + 3, 4))
             else:
                 for k in range(count - 2):
                     tri = (first + k, first + k + 1, first + k + 2) if k % 2 == 0 else \

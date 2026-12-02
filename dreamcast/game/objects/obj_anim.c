@@ -22,9 +22,16 @@
 #ifdef _arch_dreamcast
 int obj_draw_upload(ObjRes *r, const char *dir); /* obj_draw.c */
 void obj_draw_release(ObjRes *r);
+#elif defined(__mips__)
+extern int ps1_vfs_load(const char *path, u8 **out, u32 *size);
+extern int ps1_obj_draw_upload(ObjRes *r, const char *id);
+extern void ps1_obj_draw_release(ObjRes *r);
 #endif
 
 int obj_load_file(const char *path, u8 **out, u32 *size) {
+#ifdef __mips__
+    return ps1_vfs_load(path, out, size);
+#else
     FILE *f;
     long n;
     u8 *b;
@@ -61,6 +68,7 @@ int obj_load_file(const char *path, u8 **out, u32 *size) {
     if (size)
         *size = (u32)n;
     return 0;
+#endif
 }
 
 static u16 rd16(const u8 *p) { return (u16)(p[0] | p[1] << 8); }
@@ -111,6 +119,8 @@ int obj_res_load(ObjRes *r, const char *spr_dir, const char *obj_dir, const char
 #ifdef _arch_dreamcast
     snprintf(path, sizeof(path), "%s/%s", spr_dir, id);
     obj_draw_upload(r, path);
+#elif defined(__mips__)
+    ps1_obj_draw_upload(r, id);
 #endif
     return 0;
 }
@@ -118,6 +128,8 @@ int obj_res_load(ObjRes *r, const char *spr_dir, const char *obj_dir, const char
 void obj_res_free(ObjRes *r) {
 #ifdef _arch_dreamcast
     obj_draw_release(r);
+#elif defined(__mips__)
+    ps1_obj_draw_release(r);
 #endif
     free(r->dspr);
     free(r->hbx);

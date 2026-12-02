@@ -1,0 +1,464 @@
+/* P05/P09: PS1 BAC Sprite Atlas, VFS0 loader, and 1:1 Dreamcast obj_draw + ui_draw GPU backend. */
+#pragma GCC optimize("O2")
+#include "render/ps1_spr.hh"
+#include "srbuild.h"
+
+#include <stdint.h>
+#include <string.h>
+#include <psyqo/gpu.hh>
+#include "gpu_chain.hh"
+
+extern "C" {
+#include "player/dcp_player.h"
+#include "objects/obj_internal.h"
+#include "ui/ui_internal.h"
+int ui_debug_sorted(const UiQuad ***out);
+}
+
+extern psyqo::GPU *g_ps1GPU;
+
+namespace {
+
+using namespace sr;
+
+/* 13 disjoint 256x256 4bpp VRAM pages (64x256 words each), conflict-free with:
+ *   FB0/FB1 (0..319, 0..495), BGCH (448..511, 0..255), Stage block cache (768..895, 0..511),
+ *   3D player models (896..1023, 0..255), vcache (896..1023, 256..479). */
+constexpr unsigned kMaxSprPages = 13;
+constexpr uint16_t kPageX[kMaxSprPages] = {320, 384, 512, 576, 640, 704, 320, 384, 448, 512, 576, 640, 704};
+constexpr uint16_t kPageY[kMaxSprPages] = {  0,   0,   0,   0,   0,   0, 256, 256, 256, 256, 256, 256, 256};
+
+/* CLUT slots: rows 499..504 at x=0..319 (6 rows * 20 CLUTs/row = 120 CLUTs; Leaf Storm uses 46). */
+constexpr uint16_t kClutBaseY = 499;
+constexpr unsigned kClutsPerRow = 20;
+
+inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+inline uint32_t le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+inline uint32_t fnv1a(const char *s) {
+    uint32_t h = 2166136261u;
+    for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+    return h;
+}
+inline uint32_t xy(int x, int y) { return ((uint32_t)(uint16_t)(int16_t)y << 16) | (uint32_t)(uint16_t)(int16_t)x; }
+inline uint32_t uv(uint32_t u, uint32_t v) { return ((v & 0xffu) << 8) | (u & 0xffu); }
+inline uint32_t pageAttr(unsigned p) { return (uint32_t)(kPageX[p] / 64u) | (kPageY[p] ? (1u << 4) : 0u); }
+inline uint32_t clutAttr(unsigned c) {
+    const unsigned row = c / kClutsPerRow, col = c % kClutsPerRow;
+    return ((uint32_t)(kClutBaseY + row) << 6) | (uint32_t)col;
+}
+
+struct SprResRec {
+    uint32_t idHash;
+    uint16_t firstImg, numImgs;
+    uint16_t firstAnimClut, numAnims;
+};
+struct SprImgRec {
+    uint8_t page, u, v, w_m1, h_m1, flags;
+    uint16_t clutIdx;
+};
+
+const uint8_t *s_vfs;
+uint32_t s_vfsSz;
+const SprResRec *s_resTab;
+const SprImgRec *s_imgTab;
+const uint16_t *s_animClutTab;
+uint32_t s_numRes, s_numImgs, s_numAnimCluts;
+uint16_t s_gaugeCluts[7];
+bool s_ready;
+
+const SprResRec *findRes(const char *id) {
+    if (!s_ready || !id || !id[0]) return nullptr;
+    const uint32_t h = fnv1a(id);
+    for (uint32_t i = 0; i < s_numRes; i++)
+        if (s_resTab[i].idHash == h) return &s_resTab[i];
+    return nullptr;
+}
+
+/* Emit a textured quad (POLY_FT4, supports arbitrary H/V flip, scale, semi-transparency, color mod). */
+void emitQuadFT4(int otZ, int x0, int y0, int x1, int y1, unsigned pg, unsigned cl,
+                 uint32_t u0, uint32_t v0, uint32_t u1, uint32_t v1, uint32_t bgr, bool semi) {
+    if (x1 <= 0 || x0 >= 320 || y1 <= 0 || y0 >= 240) return;
+    if (otZ < 1) otZ = 1;
+    else if (otZ > 1020) otZ = 1020;
+    uint32_t *p = chainPrim(9, otZ);
+    if (!p) return;
+    const uint32_t cmd = semi ? 0x2E000000u : 0x2C000000u;
+    const uint32_t clutHi = clutAttr(cl) << 16;
+    const uint32_t pageHi = (pageAttr(pg) | (semi ? (0u << 5) : 0u)) << 16;
+    p[0] = cmd | (bgr & 0x00ffffffu);
+    p[1] = xy(x0, y0); p[2] = clutHi | uv(u0, v0);
+    p[3] = xy(x1, y0); p[4] = pageHi | uv(u1, v0);
+    p[5] = xy(x0, y1); p[6] = uv(u0, v1);
+    p[7] = xy(x1, y1); p[8] = uv(u1, v1);
+}
+
+void emitQuadFT4Free(int otZ, const int xs[4], const int ys[4], unsigned pg, unsigned cl,
+                     uint32_t u0, uint32_t v0, uint32_t u1, uint32_t v1, uint32_t bgr, bool semi) {
+    if (otZ < 1) otZ = 1;
+    else if (otZ > 1020) otZ = 1020;
+    uint32_t *p = chainPrim(9, otZ);
+    if (!p) return;
+    const uint32_t cmd = semi ? 0x2E000000u : 0x2C000000u;
+    const uint32_t clutHi = clutAttr(cl) << 16;
+    const uint32_t pageHi = pageAttr(pg) << 16;
+    /* xs/ys order: 0=TL, 1=TR, 2=BR, 3=BL -> PS1 Z-order: 0, 1, 3, 2 */
+    p[0] = cmd | (bgr & 0x00ffffffu);
+    p[1] = xy(xs[0], ys[0]); p[2] = clutHi | uv(u0, v0);
+    p[3] = xy(xs[1], ys[1]); p[4] = pageHi | uv(u1, v0);
+    p[5] = xy(xs[3], ys[3]); p[6] = uv(u0, v1);
+    p[7] = xy(xs[2], ys[2]); p[8] = uv(u1, v1);
+}
+
+void emitTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi) {
+    if (w <= 0 || h <= 0 || x + w <= 0 || x >= 320 || y + h <= 0 || y >= 240) return;
+    if (otZ < 1) otZ = 1;
+    else if (otZ > 1020) otZ = 1020;
+    uint32_t *p = chainPrim(3, otZ);
+    if (!p) return;
+    p[0] = (semi ? 0x62000000u : 0x60000000u) | (bgr & 0x00ffffffu);
+    p[1] = xy(x, y);
+    p[2] = ((uint32_t)(uint16_t)h << 16) | (uint32_t)(uint16_t)w;
+}
+
+/* Exact DS 10-band OT mapping:
+ * BG1=990, OBJ prio3=975, LayerB=960, OBJ prio2=900, 3D=128..890, OBJ prio1=96, LayerA=64, OBJ prio0=48, HUD=1..32 */
+constexpr int kObjPrioZ[4] = {48, 96, 900, 975};
+
+void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, int32_t camX, int32_t camY, bool bac3d) {
+    if (!s || s->hidden || !s->res || !s->res->loaded) return;
+    const DsprImage *img = spr_image(s);
+    if (!img) return;
+    const SprResRec *rr = reinterpret_cast<const SprResRec *>(s->res->atlas);
+    if (!rr) return;
+    const unsigned imIdx = (unsigned)(img - s->res->images);
+    if (imIdx >= rr->numImgs) return;
+    const SprImgRec &ir = s_imgTab[rr->firstImg + imIdx];
+    const unsigned w = (unsigned)ir.w_m1 + 1u;
+    const unsigned h = (unsigned)ir.h_m1 + 1u;
+
+    unsigned cl = ir.clutIdx;
+    if (s->palanim && rr->numAnims) {
+        const int an = obj_palanim_anim(s->palanim);
+        if (an >= 0 && (unsigned)an < rr->numAnims) {
+            const uint16_t ov = s_animClutTab[rr->firstAnimClut + (unsigned)an];
+            if (ov != 0xFFFFu) cl = ov;
+        }
+    }
+
+    const bool hf = (s->flags & SPR_HFLIP) != 0;
+    const bool vf = (((s->flags & SPR_VFLIP) != 0) ^ (vflipExtra != 0));
+    const bool semi = (s->flags & 0x400u) != 0;
+
+    int32_t sx = s->screen ? px : (px - camX);
+    int32_t sy = s->screen ? py : (py - camY);
+    if (s->ppos != nullptr) {
+        sx += (s->ppos[0][0] >> 8);
+        sy += (s->ppos[0][1] >> 8);
+    }
+
+    const int prio = (int)((s->flags >> 17) & 3u);
+    const int order = s->order > 63 ? 63 : (int)s->order;
+    const int otZ = bac3d ? (520 + (order >> 2)) : (kObjPrioZ[prio] + (order >> 3));
+
+    const uint32_t u0 = hf ? (uint32_t)(ir.u + w) : (uint32_t)ir.u;
+    const uint32_t u1 = hf ? (uint32_t)ir.u : (uint32_t)(ir.u + w);
+    const uint32_t v0 = vf ? (uint32_t)(ir.v + h) : (uint32_t)ir.v;
+    const uint32_t v1 = vf ? (uint32_t)ir.v : (uint32_t)(ir.v + h);
+
+    const int x0 = (int)(hf ? (sx - ((int32_t)w - img->origin_x)) : (sx - img->origin_x));
+    const int y0 = (int)(vf ? (sy - ((int32_t)h - img->origin_y)) : (sy - img->origin_y));
+
+    if (s->rotscale) {
+        const u16 a16 = (u16)((u32)s->rot << 8);
+        const int32_t cs = dcp_cos(a16), sn = dcp_sin(a16);
+        const int32_t scx = s->sx, scy = s->sy;
+        const int32_t cx[4] = {x0 - sx, x0 + (int)w - sx, x0 + (int)w - sx, x0 - sx};
+        const int32_t cy[4] = {y0 - sy, y0 - sy, y0 + (int)h - sy, y0 + (int)h - sy};
+        int xs[4], ys[4];
+        for (int k = 0; k < 4; k++) {
+            const int32_t rx = (cx[k] * scx) >> 12;
+            const int32_t ry = (cy[k] * scy) >> 12;
+            xs[k] = (int)(sx + ((rx * cs - ry * sn) >> 12));
+            ys[k] = (int)(sy + ((rx * sn + ry * cs) >> 12));
+        }
+        emitQuadFT4Free(otZ, xs, ys, ir.page, cl, u0, v0, u1, v1, 0x808080u, semi);
+        return;
+    }
+
+    emitQuadFT4(otZ, x0, y0, x0 + (int)w, y0 + (int)h, ir.page, cl, u0, v0, u1, v1, 0x808080u, semi);
+}
+
+void drawObjSpr(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, int32_t camX, int32_t camY, bool bac3d) {
+    if (s->multi != nullptr && s->n_multi > 1) {
+        for (int i = 0; i < s->n_multi; i++)
+            drawObjSprAt(s, s->multi[i][0], s->multi[i][1], vflipExtra, camX, camY, bac3d);
+        return;
+    }
+    drawObjSprAt(s, px, py, vflipExtra, camX, camY, bac3d);
+}
+
+}  // namespace
+
+extern "C" {
+
+int ps1_vfs_owns(const void *p) {
+    if (!s_vfs || !p) return 0;
+    const uintptr_t a = (uintptr_t)p;
+    const uintptr_t lo = (uintptr_t)s_vfs;
+    return (a >= lo && a < lo + s_vfsSz) ? 1 : 0;
+}
+
+int ps1_vfs_load(const char *path, uint8_t **out, uint32_t *size) {
+    if (out) *out = nullptr;
+    if (size) *size = 0;
+    if (!s_vfs || s_vfsSz < 4 || !path) return -1;
+    /* Strip leading "/cd/" or "./" if present */
+    const char *p = path;
+    if (p[0] == '/' && p[1] == 'c' && p[2] == 'd' && p[3] == '/') p += 4;
+    else if (p[0] == '.' && p[1] == '/') p += 2;
+    else if (p[0] == '/') p += 1;
+
+    const uint32_t want = fnv1a(p);
+    const uint32_t cnt = le32(s_vfs);
+    for (uint32_t i = 0; i < cnt; i++) {
+        const uint8_t *e = s_vfs + 4 + i * 12;
+        if (le32(e) == want) {
+            const uint32_t off = le32(e + 4), sz = le32(e + 8);
+            if (off <= s_vfsSz && sz <= s_vfsSz - off) {
+                if (out) *out = const_cast<uint8_t *>(s_vfs + off);
+                if (size) *size = sz;
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
+int ps1_obj_draw_upload(ObjRes *r, const char *id) {
+    if (!r) return 0;
+    r->atlas = const_cast<SprResRec *>(findRes(id));
+    return r->atlas != nullptr ? 1 : 0;
+}
+
+void ps1_obj_draw_release(ObjRes *r) {
+    if (r) r->atlas = nullptr;
+}
+
+int ps1_ui_res_upload(UiRes *r) {
+    if (!r) return 0;
+    r->atlas = const_cast<SprResRec *>(findRes(r->id));
+    return r->atlas != nullptr ? 1 : 0;
+}
+
+void ps1_ui_res_release(UiRes *r) {
+    if (r) r->atlas = nullptr;
+}
+
+}  // extern "C"
+
+namespace sr {
+
+uint32_t ps1SprUpload(const uint8_t *pak, uint32_t size) {
+    s_ready = false;
+    s_vfs = nullptr; s_vfsSz = 0;
+    if (!pak || size < 32 || pak[0] != 'R' || pak[1] != 'P' || pak[2] != 'A' || pak[3] != 'K') return 0;
+    const unsigned n = le16(pak + 6);
+    const uint8_t *sppg = nullptr, *spcl = nullptr;
+    uint32_t sppgSz = 0, spclSz = 0;
+    uint32_t residentEnd = 0;
+    bool hasVfs = false, hasStbl = false;
+
+    for (unsigned i = 0; i < n; i++) {
+        const uint8_t *e = pak + 32 + i * 16;
+        const uint32_t off = le32(e + 4), len = le32(e + 8);
+        if (off > size || len > size - off) return 0;
+        if (memcmp(e, "VFS0", 4) == 0) { hasVfs = true; if (off + len > residentEnd) residentEnd = off + len; }
+        else if (memcmp(e, "STBL", 4) == 0) { hasStbl = true; if (off + len > residentEnd) residentEnd = off + len; }
+        else if (memcmp(e, "SPPG", 4) == 0) { sppg = pak + off; sppgSz = len; }
+        else if (memcmp(e, "SPCL", 4) == 0) { spcl = pak + off; spclSz = len; }
+    }
+    if (!hasVfs || !hasStbl || !sppg || !spcl) return 0;
+
+    /* Upload 4bpp pages (SPPG) to the 13 free VRAM page slots */
+    const unsigned nPages = sppgSz / 32768u;
+    for (unsigned i = 0; i < nPages && i < kMaxSprPages; i++) {
+        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(sppg + i * 32768u),
+                               {.pos = {{.x = (int16_t)kPageX[i], .y = (int16_t)kPageY[i]}},
+                                .size = {{.w = 64, .h = 256}}});
+    }
+    /* Upload 16-color BGR555 CLUTs (SPCL) to rows 499..504 (x=0..319, 20 CLUTs/row) */
+    const unsigned nCluts = spclSz / 32u;
+    for (unsigned i = 0; i < nCluts && i < 120u; i++) {
+        const unsigned row = i / kClutsPerRow, col = i % kClutsPerRow;
+        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(spcl + i * 32u),
+                               {.pos = {{.x = (int16_t)(col * 16u), .y = (int16_t)(kClutBaseY + row)}},
+                                .size = {{.w = 16, .h = 1}}});
+    }
+    return residentEnd;
+}
+
+bool ps1SprBind(const uint8_t *resBuf, uint32_t resEnd) {
+    s_ready = false;
+    s_vfs = nullptr; s_vfsSz = 0;
+    if (!resBuf || resEnd < 32 || resBuf[0] != 'R' || resBuf[1] != 'P' || resBuf[2] != 'A' || resBuf[3] != 'K') return false;
+    const unsigned n = le16(resBuf + 6);
+    const uint8_t *stbl = nullptr;
+    uint32_t stblSz = 0;
+    for (unsigned i = 0; i < n; i++) {
+        const uint8_t *e = resBuf + 32 + i * 16;
+        const uint32_t off = le32(e + 4), len = le32(e + 8);
+        if (memcmp(e, "VFS0", 4) == 0 && off <= resEnd && len <= resEnd - off) {
+            s_vfs = resBuf + off; s_vfsSz = len;
+        } else if (memcmp(e, "STBL", 4) == 0 && off <= resEnd && len <= resEnd - off) {
+            stbl = resBuf + off; stblSz = len;
+        }
+    }
+    if (!s_vfs || !stbl || stblSz < 28) return false;
+    s_numRes = le32(stbl + 0);
+    s_numImgs = le32(stbl + 4);
+    s_numAnimCluts = le32(stbl + 8);
+    for (int k = 0; k < 7; k++) s_gaugeCluts[k] = le16(stbl + 12 + k * 2);
+    s_resTab = reinterpret_cast<const SprResRec *>(stbl + 28);
+    s_imgTab = reinterpret_cast<const SprImgRec *>(s_resTab + s_numRes);
+    s_animClutTab = reinterpret_cast<const uint16_t *>(s_imgTab + s_numImgs);
+    s_ready = true;
+    return true;
+}
+
+void ps1ObjectsDraw(int32_t camX, int32_t camY) {
+    if (!s_ready || !g_obj.hdr) return;
+
+    /* 1. All live stage objects, enemies, gimmicks, effects, decorations */
+    for (Obj *o = g_obj.head; o; o = o->next) {
+        if (!o->used || (o->h.obj_flags & 4)) continue;
+        if (o->has_sprA) drawObjSpr(&o->sprA, o->sprA.x, o->sprA.y, 0, camX, camY, false);
+        const bool is3d = (o->bac3d != 0);
+        if (o->has_spr && !(o->spr.flags & 0x80000u)) {
+            drawObjSpr(&o->spr, o->spr.x, o->spr.y, 0, camX, camY, is3d);
+        }
+        for (int i = 0; i < o->n_xspr; i++) {
+            const ObjSprite *xs = o->xspr[i];
+            if (!xs || !xs->res) continue;
+            drawObjSpr(xs, xs->x, xs->y, 0, camX, camY, false);
+        }
+    }
+
+    /* 2. Boost ribbon trail (EffTrail_Draw: semi-transparent colored quads behind Sonic) */
+    ObjTrailQuad tq[16];
+    const int nq = objects_trail_quads(tq, 16);
+    for (int i = 0; i < nq; i++) {
+        const u16 c = tq[i].bgr555;
+        const uint32_t r = ((c & 0x1fu) * 255u) / 31u;
+        const uint32_t g = (((c >> 5) & 0x1fu) * 255u) / 31u;
+        const uint32_t b = (((c >> 10) & 0x1fu) * 255u) / 31u;
+        uint32_t *p = chainPrim(5, 540);
+        if (!p) break;
+        p[0] = 0x2A000000u | (b << 16) | (g << 8) | r; /* semi-transparent POLY_F4 */
+        /* ObjTrailQuad is already in strip Z-order: 0=node.b, 1=node.a, 2=next.b, 3=next.a */
+        p[1] = xy((tq[i].x[0] >> 8) - camX, (tq[i].y[0] >> 8) - camY);
+        p[2] = xy((tq[i].x[1] >> 8) - camX, (tq[i].y[1] >> 8) - camY);
+        p[3] = xy((tq[i].x[2] >> 8) - camX, (tq[i].y[2] >> 8) - camY);
+        p[4] = xy((tq[i].x[3] >> 8) - camX, (tq[i].y[3] >> 8) - camY);
+    }
+
+    /* 3. Spinning world rings + scattered rings */
+    const ObjSprite *rs = ring_draw_sprite();
+    if (rs) {
+        const int nr = ring_draw_count();
+        for (int i = 0; i < nr; i++) {
+            s32 rx, ry; int vf;
+            if (ring_draw_get(i, &rx, &ry, &vf))
+                drawObjSpr(rs, rx >> 8, ry >> 8, vf, camX, camY, false);
+        }
+    }
+
+    /* 4. Ring pickup sparkles */
+    const int nfx = ring_fx_max();
+    for (int i = 0; i < nfx; i++) {
+        const ObjSprite *fs = nullptr;
+        if (ring_fx_get(i, &fs) && fs)
+            drawObjSpr(fs, fs->x, fs->y, 0, camX, camY, false);
+    }
+}
+
+void ps1UiDraw() {
+    if (!s_ready) return;
+    ui_draw_tr(); /* runs Dreamcast's exact sort_quads() painter's order! */
+    const UiQuad **sorted = nullptr;
+    const int n = ui_debug_sorted(&sorted);
+    /* Push UI quads in reverse (front-to-back) into OT bucket 20:
+     * chainPrim prepends to the bucket head, so i=0 (background) ends up at head (drawn first)
+     * and i=n-1 (foreground) ends up at tail (drawn last) — exact painter's order for any n! */
+    for (int i = n - 1; i >= 0; i--) {
+        const UiQuad *q = sorted[i];
+        if (!q) continue;
+        const int otZ = 20;
+
+        /* UiQuad coordinates are already in 320x240 PS1 screen px (integer, zero float) */
+        const int x0 = (int)q->x;
+        const int y0 = (int)q->y;
+        const int w  = (int)q->w;
+        const int h  = (int)q->h;
+        const uint32_t alpha = (q->argb >> 24) & 0xffu;
+        if (alpha < 8) continue;
+        const bool semi = alpha < 230;
+        const uint32_t r = (q->argb >> 16) & 0xffu;
+        const uint32_t g = (q->argb >> 8) & 0xffu;
+        const uint32_t b = q->argb & 0xffu;
+
+        if (q->tex < 0) {
+            const uint32_t bgr = (b << 16) | (g << 8) | r;
+            emitTileFlat(otZ, x0, y0, w, h, bgr, semi);
+            continue;
+        }
+        if (q->tex == UI_TEX_FACE || q->tex >= UI_RES_COUNT) continue;
+        const UiRes *ur = &g_ui_res[q->tex];
+        const SprResRec *rr = reinterpret_cast<const SprResRec *>(ur->atlas);
+        if (!rr || q->image < 0 || (unsigned)q->image >= rr->numImgs) continue;
+
+        const SprImgRec &ir = s_imgTab[rr->firstImg + (unsigned)q->image];
+        const int iw = (int)ir.w_m1 + 1;
+        const int ih = (int)ir.h_m1 + 1;
+
+        unsigned cl = ir.clutIdx;
+        if (q->variant >= UI_VAR_GAUGE0 && q->variant < UI_VAR_GAUGE0 + 7) {
+            cl = s_gaugeCluts[q->variant - UI_VAR_GAUGE0];
+        }
+
+        /* Sub-rect & flip mapping relative to DC UiImage rect (supports clipped bars/BG pieces + H/V flips) */
+        const UiImage &im = ur->images[q->image];
+        int du0 = (int)q->u0 - im.x;
+        int du1 = (int)q->u1 - im.x;
+        int dv0 = (int)q->v0 - im.y;
+        int dv1 = (int)q->v1 - im.y;
+        if (du0 < 0) du0 = 0; else if (du0 > iw) du0 = iw;
+        if (du1 < 0) du1 = 0; else if (du1 > iw) du1 = iw;
+        if (dv0 < 0) dv0 = 0; else if (dv0 > ih) dv0 = ih;
+        if (dv1 < 0) dv1 = 0; else if (dv1 > ih) dv1 = ih;
+        const uint32_t u0 = (uint32_t)(ir.u + du0);
+        const uint32_t u1 = (uint32_t)(ir.u + du1);
+        const uint32_t v0 = (uint32_t)(ir.v + dv0);
+        const uint32_t v1 = (uint32_t)(ir.v + dv1);
+
+        /* PS1 GPU modulation: 0x80 = 1.0x brightness */
+        const uint32_t mr = (r >> 1), mg = (g >> 1), mb = (b >> 1);
+        const uint32_t mod = (q->variant == UI_VAR_DIM) ? 0x404040u : ((mb << 16) | (mg << 8) | mr);
+        emitQuadFT4(otZ, x0, y0, x0 + w, y0 + h, ir.page, cl, u0, v0, u1, v1, mod, semi);
+    }
+
+    /* Master brightness fade (white/black overlay during Title Card GO! flash & fades) */
+    const s16 br = g_ui_bright_main;
+    if (br != 0) {
+        const uint32_t mag = (uint32_t)(br < 0 ? -br : br);
+        if (mag >= 14) {
+            emitTileFlat(1, 0, 0, 320, 240, br > 0 ? 0xffffffu : 0x000000u, false);
+        } else {
+            const uint32_t v = (mag * 16u) > 255u ? 255u : (mag * 16u);
+            emitTileFlat(1, 0, 0, 320, 240, br > 0 ? ((v << 16) | (v << 8) | v) : 0x000000u, true);
+        }
+    }
+}
+
+}  // namespace sr

@@ -7,6 +7,7 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#include "psyqo/alloc.h"
 
 extern "C" void *__wrap_memcpy(void *dst, const void *src, size_t n) {
     auto *d = (uint8_t *)dst;
@@ -37,4 +38,40 @@ extern "C" void *__wrap_memset(void *dst, int c, size_t n) {
     }
     while (n--) *d++ = b;
     return dst;
+}
+
+extern "C" int ps1_vfs_owns(const void *p) __attribute__((weak));
+
+extern "C" void *malloc(size_t n) { return libc_malloc(n); }
+extern "C" void *calloc(size_t nm, size_t sz) {
+    const size_t tot = nm * sz;
+    void *p = libc_malloc(tot);
+    if (p) __wrap_memset(p, 0, tot);
+    return p;
+}
+extern "C" void *realloc(void *p, size_t n) {
+    if (p && ps1_vfs_owns && ps1_vfs_owns(p)) return nullptr;
+    return libc_realloc(p, n);
+}
+extern "C" void free(void *p) {
+    if (!p) return;
+    if (ps1_vfs_owns && ps1_vfs_owns(p)) return;
+    libc_free(p);
+}
+extern "C" int abs(int x) { return x < 0 ? -x : x; }
+
+/* Small insertion sort (used by ui_draw.c sort_quads on <= 256 pointers) */
+extern "C" void qsort(void *base, size_t nmemb, size_t size, int (*compar)(const void *, const void *)) {
+    uint8_t *b = (uint8_t *)base;
+    uint8_t tmp[64];
+    if (size > sizeof(tmp)) return;
+    for (size_t i = 1; i < nmemb; i++) {
+        __wrap_memcpy(tmp, b + i * size, size);
+        size_t j = i;
+        while (j > 0 && compar(b + (j - 1) * size, tmp) > 0) {
+            __wrap_memcpy(b + j * size, b + (j - 1) * size, size);
+            j--;
+        }
+        __wrap_memcpy(b + j * size, tmp, size);
+    }
 }

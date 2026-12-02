@@ -14,7 +14,7 @@ volatile uint32_t g_srChainWords, g_srChainPrims, g_srChainOverflows, g_srChainW
 
 namespace {
 
-constexpr unsigned kArenaWords = 16 * 1024; /* 64 KiB of GP0 words a frame */
+constexpr unsigned kArenaWords = 12 * 1024; /* 48 KiB of GP0 words a frame (~12,288 words) */
 
 alignas(4) psyqo::Fragments::ChainEntry s_ot[sr::kOtBuckets + 1];
 alignas(4) uint32_t s_arena[kArenaWords];

@@ -1,4 +1,5 @@
-/* P08/P09: Real Sonic Rush C99 gameplay core on PS1 (in-place Z11.PAK binding + 60 Hz sim + trace CRC). */
+/* P08/P09: 1:1 Dreamcast Sonic Rush gameplay core on PS1 (in-place Z11/Z12.PAK binding,
+ * full Dreamcast player/camera/zonefx/objects/ui engines, real BAC sprites, 3D GTE Sonic & Blaze). */
 #include "game/core.hh"
 #include "srbuild.h"
 
@@ -15,13 +16,21 @@
 #include "render/stage.hh"
 
 #if SR_MODEL_BENCH
-#include "game/hud.hh"
-#include "game/stage_objs.hh"
 #include "render/pm1.hh"
+#include "render/ps1_spr.hh"
 #endif
 
 extern "C" {
 #include "player/dcp_player.h"
+#if SR_MODEL_BENCH
+#include "camera/camera.h"
+#include "zonefx/zonefx.h"
+#include "objects/objects.h"
+#include "objects/obj_internal.h"
+#include "ui/ui.h"
+#include "engine/input.h"
+extern s32 g_cam_x_px, g_cam_y_px;
+#endif
 }
 
 namespace sr {
@@ -72,7 +81,6 @@ uint32_t crc32Update(uint32_t crc, uint32_t word) {
     return crc;
 }
 
-/* RPAK section lookup */
 const uint8_t *rpakSec(const uint8_t *pak, uint32_t pakSize, const char *tag, uint32_t *outLen) {
     if (!pak || pakSize < 32 || pak[0] != 'R' || pak[1] != 'P' || pak[2] != 'A' || pak[3] != 'K') return nullptr;
     const uint32_t n = le16(pak + 6);
@@ -89,24 +97,20 @@ const uint8_t *rpakSec(const uint8_t *pak, uint32_t pakSize, const char *tag, ui
     return nullptr;
 }
 
-/* Synthetic rlvl_header_t populated from Z11.PAK's INFO section so rlvl_map_t works in-place! */
-rlvl_header_t s_hdr;
+rlvl_header_t *s_hdr;
 rlvl_map_t s_map;
 DcPlayer s_player;
 StagePack s_stage;
-bool s_ready, s_hasStage, s_hasModel;
+bool s_ready, s_hasStage, s_hasModel, s_hasObj, s_hasUi;
 int32_t s_camX, s_camY;
 uint32_t s_crc;
 uint16_t s_prevButtons;
-bool s_paused;
-uint32_t s_goalTicks;
-uint32_t s_animPhase;
-int s_facing = 1; /* +1 right, -1 left */
-int s_chara = 0;  /* 0 = Sonic, 1 = Blaze */
+uint32_t s_prevInButtons;
+bool s_userInputSeen;
+int s_chara = 0;
 const char *s_stageName = "z11";
 
-/* Scripted deterministic input pattern for P08 console vs host bit-exact parity (first 600 ticks):
- * hold Right throughout, jump on ticks 60..75, boost on ticks 140..220, jump on ticks 260..275. */
+/* Scripted deterministic input pattern for P08 console vs host parity (first 600 ticks). */
 uint16_t scriptedKeys(uint32_t tick) {
     uint16_t k = DCP_KEY_RIGHT;
     if ((tick >= 60 && tick < 75) || (tick >= 260 && tick < 275) || (tick >= 420 && tick < 435)) k |= DCP_KEY_A;
@@ -116,54 +120,119 @@ uint16_t scriptedKeys(uint32_t tick) {
 
 uint16_t mapPs1Pad(uint32_t pad) {
     /* psyqo::AdvancedPad::Button bit positions:
-     * 0:Select 3:Start 4:Up 5:Right 6:Down 7:Left 12:Triangle 13:Circle 14:Cross 15:Square */
+     * 0:Select 3:Start 4:Up 5:Right 6:Down 7:Left 8:L2 9:R2 10:L1 11:R1 12:Tri 13:Cir 14:Cross 15:Sq */
     uint16_t k = 0;
-    if (pad & (1u << 4)) k |= DCP_KEY_UP;
-    if (pad & (1u << 5)) k |= DCP_KEY_RIGHT;
-    if (pad & (1u << 6)) k |= DCP_KEY_DOWN;
-    if (pad & (1u << 7)) k |= DCP_KEY_LEFT;
+    if (pad & (1u << 4))  k |= DCP_KEY_UP;
+    if (pad & (1u << 5))  k |= DCP_KEY_RIGHT;
+    if (pad & (1u << 6))  k |= DCP_KEY_DOWN;
+    if (pad & (1u << 7))  k |= DCP_KEY_LEFT;
     if (pad & (1u << 14)) k |= DCP_KEY_A;      /* Cross = Jump */
-    if (pad & (1u << 15)) k |= DCP_KEY_Y;      /* Square = Boost */
-    if (pad & (1u << 13)) k |= DCP_KEY_B;      /* Circle = Trick/Spin */
-    if (pad & (1u << 12)) k |= DCP_KEY_X;      /* Triangle = Action */
-    if (pad & (1u << 3)) k |= DCP_KEY_START;
+    if (pad & (1u << 13)) k |= DCP_KEY_B;      /* Circle = Trick / Spin */
+    if (pad & (1u << 15)) k |= DCP_KEY_X;      /* Square = Boost (DS X = Boost!) */
+    if (pad & (1u << 12)) k |= DCP_KEY_Y;      /* Triangle = Alt (DS Y) */
+    if (pad & (1u << 11)) k |= DCP_KEY_R;      /* R1 = Trick Shoulder */
+    if (pad & (1u << 10)) k |= DCP_KEY_L;      /* L1 = Shoulder */
+    if (pad & (1u << 3))  k |= DCP_KEY_START;
     return k;
 }
 
-bool bindStageFromRpak(const uint8_t *pak, uint32_t pakSize) {
-    uint32_t infoLen = 0, objLen = 0;
-    const uint8_t *info = rpakSec(pak, pakSize, "INFO", &infoLen);
-    const uint8_t *blks = rpakSec(pak, pakSize, "BLKS", nullptr);
-    const uint8_t *laya = rpakSec(pak, pakSize, "LAYA", nullptr);
-    const uint8_t *layb = rpakSec(pak, pakSize, "LAYB", nullptr);
-    const uint8_t *colh = rpakSec(pak, pakSize, "COLH", nullptr);
-    const uint8_t *colw = rpakSec(pak, pakSize, "COLW", nullptr);
-    const uint8_t *cola = rpakSec(pak, pakSize, "COLA", nullptr);
-    const uint8_t *colx = rpakSec(pak, pakSize, "COLX", nullptr);
-    if (!info || infoLen < 36 || !blks || !laya || !layb || !colh || !colw || !cola || !colx) return false;
+#if SR_MODEL_BENCH
+uint32_t mapPs1ToInputState(uint32_t pad) {
+    uint32_t b = 0;
+    if (pad & (1u << 4))  b |= IN_UP;
+    if (pad & (1u << 5))  b |= IN_RIGHT;
+    if (pad & (1u << 6))  b |= IN_DOWN;
+    if (pad & (1u << 7))  b |= IN_LEFT;
+    if (pad & (1u << 14)) b |= IN_JUMP;
+    if (pad & (1u << 13)) b |= IN_TRICK;
+    if (pad & (1u << 15)) b |= IN_BOOST;
+    if (pad & (1u << 12)) b |= IN_ALT;
+    if (pad & (1u << 11)) b |= IN_R;
+    if (pad & (1u << 10)) b |= IN_L;
+    if (pad & (1u << 3))  b |= IN_START;
+    return b;
+}
 
-    memset(&s_hdr, 0, sizeof(s_hdr));
-    s_hdr.magic = RLVL_MAGIC;
-    s_hdr.version = RLVL_VERSION;
-    s_hdr.header_size = sizeof(rlvl_header_t);
-    s_hdr.stage = info[0];
-    s_hdr.zone = info[1];
-    s_hdr.act = info[2];
-    s_hdr.flags = info[3];
-    s_hdr.width_blocks = le16(info + 4);
-    s_hdr.height_blocks = le16(info + 6);
-    s_hdr.num_blocks = le16(info + 8);
-    s_hdr.num_chars = le16(info + 10);
-    s_hdr.region_cols = le16(info + 12);
-    s_hdr.region_rows = le16(info + 14);
-    s_hdr.num_objects = le16(info + 20);
-    s_hdr.num_rings = le16(info + 22);
-    s_hdr.num_decor = le16(info + 24);
+static int s_goalHeld = -1;
+static void storyGoalHook(void *, DcPlayer *w, void *ring) {
+    if (w->pf & 0x200000u) return;
+    dcp_reset_gimmick_state(w);
+    w->gimmick = ring;
+    w->pf2 |= 0x30u;
+    w->pf |= 0x200000u | 0x400000u | 0x1000000u;
+    w->obj_flags |= 2u;
+    s_goalHeld = (int)((w->held & 0xc03u) | (w->grav_rot ? 0x20u : 0x10u));
+    w->tension_max = 0;
+    w->invinc = 0;
+}
+#endif
+
+/* Bind rlvl_header_t (allocated BEFORE pak in PackArena so all section offsets are positive!) in-place! */
+bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize) {
+    uint32_t infoLen = 0, blksLen = 0, layaLen = 0, laybLen = 0;
+    uint32_t colhLen = 0, colwLen = 0, colaLen = 0, colxLen = 0, spltLen = 0;
+    uint32_t objLen = 0, objrLen = 0, rngLen = 0, rngrLen = 0, decLen = 0, decrLen = 0;
+    const uint8_t *info = rpakSec(pak, pakSize, "INFO", &infoLen);
+    const uint8_t *blks = rpakSec(pak, pakSize, "BLKS", &blksLen);
+    const uint8_t *laya = rpakSec(pak, pakSize, "LAYA", &layaLen);
+    const uint8_t *layb = rpakSec(pak, pakSize, "LAYB", &laybLen);
+    const uint8_t *colh = rpakSec(pak, pakSize, "COLH", &colhLen);
+    const uint8_t *colw = rpakSec(pak, pakSize, "COLW", &colwLen);
+    const uint8_t *cola = rpakSec(pak, pakSize, "COLA", &colaLen);
+    const uint8_t *colx = rpakSec(pak, pakSize, "COLX", &colxLen);
+    const uint8_t *splt = rpakSec(pak, pakSize, "SPLT", &spltLen);
+    const uint8_t *objs = rpakSec(pak, pakSize, "OBJS", &objLen);
+    const uint8_t *objr = rpakSec(pak, pakSize, "OBJR", &objrLen);
+    const uint8_t *rngs = rpakSec(pak, pakSize, "RNGS", &rngLen);
+    const uint8_t *rngr = rpakSec(pak, pakSize, "RNGR", &rngrLen);
+    const uint8_t *deco = rpakSec(pak, pakSize, "DECO", &decLen);
+    const uint8_t *decr = rpakSec(pak, pakSize, "DECR", &decrLen);
+    if (!hdr || !info || infoLen < 36 || !blks || !laya || !layb || !colh || !colw || !cola || !colx) return false;
+
+    const uint8_t *base = reinterpret_cast<const uint8_t *>(hdr);
+    memset(hdr, 0, sizeof(*hdr));
+    hdr->magic = RLVL_MAGIC;
+    hdr->version = RLVL_VERSION;
+    hdr->header_size = sizeof(*hdr);
+    hdr->stage = info[0];
+    hdr->zone = info[1];
+    hdr->act = info[2];
+    hdr->flags = info[3];
+    hdr->width_blocks = le16(info + 4);
+    hdr->height_blocks = le16(info + 6);
+    hdr->num_blocks = le16(info + 8);
+    hdr->num_chars = le16(info + 10);
+    hdr->region_cols = info[12];
+    hdr->region_rows = info[13];
+    hdr->num_objects = le32(info + 16);
+    hdr->num_rings = le32(info + 20);
+    hdr->num_decor = le32(info + 24);
+
+    auto setSec = [&](int id, const uint8_t *ptr, uint32_t len) {
+        if (ptr && len && ptr >= base) {
+            hdr->sec[id].offset = (uint32_t)(ptr - base);
+            hdr->sec[id].size = len;
+        }
+    };
+    setSec(RLVL_SEC_BLOCKS, blks, blksLen);
+    setSec(RLVL_SEC_LAYER_A, laya + 4, layaLen > 4 ? layaLen - 4 : 0);
+    setSec(RLVL_SEC_LAYER_B, layb + 4, laybLen > 4 ? laybLen - 4 : 0);
+    setSec(RLVL_SEC_COLL_HEIGHT, colh, colhLen);
+    setSec(RLVL_SEC_COLL_WIDTH, colw, colwLen);
+    setSec(RLVL_SEC_COLL_ANGLE, cola, colaLen);
+    setSec(RLVL_SEC_COLL_ATTR, colx, colxLen);
+    setSec(RLVL_SEC_SPLIT, splt, spltLen);
+    setSec(RLVL_SEC_OBJECTS, objs, objLen);
+    setSec(RLVL_SEC_OBJ_REGION, objr, objrLen);
+    setSec(RLVL_SEC_RINGS, rngs, rngLen);
+    setSec(RLVL_SEC_RING_REGION, rngr, rngrLen);
+    setSec(RLVL_SEC_DECOR, deco, decLen);
+    setSec(RLVL_SEC_DECOR_REGION, decr, decrLen);
+    s_hdr = hdr;
 
     memset(&s_map, 0, sizeof(s_map));
-    s_map.hdr = &s_hdr;
+    s_map.hdr = hdr;
     s_map.blocks = reinterpret_cast<const uint16_t *>(blks);
-    /* LAYA and LAYB carry a 4-byte (u16 w, u16 h) DS .a/.b header before the block grid! */
     s_map.layer[0] = reinterpret_cast<const uint16_t *>(laya + 4);
     s_map.layer[1] = reinterpret_cast<const uint16_t *>(layb + 4);
     s_map.height = reinterpret_cast<const int8_t *>(colh);
@@ -172,22 +241,22 @@ bool bindStageFromRpak(const uint8_t *pak, uint32_t pakSize) {
     s_map.attr = colx;
     s_map.left = 0;
     s_map.top = 0;
-    s_map.right = (int32_t)s_hdr.width_blocks * RLVL_BLOCK_PX;
-    s_map.bottom = (int32_t)s_hdr.height_blocks * RLVL_BLOCK_PX;
+    s_map.right = (int32_t)hdr->width_blocks * RLVL_BLOCK_PX;
+    s_map.bottom = (int32_t)hdr->height_blocks * RLVL_BLOCK_PX;
 
     dcp_bind_map(&s_map);
     memset(&g_dcp_world, 0, sizeof(g_dcp_world));
-    g_dcp_world.zone = s_hdr.zone;
-    g_dcp_world.act = s_hdr.act;
+    g_dcp_world.zone = hdr->zone;
+    g_dcp_world.act = hdr->act;
     g_dcp_world.mode = 0;
     g_dcp_world.flags = 1 | 0x20;
     g_dcp_world.objmgr = 0x18;
+    g_dcp_world.lives = 3;
     g_dcp_world.map_right = s_map.right;
     g_dcp_world.death_y = s_map.bottom;
     g_dcp_world.timescale = 0x100;
 
     int32_t sx = 128, sy = 768;
-    const uint8_t *objs = rpakSec(pak, pakSize, "OBJS", &objLen);
     if (objs) {
         const uint32_t cnt = objLen / 12u;
         for (uint32_t i = 0; i < cnt; i++) {
@@ -199,56 +268,51 @@ bool bindStageFromRpak(const uint8_t *pak, uint32_t pakSize) {
             }
         }
     }
-    uint32_t rngLen = 0;
-    const uint8_t *rngs = rpakSec(pak, pakSize, "RNGS", &rngLen);
-#if SR_MODEL_BENCH
-    stageObjsBind(rngs, rngLen, objs, objLen);
-#else
-    (void)rngs; (void)rngLen;
-#endif
     g_dcp_world.check_x = sx;
     g_dcp_world.check_y = sy;
+    memset(&s_player, 0, sizeof(s_player));
     dcp_player_create(&s_player, s_chara, 0, sx, sy);
+#if SR_TEST
     s_player.rings = 10;
-#if !SR_TEST
-    s_player.tension = 150;
 #endif
     s_camX = sx - 120;
     s_camY = sy - 140;
     if (s_camX < 0) s_camX = 0;
     if (s_camY < 0) s_camY = 0;
-    s_paused = false;
-    s_goalTicks = 0;
-    s_animPhase = 0;
-    s_facing = 1;
+    s_userInputSeen = false;
     return true;
 }
 
 }  // namespace
 
 bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
-    s_ready = s_hasStage = s_hasModel = false;
+    s_ready = s_hasStage = s_hasModel = s_hasObj = s_hasUi = false;
     g_srCoreOk = 0; g_srCoreVcacheOk = 0; g_srCoreTick = 0; g_srCoreSimLines = 0; g_srCoreSimMax = 0;
     s_crc = 0xffffffffu;
     s_prevButtons = 0;
-    if (!ftb || !cd) return false;
+    s_prevInButtons = 0;
+    if (!ftb || !cd || files > 20) return false;
 
-    /* 1. Read TRIG.BIN, PHYS.BIN, Z11.PAK (and optional M06.PAK) BEFORE any VRAM uploads. */
+    /* Copy FILES.TBL out of PoolArena before PoolArena is reset/overwritten by LSSPR.PAK! */
+    uint8_t ftbCopy[16 + 20 * 12];
+    memcpy(ftbCopy, ftb, 16u + files * 12u);
+    ftb = ftbCopy;
+
     uint32_t lba = 0, sz = 0;
     if (g_arena[kArPack].room() == 0) arenaInit();
     g_arena[kArPack].reset();
     g_arena[kArPool].reset();
 
-    if (!ftbFind(ftb, files, "TRIG.BIN", &lba, &sz) || sz < 16640) { printf("SRUSH core: TRIG fail sz=%u\n", (unsigned)sz); return false; }
+    /* 1. Read TRIG.BIN, PHYS.BIN, and stage PAK (with rlvl_header_t placed right before it in PackArena). */
+    if (!ftbFind(ftb, files, "TRIG.BIN", &lba, &sz) || sz < 16640) { printf("SRUSH core: TRIG fail\n"); return false; }
     uint8_t *trigBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
-    if (!trigBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, trigBuf)) { printf("SRUSH core: TRIG read fail\n"); return false; }
+    if (!trigBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, trigBuf)) { printf("SRUSH core: TRIG read\n"); return false; }
 
     if (!ftbFind(ftb, files, "PHYS.BIN", &lba, &sz) || sz < 64) { printf("SRUSH core: PHYS fail\n"); return false; }
     uint8_t *physBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
-    if (!physBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, physBuf)) { printf("SRUSH core: PHYS read fail\n"); return false; }
+    if (!physBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, physBuf)) { printf("SRUSH core: PHYS read\n"); return false; }
     const uint32_t physSz = sz;
 
-    /* Detect character (Blaze if BLZ.PAK or BLZ.TAG present) and stage (Z11.PAK or Z12.PAK). */
     s_chara = (ftbFind(ftb, files, "BLZ.PAK", &lba, &sz) || ftbFind(ftb, files, "BLZ.TAG", &lba, &sz)) ? 1 : 0;
     const char *pakFile = "Z11.PAK";
     s_stageName = "z11";
@@ -257,35 +321,98 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         s_stageName = "z12";
         if (!ftbFind(ftb, files, pakFile, &lba, &sz)) { printf("SRUSH core: stage PAK missing\n"); return false; }
     }
-    if (sz < 32) { printf("SRUSH core: stage PAK fail\n"); return false; }
-    uint8_t *z11Buf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
-    if (!z11Buf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, z11Buf)) { printf("SRUSH core: stage read fail\n"); return false; }
-    const uint32_t z11Sz = sz;
+    rlvl_header_t *hdrBuf = reinterpret_cast<rlvl_header_t *>(g_arena[kArPack].alloc(sizeof(rlvl_header_t), 64));
+    uint8_t *stgBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
+    if (!hdrBuf || !stgBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, stgBuf)) {
+        printf("SRUSH core: stage read fail\n"); return false;
+    }
+    const uint32_t stgSz = sz;
 
 #if SR_MODEL_BENCH
-    uint8_t *m06Buf = nullptr;
-    uint32_t m06Sz = 0;
+    /* 2. Read LSSPR.PAK into PoolArena, upload 4bpp pages/CLUTs to VRAM, copy its ~61 KiB resident VFS0+STBL
+     *    into PackArena's remaining room, then reset PoolArena for SON.PAK / BLZ.PAK! */
+    bool sprOk = false;
+    if (ftbFind(ftb, files, "LSSPR.PAK", &lba, &sz) && sz >= 32) {
+        uint8_t *sprTmp = g_arena[kArPool].alloc((sz + 2047u) & ~2047u, 64);
+        if (sprTmp && sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, sprTmp)) {
+            const uint32_t resEnd = ps1SprUpload(sprTmp, sz);
+            if (resEnd > 0 && resEnd <= g_arena[kArPack].room()) {
+                uint8_t *sprRes = g_arena[kArPack].alloc(resEnd, 64);
+                if (sprRes) {
+                    memcpy(sprRes, sprTmp, resEnd);
+                    sprOk = ps1SprBind(sprRes, resEnd);
+                }
+            }
+        }
+        g_arena[kArPool].reset();
+    }
+
+    uint8_t *modBuf = nullptr;
+    uint32_t modSz = 0;
     const char *modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
     if (!ftbFind(ftb, files, modFile, &lba, &sz)) modFile = "M06.PAK";
     if (ftbFind(ftb, files, modFile, &lba, &sz) && sz >= 32) {
-        m06Buf = g_arena[kArPool].alloc((sz + 2047u) & ~2047u, 64);
-        if (m06Buf && sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, m06Buf)) m06Sz = sz;
+        modBuf = g_arena[kArPool].alloc((sz + 2047u) & ~2047u, 64);
+        if (modBuf && sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, modBuf)) modSz = sz;
     }
 #endif
 
-    /* 2. Bind player trig/physics + stage collision in-place! */
+    /* 3. Bind player trig/physics + stage collision in-place! */
     const s16 *trig = reinterpret_cast<const s16 *>(trigBuf);
     dcp_set_trig(trig, trig + 8192);
     if (dcp_set_physics(physBuf, physSz) != 2) return false;
-    if (!bindStageFromRpak(z11Buf, z11Sz)) return false;
+    if (!bindStageFromRpak(hdrBuf, stgBuf, stgSz)) return false;
 
-    /* 3. Upload stage VRAM + optional 3D character model VRAM + run vcache L2 self-test. */
-    if (stageParse(s_stage, z11Buf, z11Sz) && stageUpload(s_stage)) s_hasStage = true;
+    /* 4. Upload stage VRAM + 3D player model VRAM + init Dreamcast objects, camera, zonefx, UI! */
+    if (stageParse(s_stage, stgBuf, stgSz) && stageUpload(s_stage)) s_hasStage = true;
 #if SR_MODEL_BENCH
-    if (m06Buf && m06Sz && pm1Load(m06Buf, m06Sz)) {
+    if (modBuf && modSz && pm1Load(modBuf, modSz)) {
         pm1SetVramBase(896, 0, 2, 505);
         pm1Upload();
+        pm1PlayerAttach(&s_player);
         s_hasModel = true;
+    }
+    if (sprOk) {
+        objects_set_paths("/cd/objects", "/cd/sprites");
+        ui_set_paths("/cd/ui", "/cd/sprites");
+        /* Exact Dreamcast main.c init order: objects_init -> ui_stage_start -> camera_create!
+         * (objects_init resets g_obj_camera, so camera_create MUST run after it!) */
+        s_hasObj = (objects_init(&s_map, reinterpret_cast<const uint8_t *>(s_hdr)) == 0);
+        if (s_hasObj) {
+            objects_add_player(&s_player);
+            objects_set_view_count(3);
+            objects_respawn_view();
+            objects_set_player_anim_done(s_hasModel ? 0 : 1);
+            objects_set_model_sprites(1);
+            g_obj_hooks.goal = storyGoalHook;
+        }
+        s_hasUi = (ui_init() == 0);
+        if (s_hasUi) {
+            ui_hud_layout(1, 16, 12, 304, 228);
+            ui_bind_player(&s_player);
+            g_ui_game.language = 1; /* English */
+            g_ui_game.difficulty = 1;
+            g_ui_game.save_lives[0] = g_ui_game.save_lives[1] = 3;
+            g_ui_game.save_progress[0] = g_ui_game.save_progress[1] = 0xffff;
+            ui_stage_start(g_dcp_world.zone, g_dcp_world.act, s_chara);
+        }
+        camera_create(reinterpret_cast<const uint8_t *>(s_hdr), &s_player, g_dcp_world.zone, g_dcp_world.act);
+        camera_apply();
+        if (s_hasObj) {
+            s32 vx = 0, vy = 0, px2 = 0, py2 = 0;
+            camera_get_view(&vx, &vy);
+            camera_get_partner_view(&px2, &py2);
+            objects_set_view(0, camera_layer(0)->x, camera_layer(0)->y);
+            objects_set_view(1, px2, py2);
+            objects_set_view(2, vx, vy);
+        }
+        s_camX = g_cam_x_px - 32;
+        s_camY = g_cam_y_px - 24;
+        if (s_camX < 0) s_camX = 0;
+        if (s_camX > s_map.right - 320) s_camX = s_map.right - 320;
+        if (s_camY < 0) s_camY = 0;
+        if (s_camY > s_map.bottom - 240) s_camY = s_map.bottom - 240;
+        ui_set_camera(s_camX, s_camY);
     }
 #endif
     if (vcacheSelfTest()) g_srCoreVcacheOk = 1;
@@ -294,8 +421,9 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     g_srCoreOk = 1;
     g_srCoreX = s_player.x;
     g_srCoreY = s_player.y;
-    printf("SRUSH core: %s/%s bound %ux%u start (%d,%d) vcache %u\n", s_stageName, s_chara ? "blz" : "son",
-           (unsigned)s_hdr.width_blocks, (unsigned)s_hdr.height_blocks, (int)(s_player.x >> 8), (int)(s_player.y >> 8),
+    printf("SRUSH core: %s/%s bound %ux%u start (%d,%d) mod=%d obj=%d ui=%d vcache=%u\n",
+           s_stageName, s_chara ? "blz" : "son", (unsigned)s_hdr->width_blocks, (unsigned)s_hdr->height_blocks,
+           (int)(s_player.x >> 8), (int)(s_player.y >> 8), (int)s_hasModel, (int)s_hasObj, (int)s_hasUi,
            (unsigned)g_srCoreVcacheOk);
     return true;
 }
@@ -310,31 +438,69 @@ void coreTick(uint32_t padButtons) {
     keys = scriptedKeys(tick);
 #else
     keys = mapPs1Pad(padButtons);
-    if (keys == 0 && tick < 600) keys = scriptedKeys(tick); /* auto-run demo when no pad pressed */
+    if (keys != 0) s_userInputSeen = true;
+    if (!s_userInputSeen && tick < 600) keys = scriptedKeys(tick);
 #endif
     const uint16_t pressed = (uint16_t)(keys & (uint16_t)~s_prevButtons);
     const uint16_t released = (uint16_t)(s_prevButtons & (uint16_t)~keys);
     s_prevButtons = keys;
 
 #if SR_MODEL_BENCH
-    if (pressed & DCP_KEY_START) s_paused = !s_paused;
-    if (s_paused) return;
-    if (stageObjsState().goalReached) {
-        s_goalTicks++;
-        return;
+    InputState in{};
+    in.held = mapPs1ToInputState(padButtons);
+    if (!s_userInputSeen && tick < 600) {
+        if (keys & DCP_KEY_RIGHT) in.held |= IN_RIGHT;
+        if (keys & DCP_KEY_A)     in.held |= IN_JUMP;
+        if (keys & DCP_KEY_Y)     in.held |= IN_BOOST;
     }
-#endif
+    in.pressed = in.held & ~s_prevInButtons;
+    in.released = s_prevInButtons & ~in.held;
+    s_prevInButtons = in.held;
 
+    if (s_hasUi) ui_update(&in, &s_player);
+    const bool frozen = s_hasUi && (ui_is_paused() || ui_world_frozen());
+    if (!frozen) {
+        if (s_hasObj) {
+            camera_update();
+            s32 vx = 0, vy = 0, px2 = 0, py2 = 0;
+            camera_get_view(&vx, &vy);
+            camera_get_partner_view(&px2, &py2);
+            objects_set_view(0, camera_layer(0)->x, camera_layer(0)->y);
+            objects_set_view(1, px2, py2);
+            objects_set_view(2, vx, vy);
+            objects_frame_begin();
+        }
+        uint16_t pKeys = keys, pPr = pressed, pRl = released;
+        if (s_goalHeld >= 0 && (s_player.pf & 0x200000u)) {
+            pKeys = (uint16_t)s_goalHeld;
+            pPr = pRl = 0;
+        }
+        dcp_player_frame(&s_player, pKeys, pPr, pRl);
+        if (s_hasObj) camera_player_last(&s_player);
+        if (s_hasModel) {
+            s32 tsp = 0x1000;
+            if (s_hasUi) ui_titlecard_player_draw(&tsp, nullptr, nullptr, nullptr, nullptr, nullptr);
+            pm1PlayerSetSlotSpeed(tsp);
+            pm1PlayerStep(&s_player, 0);
+        }
+        if (s_hasObj) {
+            objects_update(&s_player);
+            camera_frame_end();
+            camera_apply();
+            s_camX = g_cam_x_px - 32;
+            s_camY = g_cam_y_px - 24;
+            if (s_camX < 0) s_camX = 0;
+            if (s_camX > s_map.right - 320) s_camX = s_map.right - 320;
+            if (s_camY < 0) s_camY = 0;
+            if (s_camY > s_map.bottom - 240) s_camY = s_map.bottom - 240;
+            ui_set_camera(s_camX, s_camY);
+        }
+    } else {
+        if (s_hasModel) pm1PlayerStep(&s_player, 1);
+    }
+    if (s_hasUi) ui_post_update(&s_player);
+#else
     dcp_player_frame(&s_player, keys, pressed, released);
-#if SR_MODEL_BENCH
-    stageObjsTick(&s_player, tick);
-    if (s_player.vel_x > 16 || s_player.gnd_vel > 16) s_facing = 1;
-    else if (s_player.vel_x < -16 || s_player.gnd_vel < -16) s_facing = -1;
-    const int32_t absSpd = s_player.gnd_vel >= 0 ? s_player.gnd_vel : -s_player.gnd_vel;
-    s_animPhase += (uint32_t)(1 + (absSpd >> 9));
-#endif
-
-    /* Smooth integer camera tracking Sonic within map bounds (DcPlayer x/y are Q24.8). */
     const int32_t targetX = (s_player.x >> 8) - 120;
     const int32_t targetY = (s_player.y >> 8) - 140;
     s_camX += (targetX - s_camX) >> 2;
@@ -345,6 +511,7 @@ void coreTick(uint32_t padButtons) {
     if (s_camX > maxX) s_camX = maxX;
     if (s_camY < 0) s_camY = 0;
     if (s_camY > maxY) s_camY = maxY;
+#endif
 
     /* Update rolling CRC-32 trace state. */
     uint32_t c = s_crc;
@@ -378,56 +545,15 @@ void coreTick(uint32_t padButtons) {
 
 bool coreDraw() {
     if (!s_ready || !s_hasStage) return false;
-    stageDraw(s_stage, s_camX, s_camY, 0);
+    stageDraw(s_stage, s_camX, s_camY, g_srCoreTick);
 #if SR_MODEL_BENCH
-    stageObjsDraw(s_camX, s_camY, g_srCoreTick);
-    if (s_hasModel) {
-        const int sx = (s_player.x >> 8) - s_camX - 160;
-        const int sy = (s_player.y >> 8) - s_camY - 120 - 12;
-        /* Turn Sonic to face his running direction (+75 deg right / -75 deg left) and tilt with slope! */
-        const int32_t yawSin = s_facing >= 0 ? 3956 : -3956; /* sin(+-75 deg) in Q12 */
-        const int32_t yawCos = 1060;                         /* cos(75 deg) in Q12 */
-        const u16 a16 = (u16)((u32)s_player.angle << 8);
-        const int32_t rollSin = -dcp_sin(a16);
-        const int32_t rollCos = dcp_cos(a16);
-        pm1DrawModelEx(0, s_animPhase, sx, sy, 14, yawSin, yawCos, rollSin, rollCos);
-    }
-    HudState hs{};
-    hs.score = stageObjsState().score;
-    hs.tick = g_srCoreTick;
-    hs.rings = s_player.rings;
-    hs.tension = s_player.tension;
-    hs.lives = 3;
-    hs.act = s_hdr.act;
-    hs.chara = s_player.chara;
-    hs.boosting = (s_player.pf & 0x80u) != 0;
-    hs.paused = s_paused;
-    hs.goalReached = stageObjsState().goalReached;
-    hs.goalTicks = s_goalTicks;
-    hudEmitOT(hs);
+    if (s_hasObj) ps1ObjectsDraw(s_camX, s_camY);
+    if (s_hasModel) pm1PlayerDraw(&s_player, s_camX, s_camY);
+    if (s_hasUi) ps1UiDraw();
 #endif
     return true;
 }
 
-void corePrintHud(psyqo::GPU &gpu, psyqo::FontBase &font) {
-#if SR_MODEL_BENCH
-    if (!s_ready) return;
-    HudState hs{};
-    hs.score = stageObjsState().score;
-    hs.tick = g_srCoreTick;
-    hs.rings = s_player.rings;
-    hs.tension = s_player.tension;
-    hs.lives = 3;
-    hs.act = s_hdr.act;
-    hs.chara = s_player.chara;
-    hs.boosting = (s_player.pf & 0x80u) != 0;
-    hs.paused = s_paused;
-    hs.goalReached = stageObjsState().goalReached;
-    hs.goalTicks = s_goalTicks;
-    hudPrintText(hs, gpu, font);
-#else
-    (void)gpu; (void)font;
-#endif
-}
+void corePrintHud(psyqo::GPU &, psyqo::FontBase &) {}
 
 }  // namespace sr

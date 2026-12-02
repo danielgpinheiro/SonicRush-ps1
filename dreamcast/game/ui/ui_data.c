@@ -24,7 +24,14 @@ int g_ui_screen;
 char g_ui_dir[96] = "/cd/ui";
 char g_ui_sprite_dir[96] = "/cd/sprites";
 
+#ifdef __mips__
+extern int ps1_vfs_load(const char *path, u8 **out, u32 *size);
+#endif
+
 int ui_load_file(const char *path, u8 **out, u32 *size) {
+#ifdef __mips__
+    return ps1_vfs_load(path, out, size);
+#else
     FILE *f;
     long n;
     u8 *b;
@@ -64,6 +71,7 @@ int ui_load_file(const char *path, u8 **out, u32 *size) {
     *out = b;
     *size = (u32)n;
     return 0;
+#endif
 }
 
 /* ------------------------------------------------------------- uidata.bin */
@@ -189,6 +197,7 @@ int ui_res_load_dir(int idx, const char *dir, const char *id) {
     r->images = (const UiImage *)(b + 16 + 4 * r->n_pages);
     r->anims = (const UiAnim *)((const u8 *)r->images + 16 * r->n_images);
     r->frames = (const UiFrame *)((const u8 *)r->anims + 12 * r->n_anims);
+#ifndef __mips__
     /* paletted atlas (palettes.bin + atlas<N>.pt4, SPRITES.md): PAL4 pages stay as
      * 4-bit texels; ARGB1555 pages (direct colour, or no palettes.bin) as pixels */
     snprintf(path, sizeof(path), "%s/%s/palettes.bin", dir, id);
@@ -219,6 +228,9 @@ int ui_res_load_dir(int idx, const char *dir, const char *id) {
                 free(px);
         }
     }
+#else
+    (void)i;
+#endif
     ui_res_upload(r);
     return 0;
 }
@@ -320,9 +332,214 @@ const UiImage *UiSpr_Image(const UiSpr *s, int *index) {
 }
 
 /* ----------------------------------------------------------------- commands */
+#ifdef __mips__
+#define UI_MAX_QUADS 256
+#else
 #define UI_MAX_QUADS 512
+#endif
 static UiQuad s_quads[UI_MAX_QUADS];
 static int s_nquads;
+#ifdef __mips__
+/* PS1 320x240 native: HUD at 1x crisp DS pixels inside 4:3 safe area (16,12)..(304,228),
+ * screen-space art at 1.25x (320/256 = 5/4 = Q8 320), world-space popups at 1x (Q8 256). */
+static int s_hud_k = 1, s_safe_x0 = 16, s_safe_y0 = 12, s_safe_x1 = 304, s_safe_y1 = 228;
+static s32 s_hud_kf;
+#define HUD_K_Q8 (s_hud_kf > 0 ? s_hud_kf : (s32)(s_hud_k << 8))
+void ui_hud_viewport(ui_f k, int x0, int y0, int x1, int y1, int *saved) {
+    saved[0] = s_safe_x0; saved[1] = s_safe_y0; saved[2] = s_safe_x1; saved[3] = s_safe_y1;
+    s_hud_kf = k;
+    s_safe_x0 = x0; s_safe_y0 = y0; s_safe_x1 = x1; s_safe_y1 = y1;
+}
+void ui_hud_viewport_end(const int *saved) {
+    s_hud_kf = 0;
+    s_safe_x0 = saved[0]; s_safe_y0 = saved[1]; s_safe_x1 = saved[2]; s_safe_y1 = saved[3];
+}
+static s32 s_cam_x, s_cam_y;
+static s32 s_world_k = 256;   /* Q8: 1.0x (320x240 native world px) */
+void ui_set_world_scale(ui_f k) { s_world_k = k > 0 ? k : 256; }
+static struct { s32 dx, dy, sx, sy, k; } s_space[3];
+
+void ui_space_set(int space, ui_f dst_x, ui_f dst_y, ui_f src_x, ui_f src_y, ui_f k) {
+    int i = space - UI_SP_NAVI_B;
+    if (i < 0 || i >= 3) return;
+    s_space[i].dx = dst_x; s_space[i].dy = dst_y;
+    s_space[i].sx = src_x; s_space[i].sy = src_y;
+    s_space[i].k = k << 8;
+}
+ui_f ui_hud_center_ds(void) {
+    s32 kq8 = HUD_K_Q8;
+    return kq8 > 0 ? (((s_safe_x1 - s_safe_x0) << 7) / kq8) : 128;
+}
+void ui_hud_metrics(int *k, int *x0, int *y0, int *x1, int *y1) {
+    *k = s_hud_k; *x0 = s_safe_x0; *y0 = s_safe_y0; *x1 = s_safe_x1; *y1 = s_safe_y1;
+}
+void ui_hud_layout(int scale, int x0, int y0, int x1, int y1) {
+    s_hud_k = scale > 0 ? scale : 1;
+    s_safe_x0 = x0; s_safe_y0 = y0; s_safe_x1 = x1; s_safe_y1 = y1;
+}
+void ui_set_camera(ui_f x, ui_f y) { s_cam_x = x; s_cam_y = y; }
+void ui_cmd_reset(void) { s_nquads = 0; }
+int ui_cmd_count(void) { return s_nquads; }
+static int s_hidden_mark = -1;
+void ui_cmd_mark_hidden_begin(void) { s_hidden_mark = s_nquads; }
+void ui_cmd_mark_hidden_end(void) {
+    if (s_hidden_mark >= 0) s_nquads = s_hidden_mark;
+    s_hidden_mark = -1;
+}
+void ui_world_to_screen(s32 wx, s32 wy, s16 *sx, s16 *sy) {
+    *sx = (s16)(wx - s_cam_x);
+    *sy = (s16)(wy - s_cam_y);
+}
+int ui_debug_quads(const UiQuad **out) { *out = s_quads; return s_nquads; }
+
+/* ox, oy in integer PS1 screen px; *kq8 in Q8 (256 = 1.0x, 320 = 1.25x) */
+static void xform(int space, s32 x, s32 y, s32 *ox, s32 *oy, s32 *kq8) {
+    s32 k;
+    switch (space) {
+    case UI_SP_HUD_TL:
+        k = HUD_K_Q8;
+        *ox = s_safe_x0 + ((x * k) >> 8);
+        *oy = s_safe_y0 + ((y * k) >> 8);
+        break;
+    case UI_SP_HUD_BL:
+        k = HUD_K_Q8;
+        *ox = s_safe_x0 + ((x * k) >> 8);
+        *oy = s_safe_y1 - (((192 - y) * k) >> 8);
+        break;
+    case UI_SP_HUD_TR:
+        k = HUD_K_Q8;
+        *ox = s_safe_x1 - (((256 - x) * k) >> 8);
+        *oy = s_safe_y0 + ((y * k) >> 8);
+        break;
+    case UI_SP_HUD_BR:
+        k = HUD_K_Q8;
+        *ox = s_safe_x1 - (((256 - x) * k) >> 8);
+        *oy = s_safe_y1 - (((192 - y) * k) >> 8);
+        break;
+    case UI_SP_HUD_TC:
+        k = HUD_K_Q8;
+        *ox = ((s_safe_x0 + s_safe_x1) >> 1) + (((x - 128) * k) >> 8);
+        *oy = s_safe_y0 + (((24 + y) * k) >> 8);
+        break;
+    case UI_SP_NAVI_B:
+    case UI_SP_NAVI_MSG:
+    case UI_SP_NAVI_FACE: {
+        int i = space - UI_SP_NAVI_B;
+        k = s_space[i].k;
+        *ox = s_space[i].dx + (((x - s_space[i].sx) * k) >> 8);
+        *oy = s_space[i].dy + (((y - s_space[i].sy) * k) >> 8);
+        break;
+    }
+    case UI_SP_WORLD:
+        k = s_world_k;
+        *ox = ((x - s_cam_x) * k) >> 8;
+        *oy = ((y - s_cam_y) * k) >> 8;
+        break;
+    default:
+        k = 320; /* 1.25x = 5/4 (256x192 -> 320x240) */
+        *ox = (x * 5) >> 2;
+        *oy = (y * 5) >> 2;
+        break;
+    }
+    *kq8 = k;
+}
+void ui_space_map(int space, ui_f x, ui_f y, ui_f *ox, ui_f *oy, ui_f *k) { xform(space, x, y, ox, oy, k); }
+
+static int s_swap_res = -1, s_swap_pal, s_swap_var;
+void ui_pal_swap(int res, int pal, int variant) { s_swap_res = res; s_swap_pal = pal; s_swap_var = variant; }
+
+void ui_emit(const UiSpr *s, int space, s32 scale_x, s32 scale_y, int flip, u32 argb, int variant) {
+    int idx;
+    const UiImage *im = UiSpr_Image(s, &idx);
+    UiQuad *q;
+    s32 px, py, kq8, sxq8, syq8, l, t;
+    if (!im || s_nquads >= UI_MAX_QUADS || scale_x == 0 || scale_y == 0) return;
+    if (!variant && s_swap_res >= 0 && s->res == &g_ui_res[s_swap_res] && s->res->pal.blob &&
+        idx < s->res->pal.n_images && s->res->pal.image_pal[idx] == s_swap_pal)
+        variant = s_swap_var;
+    xform(space, s->x, s->y, &px, &py, &kq8);
+    sxq8 = (scale_x * kq8) >> 12;
+    syq8 = (scale_y * kq8) >> 12;
+    l = (flip & UI_FLIP_H) ? -(s32)(im->w - im->ox) : -(s32)im->ox;
+    t = (flip & UI_FLIP_V) ? -(s32)(im->h - im->oy) : -(s32)im->oy;
+    q = &s_quads[s_nquads++];
+    q->x = (s16)(px + ((l * sxq8) >> 8));
+    q->y = (s16)(py + ((t * syq8) >> 8));
+    q->w = (s16)((im->w * sxq8 + 128) >> 8);
+    q->h = (s16)((im->h * syq8 + 128) >> 8);
+    q->u0 = (s16)im->x;
+    q->u1 = (s16)(im->x + im->w);
+    q->v0 = (s16)im->y;
+    q->v1 = (s16)(im->y + im->h);
+    if (flip & UI_FLIP_H) { q->u0 = (s16)(im->x + im->w); q->u1 = (s16)im->x; }
+    if (flip & UI_FLIP_V) { q->v0 = (s16)(im->y + im->h); q->v1 = (s16)im->y; }
+    q->argb = argb;
+    q->tex = (int)(s->res - g_ui_res);
+    q->image = idx;
+    q->variant = variant;
+    q->layer = g_ui_layer;
+    q->screen = g_ui_screen;
+}
+
+void ui_emit_flat(int space, ui_f x, ui_f y, ui_f w, ui_f h, u32 argb) {
+    UiQuad *q;
+    s32 px, py, kq8;
+    if (s_nquads >= UI_MAX_QUADS) return;
+    xform(space, x, y, &px, &py, &kq8);
+    q = &s_quads[s_nquads++];
+    memset(q, 0, sizeof(*q));
+    q->x = (s16)px; q->y = (s16)py;
+    q->w = (s16)((w * kq8 + 128) >> 8);
+    q->h = (s16)((h * kq8 + 128) >> 8);
+    q->argb = argb;
+    q->tex = -1; q->image = -1;
+    q->layer = g_ui_layer; q->screen = g_ui_screen;
+}
+
+static void emit_clipped(int tex, int image, int space, s32 x, s32 y, s32 w, s32 h, s32 u0, s32 v0,
+                         s32 uw, s32 vh, s32 cx0, s32 cy0, s32 cx1, s32 cy1, u32 argb) {
+    UiQuad *q;
+    s32 l = x, t = y, r = x + w, b = y + h, px, py, kq8, px1, py1;
+    if (w <= 0 || h <= 0) return;
+    if (l < cx0) l = cx0;
+    if (t < cy0) t = cy0;
+    if (r > cx1) r = cx1;
+    if (b > cy1) b = cy1;
+    if (r <= l || b <= t || s_nquads >= UI_MAX_QUADS) return;
+    xform(space, l, t, &px, &py, &kq8);
+    xform(space, r, b, &px1, &py1, &kq8);
+    q = &s_quads[s_nquads++];
+    memset(q, 0, sizeof(*q));
+    q->x = (s16)px; q->y = (s16)py;
+    q->w = (s16)(px1 - px); q->h = (s16)(py1 - py);
+    q->u0 = (s16)(u0 + ((l - x) * uw) / w);
+    q->v0 = (s16)(v0 + ((t - y) * vh) / h);
+    q->u1 = (s16)(u0 + ((r - x) * uw) / w);
+    q->v1 = (s16)(v0 + ((b - y) * vh) / h);
+    q->argb = argb;
+    q->tex = tex; q->image = image;
+    q->layer = g_ui_layer; q->screen = g_ui_screen;
+}
+
+void ui_emit_image(int res, int image, int space, ui_f x, ui_f y, ui_f cx0, ui_f cy0, ui_f cx1, ui_f cy1, u32 argb) {
+    const UiRes *r = &g_ui_res[res];
+    const UiImage *im;
+    if (!r->blob || image < 0 || image >= r->n_images) return;
+    im = &r->images[image];
+    emit_clipped(res, image, space, x, y, im->w, im->h, im->x, im->y, im->w, im->h, cx0, cy0, cx1, cy1, argb);
+}
+void ui_emit_image_part(int res, int image, int space, ui_f x, ui_f y, ui_f w, ui_f h, ui_f su, ui_f sv,
+                        ui_f suw, ui_f svh, ui_f cx0, ui_f cy0, ui_f cx1, ui_f cy1, u32 argb) {
+    const UiRes *r = &g_ui_res[res];
+    const UiImage *im;
+    if (!r->blob || image < 0 || image >= r->n_images) return;
+    im = &r->images[image];
+    emit_clipped(res, image, space, x, y, w, h, im->x + su, im->y + sv, suw, svh, cx0, cy0, cx1, cy1, argb);
+}
+void ui_emit_face(int space, ui_f x, ui_f y, int f, int w, int h, u32 argb) {
+    emit_clipped(UI_TEX_FACE, f, space, x, y, w, h, 0, 0, w, h, -0x10000000, -0x10000000, 0x10000000, 0x10000000, argb);
+}
+#else
 static int s_hud_k = 2, s_safe_x0 = 32, s_safe_y0 = 24, s_safe_x1 = 608, s_safe_y1 = 456;
 /* Battle Play: a fractional HUD scale for a viewport (0: the integer one) */
 static float s_hud_kf;
@@ -576,3 +793,4 @@ void ui_emit_face(int space, float x, float y, int f, int w, int h, u32 argb) {
     emit_clipped(UI_TEX_FACE, f, space, x, y, (float)w, (float)h, 0, 0, (float)w, (float)h, -1e9f, -1e9f, 1e9f, 1e9f,
                  argb);
 }
+#endif

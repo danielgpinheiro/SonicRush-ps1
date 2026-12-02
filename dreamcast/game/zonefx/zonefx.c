@@ -54,7 +54,16 @@ int zonefx_load_data_mem(const void *data, uint32_t size) {
     camera_set_shake_tables(s_data.shake_3c, s_data.shake_40, s_data.shake_4c);
     return 0;
 }
+#ifdef __mips__
+extern int ps1_vfs_load(const char *path, u8 **out, u32 *size);
+#endif
 int zonefx_load_data(const char *path) {
+#ifdef __mips__
+    u8 *b = NULL;
+    u32 n = 0;
+    if (ps1_vfs_load(path, &b, &n) != 0) return -1;
+    return zonefx_load_data_mem(b, n);
+#else
     FILE *f = fopen(path, "rb");
     u8 buf[sizeof(ZfxData)];
     size_t n;
@@ -63,6 +72,7 @@ int zonefx_load_data(const char *path) {
     n = fread(buf, 1, sizeof(buf), f);
     fclose(f);
     return zonefx_load_data_mem(buf, (uint32_t)n);
+#endif
 }
 
 /* ------------------------------------------------------------ state */
@@ -620,9 +630,11 @@ static void zone_fx_update(void) {
         s_water_row = camera_window_split_raw();
         if (!(g_obj_camera[0].flags & 0x1000000) || (g_obj_camera[0].flags & 0x2000000))
             s_water_row = ZFX_NO_WATER;   /* state 3: no water */
+#ifndef __mips__
         /* the OBJ palette rows 2..15 tinted below the line (QueueTintedPalettes: 0x5000240..) */
         if (objects_set_water_tint)
             objects_set_water_tint(s_water_row != ZFX_NO_WATER ? (float)g_obj_camera[0].water : 1e9f, ZFX_TINT_ARGB);
+#endif
         break;
     }
     default:

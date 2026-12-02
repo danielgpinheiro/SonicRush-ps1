@@ -21,6 +21,10 @@
  * follows a large GPU transfer in this diagnostic build. */
 #define SR_ARENA_PACK_BYTES (16u * 1024)
 #define SR_ARENA_POOL_BYTES (32u * 1024)
+#elif SR_CORE && SR_MODEL_BENCH
+/* P09 playable build: PackArena holds TRIG+PHYS+Z11/Z12+LSSPR resident (~460 KiB), PoolArena holds BLZ/SON.PAK (~508 KiB). */
+#define SR_ARENA_PACK_BYTES (464u * 1024)
+#define SR_ARENA_POOL_BYTES (512u * 1024)
 #else
 #define SR_ARENA_PACK_BYTES (544u * 1024)
 #define SR_ARENA_POOL_BYTES (208u * 1024)

@@ -115,11 +115,11 @@ enum {
     UI_SP_NAVI_FACE /* DS sub-screen px of the face frame -> its DC place                */
 };
 /* UI_SP_NAVI_*: DC = dst + (DS - src) * k (ui_space_set) */
-void ui_space_set(int space, float dst_x, float dst_y, float src_x, float src_y, float k);
-void ui_space_map(int space, float x, float y, float *ox, float *oy, float *k);
+void ui_space_set(int space, ui_f dst_x, ui_f dst_y, ui_f src_x, ui_f src_y, ui_f k);
+void ui_space_map(int space, ui_f x, ui_f y, ui_f *ox, ui_f *oy, ui_f *k);
 /* safe area / HUD scale (ui_hud_layout) */
 void ui_hud_metrics(int *k, int *x0, int *y0, int *x1, int *y1);
-float ui_hud_center_ds(void);   /* DS x (UI_SP_HUD_TL) of the middle of the safe area */
+ui_f ui_hud_center_ds(void);   /* DS x (UI_SP_HUD_TL) of the middle of the safe area */
 enum { UI_VAR_NONE = 0, UI_VAR_GAUGE0 = 1 /* .. +6: white -> gauge_pal[i] */, UI_VAR_DIM = 8,
        UI_VAR_MAP0 = 16 /* .. +3: colour maps (ui_palmap_set): OBJ palette row swaps */ };
 /* A palette-row swap as a colour map: the colours of image src (a sprite drawn with
@@ -150,15 +150,15 @@ extern int g_ui_layer;
 extern int g_ui_screen;
 /* one image of a resource, top-left at (x, y) of a space, clipped to the
  * rectangle (cx0, cy0)-(cx1, cy1) of that space (UVs follow). For BG pieces. */
-void ui_emit_image(int res, int image, int space, float x, float y, float cx0, float cy0, float cx1, float cy1,
+void ui_emit_image(int res, int image, int space, ui_f x, ui_f y, ui_f cx0, ui_f cy0, ui_f cx1, ui_f cy1,
                    u32 argb);
 /* the same with a texel sub-rectangle (su, sv, suw, svh relative to the image) drawn
  * over (x, y, w, h); a stretched part must be uniform along the stretch (BG fill) */
-void ui_emit_image_part(int res, int image, int space, float x, float y, float w, float h, float su, float sv,
-                        float suw, float svh, float cx0, float cy0, float cx1, float cy1, u32 argb);
+void ui_emit_image_part(int res, int image, int space, ui_f x, ui_f y, ui_f w, ui_f h, ui_f su, ui_f sv,
+                        ui_f suw, ui_f svh, ui_f cx0, ui_f cy0, ui_f cx1, ui_f cy1, u32 argb);
 /* streamed face (UI_TEX_FACE): frame f of the face set, w x h texels */
-void ui_emit_face(int space, float x, float y, int f, int w, int h, u32 argb);
-void ui_emit_flat(int space, float x, float y, float w, float h, u32 argb);
+void ui_emit_face(int space, ui_f x, ui_f y, int f, int w, int h, u32 argb);
+void ui_emit_flat(int space, ui_f x, ui_f y, ui_f w, ui_f h, u32 argb);
 void ui_cmd_reset(void);
 /* quads emitted between these are dropped (sprites hidden behind a BG the DC lacks) */
 void ui_cmd_mark_hidden_begin(void);

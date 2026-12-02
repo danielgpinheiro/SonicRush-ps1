@@ -253,7 +253,7 @@ void DemoScene::frame() {
         char line[64];
 #if SR_CORE && SR_MODEL_BENCH
         (void)line; (void)white;
-        sr::corePrintHud(gpu(), *m_font);
+        /* P09 1:1: Real Sonic Rush BAC HUD/TitleCard/Pause/Results are emitted in coreDraw() via ps1UiDraw(). */
 #elif SR_DEBUG_OVERLAY
         (void)line; (void)white; /* the debug overlay draws the frame's single string */
 #elif SR_PERF

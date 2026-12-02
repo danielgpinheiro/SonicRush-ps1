@@ -963,7 +963,11 @@ static void ClearDemoBars_Draw(CdWork *o) {
 static void ClearDemoBg_State_Done(CdWork *s, CdBg *o) { (void)o; s->flags |= 0x10; }
 static void ClearDemoBg_State_Slide(CdWork *w, CdBg *o) {
     (void)w;
+#ifdef __mips__
+    o->unkC = (s16)(o->unkC + 40);
+#else
     o->unkC = (s16)(o->unkC + 40.96f);
+#endif
     if (o->unkC >= 0x1000) {
         o->unkC = 0x1000;
         o->fn = ClearDemoBg_State_Done;

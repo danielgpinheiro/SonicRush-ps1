@@ -231,7 +231,7 @@ srLimbDraw:
     li $v0, 4
     bne $t9, $v0, .Ltri
 
-    /* --- Quad (POLY_FT4, 9 words, Z-order i0, i1, i3, i2) --- */
+    /* --- Quad (POLY_FT4, 9 words, already Z-order i0, i1, i2, i3 in MFAC) --- */
     lbu $t6, 7($s1)             /* i3 */
     sll $t6, $t6, 3
     addu $t6, $t6, $s7          /* p3 */
@@ -239,11 +239,11 @@ srLimbDraw:
     sltiu $v0, $t7, 16
     bnez $v0, .Lfnext
     addu $t3, $t3, $t7          /* sz0 + sz1 + sz2 + sz3 */
-    srl $t3, $t3, 9             /* dz >> 7 */
+    srl $t3, $t3, 8             /* dz >> 6 (fine depth resolution in 128..890) */
     addiu $t3, $t3, 128
-    slti $v0, $t3, 901
+    slti $v0, $t3, 891
     bnez $v0, .Lq_b_ok
-    li $t3, 900
+    li $t3, 890
 .Lq_b_ok:
     /* Link into ot[b] */
     sll $t3, $t3, 2
@@ -258,7 +258,7 @@ srLimbDraw:
     and $t8, $s3, $v0
     sw $t8, 0($t3)
 
-    /* Emit POLY_FT4 payload */
+    /* Emit POLY_FT4 payload (i0, i1, i2, i3 directly — already Z-order!) */
     lui $v0, 0x2c80
     ori $v0, $v0, 0x8080
     sw $v0, 4($s3)
@@ -272,12 +272,12 @@ srLimbDraw:
     lw $v1, 16($s0)             /* pageHi */
     or $t7, $t7, $v1
     sw $t7, 20($s3)
+    sw $a2, 24($s3)             /* sxy2 */
+    lhu $t7, 6($t2)             /* uv2 */
+    sw $t7, 28($s3)
     lw $t8, 0($t6)              /* sxy3 */
     lhu $t7, 6($t6)             /* uv3 */
-    sw $t8, 24($s3)
-    sw $t7, 28($s3)
-    sw $a2, 32($s3)             /* sxy2 */
-    lhu $t7, 6($t2)             /* uv2 */
+    sw $t8, 32($s3)
     sw $t7, 36($s3)
     addiu $s3, $s3, 40
     addiu $a3, $a3, 1
@@ -286,11 +286,11 @@ srLimbDraw:
     /* --- Triangle (POLY_FT3, 7 words) --- */
 .Ltri:
     addu $t3, $t3, $t5          /* sz0 + sz1 + sz2 + sz2 */
-    srl $t3, $t3, 9             /* dz >> 7 */
+    srl $t3, $t3, 8             /* dz >> 6 */
     addiu $t3, $t3, 128
-    slti $v0, $t3, 901
+    slti $v0, $t3, 891
     bnez $v0, .Lt_b_ok
-    li $t3, 900
+    li $t3, 890
 .Lt_b_ok:
     sll $t3, $t3, 2
     addu $t3, $t3, $s5          /* &ot[b] */

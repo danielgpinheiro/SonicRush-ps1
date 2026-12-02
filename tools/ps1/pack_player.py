@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""P04/P06: Pack a complete 1:1 PS1 player RPAK (body + spin-ball + animtab + .dcv + all character .dca anims).
+
+Usage:
+    pack_player.py MODELS.PAK OUT.PAK --chara son|blz [--stride 2]
+
+Sections emitted:
+    MDLH, MJNT, MPAL, MMAT, MTEX, MLIM, MVTX, MFAC, MTPG, MTPL  (2 models: 0=body, 1=ball)
+    ATAB  416-byte Player_SetAnimation table (tab_jnt[138], tab_res[138], tab_vis[138])
+    DVIS  raw Dreamcast/DS visibility set (son.dcv, 3,596 bytes)
+    DANI  compact Q11/Q14/Q12 character joint animation set (all character anims from son.dca)
+"""
+import hashlib
+import struct
+import sys
+from pathlib import Path
+
+MODEL_FMT = "<I16sBx7H7I"
+PAL_FMT = "<BBHI"
+MAT_FMT = "<HHI4iI"
+TEX_FMT = "<BBHHHHH"
+LIMB_FMT = "<HHHHHBBBBH"
+FACE_FMT = "<BBH4B"
+PAGE = 256
+PAGE_BYTES = 32768
+CLUT = 32
+
+
+def read_pak(path: Path) -> dict[str, bytes]:
+    b = path.read_bytes()
+    if b[:4] != b"RPAK":
+        raise SystemExit(f"not RPAK: {path}")
+    n = struct.unpack_from("<H", b, 6)[0]
+    out = {}
+    for i in range(n):
+        e = b[32 + i * 16:48 + i * 16]
+        tag = e[:4].decode()
+        off, ln = struct.unpack_from("<II", e, 4)
+        out[tag] = b[off:off + ln]
+    return out
+
+
+def write_pak(items: list[tuple[str, bytes]]) -> bytes:
+    hdr = 32 + len(items) * 16
+    off = (hdr + 2047) & ~2047
+    ents = []
+    for tag, data in items:
+        ents.append((tag, off, len(data)))
+        off += (len(data) + 2047) & ~2047
+    out = bytearray(off)
+    struct.pack_into("<4sHHII", out, 0, b"RPAK", 1, len(items), off, 0)
+    data_map = dict(items)
+    for i, (tag, o, ln) in enumerate(ents):
+        struct.pack_into("<4sII", out, 32 + i * 16, tag.encode(), o, ln)
+        out[o:o + ln] = data_map[tag]
+    return bytes(out)
+
+
+def rect(page: bytes, x: int, y: int, w: int, h: int) -> bytes:
+    out = bytearray(((w + 1) // 2) * h)
+    src_stride = PAGE // 2
+    dst_stride = (w + 1) // 2
+    for row in range(h):
+        s = (y + row) * src_stride + (x >> 1)
+        out[row * dst_stride:(row + 1) * dst_stride] = page[s:s + dst_stride]
+    return bytes(out)
+
+
+class Atlas:
+    def __init__(self):
+        self.pages: list[bytearray] = []
+        self.used_y: list[int] = []
+        self.shelves: list[list[int]] = []
+        self.items: dict[bytes, tuple[int, int, int]] = {}
+
+    def add(self, data: bytes, w: int, h: int) -> tuple[int, int, int]:
+        key = hashlib.sha1(struct.pack("<HH", w, h) + data).digest()
+        if key in self.items:
+            return self.items[key]
+        placed = None
+        for sh in self.shelves:
+            if sh[3] + w <= PAGE and h <= sh[2]:
+                placed = (sh[0], sh[3], sh[1])
+                sh[3] += w
+                break
+        if placed is None:
+            for pi in range(len(self.pages)):
+                y = self.used_y[pi]
+                if y + h <= PAGE:
+                    placed = (pi, 0, y)
+                    self.used_y[pi] = y + h
+                    self.shelves.append([pi, y, h, w])
+                    break
+        if placed is None:
+            pi = len(self.pages)
+            self.pages.append(bytearray(PAGE_BYTES))
+            self.used_y.append(h)
+            self.shelves.append([pi, 0, h, w])
+            placed = (pi, 0, 0)
+        p, x, y = placed
+        stride = (w + 1) // 2
+        for row in range(h):
+            self.pages[p][(y + row) * (PAGE // 2) + (x >> 1):
+                          (y + row) * (PAGE // 2) + (x >> 1) + stride] = data[row * stride:(row + 1) * stride]
+        self.items[key] = placed
+        return placed
+
+
+def _wrap_coord(v: int, dim: int, repeat: bool, flip: bool) -> int:
+    if dim <= 1:
+        return 0
+    if not repeat:
+        return 0 if v < 0 else (dim - 1 if v >= dim else v)
+    if (dim & (dim - 1)) == 0:
+        if flip:
+            period = dim << 1
+            m = v & (period - 1)
+            return (period - 1 - m) if m >= dim else m
+        return v & (dim - 1)
+    m = v % dim
+    return m + dim if m < 0 else m
+
+
+def _clamp16(v: int) -> int:
+    return -32768 if v < -32768 else (32767 if v > 32767 else v)
+
+
+def pack_dani(dca_path: Path, keep_indices: set[int], stride: int) -> bytes:
+    """Pack selected animations from son.dca into compact Q11/Q14/Q12 DANI blob."""
+    dca = dca_path.read_bytes()
+    magic, ver, kind, fsz, na, maxj, ofs_a = struct.unpack_from("<4sHHIHHI", dca, 0)
+    if magic != b"DCA1" or kind != 1:
+        raise SystemExit(f"bad DCA: {dca_path}")
+
+    # Header: u16 numAnims, u16 flags, u32 animOff[numAnims]
+    hdr_size = 4 + na * 4
+    offsets = [0] * na
+    body = bytearray()
+
+    for idx in range(na):
+        if idx not in keep_indices:
+            continue
+        _name, nf, nj, och, oda, _pad = struct.unpack_from("<16sHHIII", dca, ofs_a + idx * 32)
+        st = stride if nf > 2 else 1
+        # Sample indices: 0, st, 2*st, ... plus (nf-1) if not already last so end frame is exact
+        sidx = list(range(0, nf, st))
+        if not sidx:
+            sidx = [0]
+        if sidx[-1] != nf - 1:
+            sidx.append(nf - 1)
+        ns = len(sidx)
+
+        # Align animation entry to 4 bytes
+        while len(body) & 3:
+            body.append(0)
+        offsets[idx] = hdr_size + len(body)
+
+        chan_hdr = bytearray()
+        pool = bytearray()
+        for j in range(nj):
+            tm, rm, sm, _cp, to, ro, so = struct.unpack_from("<BBBBIII", dca, och + j * 16)
+            new_to = new_ro = new_so = 0
+
+            if tm in (2, 3):
+                while len(pool) & 1:
+                    pool.append(0)
+                new_to = len(pool)
+                frames = [0] if tm == 2 else sidx
+                for f in frames:
+                    tx, ty, tz = struct.unpack_from("<3f", dca, oda + to + f * 12)
+                    pool += struct.pack("<3h",
+                                        _clamp16(int(round(tx * 2048.0))),
+                                        _clamp16(int(round(ty * 2048.0))),
+                                        _clamp16(int(round(tz * 2048.0))))
+
+            if rm in (2, 3):
+                while len(pool) & 1:
+                    pool.append(0)
+                new_ro = len(pool)
+                frames = [0] if rm == 2 else sidx
+                for f in frames:
+                    q = struct.unpack_from("<4h", dca, oda + ro + f * 8)
+                    pool += struct.pack("<4h", *q)
+            elif rm in (4, 5):
+                while len(pool) & 1:
+                    pool.append(0)
+                new_ro = len(pool)
+                frames = [0] if rm == 4 else sidx
+                for f in frames:
+                    m = struct.unpack_from("<9h", dca, oda + ro + f * 18)
+                    pool += struct.pack("<9h", *m)
+
+            if sm in (2, 3):
+                while len(pool) & 1:
+                    pool.append(0)
+                new_so = len(pool)
+                frames = [0] if sm == 2 else sidx
+                for f in frames:
+                    sx, sy, sz = struct.unpack_from("<3f", dca, oda + so + f * 12)
+                    pool += struct.pack("<3h",
+                                        _clamp16(int(round(sx * 4096.0))),
+                                        _clamp16(int(round(sy * 4096.0))),
+                                        _clamp16(int(round(sz * 4096.0))))
+
+            chan_hdr += struct.pack("<BBBBIII", tm, rm, sm, 0, new_to, new_ro, new_so)
+
+        body += struct.pack("<HHHH", nf, nj, st, ns)
+        body += chan_hdr
+        body += pool
+
+    out = bytearray(hdr_size)
+    struct.pack_into("<HH", out, 0, na, 0)
+    for i, off in enumerate(offsets):
+        struct.pack_into("<I", out, 4 + i * 4, off)
+    out += body
+    return bytes(out)
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) < 4:
+        raise SystemExit(__doc__)
+    mp = Path(args[0])
+    out_path = Path(args[1])
+    chara = "son"
+    stride = 2
+    i = 2
+    while i < len(args):
+        if args[i] == "--chara":
+            chara = args[i + 1]; i += 2
+        elif args[i] == "--stride":
+            stride = int(args[i + 1]); i += 2
+        else:
+            raise SystemExit(f"unknown option: {args[i]}")
+
+    root = Path(__file__).resolve().parents[2]
+    animtab = (root / "build/dreamcast/player/animtab.bin").read_bytes()
+    dcv = (root / "build/dreamcast/models/narc__player_lz7__son.dcv").read_bytes()
+    dca_path = root / "build/dreamcast/models/narc__player_lz7__son.dca"
+
+    # animtab.bin layout: 4 tables of DCP_ANIMTAB_N = 0x68 (104) bytes each = 416 bytes:
+    #   tab_jnt[104], tab_res[104], tab_vis[104], tab_unk[104] (see dreamcast/game/player/dcp_model.h)
+    N = 0x68
+    tab_jnt = list(animtab[0:N])
+    if chara == "son":
+        models = ["son", "son_ball"]
+        keep = set(tab_jnt[:0x4B]) | {0x26, 0x27}
+    elif chara == "blz":
+        models = ["blz", "blz_spin"]
+        keep = set(tab_jnt[:0x30] + tab_jnt[0x4B:0x66]) | {0x48, 0x49}
+    else:
+        raise SystemExit(f"bad --chara {chara}")
+
+    M = read_pak(mp)
+    mh = M["MDLH"]
+    n = len(mh) // 64
+    by_name = {mh[k * 64 + 4:k * 64 + 20].split(b"\0")[0].decode("latin-1"): k for k in range(n)}
+
+    atlas = Atlas()
+    cluts: list[bytes] = []
+    cmap: dict[bytes, int] = {}
+    headers, joints, palettes, materials, texes, limbs, vertices, faces = ([] for _ in range(8))
+
+    for name in models:
+        k = by_name[name]
+        h = list(struct.unpack_from(MODEL_FMT, mh, k * 64))
+        nj, npal, nmat, ntex, nlimb, nvtx, nface = h[3:10]
+        jf, pf, mf, tf, lf, vf, ff = h[10:17]
+        new_tex = bytearray()
+        for t in range(ntex):
+            page, flags, pal, tx, ty, tw, th = struct.unpack_from(TEX_FMT, M["MTEX"], (tf + t) * 12)
+            srcpage = M["MTPG"][page * PAGE_BYTES:(page + 1) * PAGE_BYTES]
+            p, x, y = atlas.add(rect(srcpage, tx, ty, tw, th), tw, th)
+            palbytes = M["MTPL"][pal * CLUT:(pal + 1) * CLUT]
+            if palbytes not in cmap:
+                cmap[palbytes] = len(cluts)
+                cluts.append(palbytes)
+            new_tex += struct.pack(TEX_FMT, p, flags, cmap[palbytes], x, y, tw, th)
+        firsts = [len(joints), len(palettes), len(materials), len(texes), len(limbs), len(vertices), len(faces)]
+        joints += [M["MJNT"][(jf + j) * 64:(jf + j + 1) * 64] for j in range(nj)]
+        palettes += [M["MPAL"][(pf + p) * 8:(pf + p + 1) * 8] for p in range(npal)]
+        m_mats = [M["MMAT"][(mf + m) * 28:(mf + m + 1) * 28] for m in range(nmat)]
+        m_texs = [bytes(new_tex[t * 12:(t + 1) * 12]) for t in range(ntex)]
+        m_limbs = [M["MLIM"][(lf + l) * 16:(lf + l + 1) * 16] for l in range(nlimb)]
+        m_verts = [bytearray(M["MVTX"][(vf + v) * 20:(vf + v + 1) * 20]) for v in range(nvtx)]
+        for lb in m_limbs:
+            _pi, l_fv, l_nv, _ff, _nf, l_mat = struct.unpack_from("<HHHHHB", lb, 0)
+            if l_mat >= nmat:
+                continue
+            ti, mflags = struct.unpack_from("<HH", m_mats[l_mat], 0)
+            if ti >= ntex:
+                continue
+            _pg, _fl, _pal, tx, ty, tw, th = struct.unpack_from(TEX_FMT, m_texs[ti], 0)
+            rep_s, rep_t = bool(mflags & 1), bool(mflags & 2)
+            flp_s, flp_t = bool(mflags & 4), bool(mflags & 8)
+            for vi in range(l_fv, min(l_fv + l_nv, nvtx)):
+                u_q11, v_q11 = struct.unpack_from("<hh", m_verts[vi], 16)
+                u0 = (_wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
+                v0 = (_wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
+                struct.pack_into("<H", m_verts[vi], 14, (v0 << 8) | u0)
+        materials += m_mats
+        texes += m_texs
+        limbs += m_limbs
+        vertices += [bytes(v) for v in m_verts]
+        faces += [M["MFAC"][(ff + f) * 8:(ff + f + 1) * 8] for f in range(nface)]
+        h[10:17] = firsts
+        headers.append(struct.pack(MODEL_FMT, *h))
+
+    dani = pack_dani(dca_path, keep, stride)
+    # Put MTPG/MTPL at tail so runtime can upload to VRAM and reclaim tail RAM if desired!
+    items = [
+        ("MDLH", b"".join(headers)),
+        ("MJNT", b"".join(joints)),
+        ("MPAL", b"".join(palettes)),
+        ("MMAT", b"".join(materials)),
+        ("MTEX", b"".join(texes)),
+        ("MLIM", b"".join(limbs)),
+        ("MVTX", b"".join(vertices)),
+        ("MFAC", b"".join(faces)),
+        ("ATAB", animtab),
+        ("DVIS", dcv),
+        ("DANI", dani),
+        ("MTPG", b"".join(bytes(p) for p in atlas.pages)),
+        ("MTPL", b"".join(cluts)),
+    ]
+    pak_bytes = write_pak(items)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(pak_bytes)
+    print(f"pack_player({chara}): {len(pak_bytes):,} B total (DANI {len(dani):,} B for {len(keep)} anims, "
+          f"pages {len(atlas.pages)}, cluts {len(cluts)})")
+
+
+if __name__ == "__main__":
+    main()

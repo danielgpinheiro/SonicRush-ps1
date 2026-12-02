@@ -1,31 +1,44 @@
-# P09 — First Playable Zone: Leaf Storm (`z11`/`z12`) + Sonic & Blaze + HUD Report
+# P09 — First Playable Zone: 1:1 Dreamcast Leaf Storm (`z11`/`z12`) + Sonic & Blaze + Real BAC Objects & HUD Report
 
 ## Summary
 
-P09 is **complete** and verified on **retail `SCPH-101` BIOS** (DuckStation headless) at **60 fps (`vblanks a frame 1`, `GPU tail 0`, `stack free 7,448 B`, `guard 0`)** for all three playable Leaf Storm discs (`playz11`, `playz12`, `playblz`):
-- **Live 2D/3D Integration (`ps1/game/core.cpp`, `ps1/render/pm1.{hh,cpp}`)**:
-  - `pm1DrawModelEx()` adds integer Q12 root Y-yaw (facing ±75° right/left with running direction) and Z-roll (tilting with `DcPlayer.angle` on slopes) plus speed-scaled walk/run animation.
-  - Full 3D Sonic (`son`) and full 3D Blaze (`blz`) render cleanly over Leaf Storm Act 1 (`Z11.PAK`) and Act 2 (`Z12.PAK`) with zero VRAM overlap (`vcache 1`, `0` COP2 hazards, `ovlgraph: PASS`).
-  - Filtered 36-joint player rig alternate faces (`vis 2..4`) and hands (`vis 6..8`, `32..34`) in `pm1.cpp`, reducing full Blaze from `1,583` to `581` active faces (saving 126 scanlines/frame and bringing full Blaze into the 60 fps budget!).
-- **In-Place Stage Objects & Rings (`ps1/game/stage_objs.{hh,cpp}`)**:
-  - Binds `RNGS` and `OBJS` directly from `Z11.PAK`/`Z12.PAK` into 64 × 512 px X-column buckets for `O(visible)` 60 Hz collision and rendering (cutting ~40 scanlines/frame vs. full-stage scan).
-  - Supports collectible spinning gold rings (+100 score, +12 tension), springs (`0x00..0x05`), dash panels (`0x06..0x0A`), item boxes (`0x0B..0x13`), and Goal Ring (`0x71`).
-- **Stage HUD, Tension Gauge, Title Card, Pause & Results (`ps1/game/hud.{hh,cpp}`)**:
-  - Top-left translucent HUD bar (`SC` score, `M:SS:CC` timer, `R` rings) and vertical left-edge Tension Gauge (blue/gold glow while boosting).
-  - Sliding `LEAF STORM ACT N GO!` Title Card, `START` Pause overlay (`PAUSED`), and Act Clear Results card with Time/Ring bonuses and S/A/B rank calculation, adhering to psyqo's single-`FontBase::printf`-per-frame contract.
-- **PS1 Controller Mapping (`ps1/game/core.cpp`)**:
-  - D-Pad = Move, Cross = Jump (`A`), Square = Boost (`Y`), Circle = Trick/Spin (`B`), Triangle = Action (`X`), Start = Pause; falls back to scripted auto-run when no pad input is pressed so headless/demo verification exercises ring pickup, jumping, and boosting automatically.
+P09 was rebuilt **1:1 against the Dreamcast port** from P04 through P09 on stock unmodified PlayStation 1 hardware (`2 MiB RAM`, `1 MiB VRAM`, `512 KiB SPU`, `2× CD`), replacing all earlier placeholder stage objects and text HUD with the **real Dreamcast C99 game modules** (`player/`, `camera/`, `zonefx/`, `objects/`, `ui/`), full BAC sprite atlases, and full 3D GTE player models with body/spin-ball switching, `.dca` animations, and `.dcv` visibility tracks.
 
-## Verification Table (Retail `SCPH-101` BIOS)
+### Root-Cause Fixes Across P04 → P09
 
-| Build Kind | Stage / Character | Result | VBlanks/frame | Build Lines | GPU Tail | Stack Free | Guard | Visuals / HUD |
+1. **P04 3D Model Converter & Full Player/Sprite Packers (`tools/ps1/rushconv/model.py`, `tools/ps1/pack_player.py`, `tools/ps1/pack_leafstorm_spr.py`)**:
+   - Fixed double-swapped quad winding on DS `_prim == 1` / `_prim == 3` quads in `rushconv/model.py`, `ps1/render/limb_hot.S`, and `ps1/render/pm1.cpp` (eliminating missing/bowtie polygons on Sonic & Blaze), and thresholded `ARGB4444` (`fmt=2`) alpha at `>= 6/15` for clean spin-ball transparency.
+   - Added `tools/ps1/pack_player.py` packing both body + spin-ball (`son`+`son_ball` / `blz`+`blz_spin`), exact `animtab.bin` (`DCP_ANIMTAB_N = 0x68`), raw `son.dcv` (`DVIS`), and all character `.dca` animations (`DANI`: Q11 trans, Q14 unit quats, Q12 scale, 30 Hz keys with 60 Hz runtime nlerp).
+   - Added `tools/ps1/pack_leafstorm_spr.py` trimming `objdata.bin` (`ROBJ v4`) to stages `0..1` (`z11`, `z12`) and packing all **56 Leaf Storm object + stage UI BACs** (`667` images, `10/13` 4bpp VRAM pages, `47` CLUTs incl. pre-baked `UI_VAR_GAUGE0..6`, `63,034 B` resident `VFS0+STBL`).
+2. **P05 2D Stage Renderer (`ps1/render/stage.cpp`)**:
+   - Moved `CHRE`/`CHRO` out of Scratchpad `0x1F800100` (which `pm1`/`limb_hot.S` overwrote every frame) into static RAM, eliminating checkerboard holes in Leaf Storm grass and vines.
+   - Established a conflict-free 1 MiB VRAM layout clear of `FB1` (`y=256..495`): stage `CLUT` at `y=496`, `BGPL` at `y=497`, tinted `BGPL` at `y=498`, BAC sprite CLUTs at `y=499..504`, 3D model CLUTs at `y=505..511`, `BGCH` at `(448,0)`, 13 BAC 4bpp pages at `(320..767, 0..511)`, 32-slot stage block cache at `(768..895, 0..511)`, 3D player pages at `(896..1023, 0..255)`.
+   - Fixed smooth 1-pixel `drawBg()` scrolling with exact Dreamcast `ZoneBg_Zone1_Update` parallax (`camX / 14`, `camY * 48 / (mapH - 192)`), switched flipped BG tiles from 2 `POLY_FT3` (14 words) to 1 `POLY_FT4` (9 words), vectorized `texUploadBlock` to 32-bit word ops with visible-block pinning + 1-block/frame lookahead pre-warming.
+3. **P06 3D GTE Player Runtime (`ps1/render/pm1.{hh,cpp}`, `ps1/render/limb_hot.S`)**:
+   - Implemented exact Dreamcast `dcp_model.c` scale & projection (`H = 166`, `PM_SCALE = 0x34cc`, rotated `PM_OFS_Y = -16`, exact `RotY * RotX * RotY * RotZ` order, `DCM_PAL_BB`/`BBY` axis-length preservation, `DCP_ANIMTAB_N = 104` table indexing).
+   - Added pre-packed `s_gtePal[64][8]` registers, root-only `rootRot` propagation, 32-bit `qmul`, and division-free quaternion nlerp.
+4. **P09 Full Dreamcast Engine Integration (`ps1/game/core.cpp`, `ps1/render/ps1_spr.{hh,cpp}`, `ps1/game/dc_stubs.c`, `dreamcast/game/ui/*.{h,c}`)**:
+   - Linked real Dreamcast `camera/`, `zonefx/`, `objects/` (Leaf Storm gimmicks, springs, dash panels, vines, rings, Egg Pawns, Flappers, boost trails, decorations), and `ui/` (HUD, Tension Gauge, Title Card, Pause, Results, Game Over) directly into `SRUSH.EXE`.
+   - Eliminated all MIPS COP1 FPU instructions and soft-float helpers (`0` COP1 instructions, `0` soft-float helpers) via `#ifdef __mips__` integer/Q8 UI coordinates (`320×240` native, `1x` crisp DS HUD in safe area `16..304 × 12..228`, `1.25x` screen art).
+   - Deleted obsolete placeholder `ps1/game/stage_objs.{hh,cpp}` and `ps1/game/hud.{hh,cpp}`.
+
+## Verification Table
+
+| Target / Check | Hardware / Emulator | Result | VBlanks/frame | Steady / Peak Lines | GPU Tail | Stack Free | Guard | Notes |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| `playz11` | Leaf Storm Act 1 / Sonic (`son`) | **PASS** | 1 (60 fps) | 283 | 0 | 7,448 B | 0 | Solid 3D Sonic facing right, 3 rings collected (`SC 00300 R 13`), Tension Gauge active |
-| `playz12` | Leaf Storm Act 2 / Sonic (`son`) | **PASS** | 1 (60 fps) | 293 | 0 | 7,448 B | 0 | Solid 3D Sonic on Act 2 (`390×71` map), HUD & Tension Gauge active |
-| `playblz` | Leaf Storm Act 1 / Blaze (`blz`) | **PASS** | 1 (60 fps) | 300 | 0 | 7,448 B | 0 | Solid 3D Blaze facing right, 3 rings collected (`SC 00300 R 13`), Tension Gauge active |
+| `playz11` (cold retail BIOS, 1550f) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | 230 / 312 | 0 | 7,448 B | 0 | `mod=1 obj=1 ui=1 vcache=1`; 3D Sonic, smooth boost trail, rings, vines, full BAC HUD |
+| `playz11` (fastboot, 900f) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | 229 / 344 | 0 | 7,448 B | 0 | `sim=52 stg=52 obj=4 pm1=109 ui=12` |
+| `playz12` (fastboot, 900f) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | — / 365 | 0 | 7,448 B | 0 | `z12` (`390×71`), Act 2 flowering vine pillar, red spring, boost trail, full BAC HUD |
+| `playblz` (fastboot, 900f) | DuckStation `SCPH-101` | **PASS** | 1 (60 fps) | — / 358 | 0 | 7,448 B | 0 | Full 3D Blaze (`BLZ.PAK`) + Blaze `×3` HUD + fiery spin-boost + red spring |
+| `playz11` (750 vsyncs) | PCSX-Redux `-2mb` OpenBIOS | **PASS** | — | — | — | 7,356 B | 0 | `bootDone=1 pass=0x7f fail=0 mod=1 obj=1 ui=1 vcache=1` |
+| `core`, `coreblz`, `corez12`, `coreblz12` | DuckStation `SCPH-101` | **PASS (4/4)** | 1 (60 fps) | 149–212 | 0 | 7,448 B | 0 | Bit-exact 600-tick CRC-32 parity (`bc771526`, `8dff5cc4`) |
+| `host_tests.sh --ps1sim` | macOS host | **PASS (15/15)** | — | — | — | — | — | `0` failed across all 15 suites |
+| `tests/ps1` unit tests | macOS host | **PASS (17/17)** | — | — | — | — | — | ROM guard + hook tests |
+| `make -C ps1 dist` | Release disc | **PASS** | — | — | — | — | — | `0` test/perf/debug symbols |
 
-## Build Hygiene
-- `check_asm.py`: `27,363` instructions, `135` COP2 instructions, **`0` violation(s)**.
-- `ovlgraph.py`: **PASS** (`.testovl 16 bytes at 801c0000`).
-- `make -C ps1 dist`: **PASS** (`0` test/perf/debug symbols in release disc).
-- Per-run emulator dumps (`build/ps1/*/ds`) cleaned.
+## Static & Memory Hygiene (`playz11/srush.elf`)
+- **Static footprint**: `text = 315 KiB`, `data = 20 KiB`, `bss = 1,321 KiB` (`__bss_end = 0x801ABDE4`, `80.5 KiB` free heap before `OverlaySlot` at `0x801C0000`).
+- **`check_asm.py`**: `81,443` instructions, `140` COP2 instructions, **`0` violation(s)**.
+- **`ovlgraph.py`**: **PASS** (`.testovl 16 bytes at 801c0000`).
+- **COP1 / Soft-float scan**: **`0` COP1 FPU instructions**, **`0` soft-float helpers**.
+- Per-run emulator dumps (`build/ps1/*/ds`, `build/ps1/*/hl`) cleaned.

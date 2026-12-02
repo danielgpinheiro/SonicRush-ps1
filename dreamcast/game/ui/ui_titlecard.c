@@ -1057,6 +1057,12 @@ int ui_titlecard_player_view(s32 *scale, s32 *x, s32 *y) {
 
 /* Light colour scale of the title card's player model: the DS zeroes the three light colours at
  * StageTitleCard_Create and lerps them to the stage's in StageTitleCard_State_RestoreColors. */
+#ifdef __mips__
+s32 ui_titlecard_light_scale(void) {
+    return s_tc.active ? s_tc.light : 4096;
+}
+#else
 float ui_titlecard_light_scale(void) {
     return s_tc.active ? s_tc.light / 4096.0f : 1.0f;
 }
+#endif

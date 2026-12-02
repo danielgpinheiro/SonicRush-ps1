@@ -41,9 +41,17 @@ ifeq ($(CORE),1)
 SRCS += platform/vcache.cpp game/core.cpp \
         player/dcp_math.c player/dcp_probe.c player/dcp_object.c player/dcp_player.c player/dcp_states.c
 ifeq ($(MODEL_BENCH),1)
-SRCS += game/stage_objs.cpp game/hud.cpp
+SRCS += render/ps1_spr.cpp game/dc_stubs.c \
+        camera/camera.c zonefx/zonefx.c \
+        objects/obj_manager.c objects/obj_anim.c objects/obj_colmap.c objects/obj_rect.c \
+        objects/obj_ring.c objects/obj_shared.c objects/obj_gimmicks.c objects/obj_leafstorm.c \
+        objects/obj_enemy.c objects/obj_enemy2.c objects/obj_flapper.c objects/obj_fx.c \
+        objects/obj_peffect.c objects/obj_effects2.c objects/obj_decor.c objects/obj_palanim.c \
+        objects/obj_player.c objects/obj_pgimmick.c objects/obj_vs.c \
+        ui/ui_state.c ui/ui_data.c ui/ui_draw.c ui/ui_hud.c ui/ui_titlecard.c \
+        ui/ui_pause.c ui/ui_results.c ui/ui_gameover.c ui/ui_tahud.c ui/ui_enemyroom.c ui/ui_navi.c
 endif
-CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../SonicRush_nugget/common/psxlibc
+CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/ps1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../SonicRush_nugget/common/psxlibc
 LDFLAGS += -lgcc
 endif
 
@@ -59,6 +67,9 @@ LDFLAGS += -Wl,--wrap=memcpy -Wl,--wrap=memset -Wl,--defsym,RAM_SIZE=2M
 
 # libc.cpp's loops must not be rewritten into memcpy/memset calls (they would call the wrappers again)
 libc.o: CXXFLAGS += -fno-tree-loop-distribute-patterns
+
+# Hot per-frame simulation C units compiled at -O2 for locked 60 fps headroom on R3000A
+player/dcp_probe.o player/dcp_player.o objects/obj_manager.o objects/obj_rect.o objects/obj_ring.o camera/camera.o: CPPFLAGS_Release = -O2
 
 ifeq ($(PAK),1)
 SRCS += pakprobe.cpp

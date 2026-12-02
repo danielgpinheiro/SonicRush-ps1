@@ -123,15 +123,18 @@ if [ "$KIND" = core ] || [ "$KIND" = corez12 ] || [ "$KIND" = coreblz ] || [ "$K
         PAK_LINE="$PAK_LINE
 <file name=\"BLZ.TAG\" type=\"data\" source=\"$ROOT/$ISO/BLZ.TAG\" date=\"$DATE\"/>"
     fi
+    if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playblz ]; then
+        python3 -I tools/ps1/pack_leafstorm_spr.py "$ISO/LSSPR.PAK" >/dev/null
+        PAK_LINE="$PAK_LINE
+<file name=\"LSSPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/LSSPR.PAK\" date=\"$DATE\"/>"
+    fi
     if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ]; then
-        python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --model son \
-            --anim "$ROOT/build/dreamcast/models/narc__player_lz7__son.dca:com_walk1:son" >/dev/null
+        python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son >/dev/null
         PAK_LINE="$PAK_LINE
 <file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
     fi
     if [ "$KIND" = playblz ]; then
-        python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --model blz \
-            --anim "$ROOT/build/dreamcast/models/narc__player_lz7__son.dca:com_walk1:blz" >/dev/null
+        python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --chara blz >/dev/null
         PAK_LINE="$PAK_LINE
 <file name=\"BLZ.PAK\" type=\"data\" source=\"$ROOT/$ISO/BLZ.PAK\" date=\"$DATE\"/>"
     fi
