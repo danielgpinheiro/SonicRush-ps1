@@ -174,7 +174,7 @@ def convert(src: Path, cap: int) -> bytes:
             if fmt == 1:
                 pcm = list(struct.unpack("<%dh" % samples, data))
             else:
-                pcm = [(b - 128) << 8 for b in data]
+                pcm = [b << 8 for b in struct.unpack("<%db" % samples, data)]
             src_rate = rates[i]
         data = _encode(pcm, src_rate, stored, loop_start, bool(loop), tmp, key)
         cache[(digest, stored)] = data

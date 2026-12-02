@@ -71,7 +71,7 @@ void uploadPsgLoops() {
         const int highStart = 7 - d; /* duty 0: 1/8 high .. duty 6: 7/8 high, duty 7: silent */
         for (int blk = 0; blk < 2; ++blk) {
             uint8_t *b = dst + blk * 16;
-            b[0] = 0x01;              /* filter 0, shift 1 -> nibble +/-7 = +/-14336 */
+            b[0] = 0x00;              /* filter 0, shift 0 -> nibble +/-7 = +/-28672 (full DS PSG level) */
             b[1] = blk == 0 ? 0x04 : 0x03; /* blk 0: loop start; blk 1: loop end + repeat */
             for (int p = 0; p < 14; ++p) {
                 const int s0 = blk * 28 + p * 2;
