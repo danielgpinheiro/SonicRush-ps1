@@ -8,12 +8,14 @@
 #include <psyqo/gpu.hh>
 #include "debug_overlay.h"
 #include "gpu_chain.hh"
+#include "platform/cdread.hh"
 
 extern "C" {
 #include "player/dcp_player.h"
 #include "objects/obj_internal.h"
 #include "ui/ui_internal.h"
 int ui_debug_sorted(const UiQuad ***out);
+extern int g_ps1ModelSprites;
 }
 
 extern psyqo::GPU *g_ps1GPU;
@@ -22,12 +24,12 @@ namespace {
 
 using namespace sr;
 
-/* 13 disjoint 256x256 4bpp VRAM pages (64x256 words each), conflict-free with:
+/* 14 disjoint 256x256 4bpp VRAM pages (64x256 words each), conflict-free with:
  *   FB0/FB1 (0..319, 0..495), BGCH (448..511, 0..255), Stage block cache (768..895, 0..511),
- *   3D player models (896..1023, 0..255), vcache (896..1023, 256..479). */
-constexpr unsigned kMaxSprPages = 13;
-constexpr uint16_t kPageX[kMaxSprPages] = {320, 384, 512, 576, 640, 704, 320, 384, 448, 512, 576, 640, 704};
-constexpr uint16_t kPageY[kMaxSprPages] = {  0,   0,   0,   0,   0,   0, 256, 256, 256, 256, 256, 256, 256};
+ *   3D player models (896..1023, 0..255), 3D stage gimmicks (960..1023, 256..511). */
+constexpr unsigned kMaxSprPages = 14;
+constexpr uint16_t kPageX[kMaxSprPages] = {320, 384, 512, 576, 640, 704, 320, 384, 448, 512, 576, 640, 704, 896};
+constexpr uint16_t kPageY[kMaxSprPages] = {  0,   0,   0,   0,   0,   0, 256, 256, 256, 256, 256, 256, 256, 256};
 
 /* CLUT slots: rows 499..504 at x=0..319 (6 rows * 20 CLUTs/row = 120 CLUTs; Leaf Storm uses 46). */
 constexpr uint16_t kClutBaseY = 499;
@@ -133,7 +135,8 @@ void emitTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi) 
  * 3D=160..860, OBJ prio1=90..153, LayerA=85, OBJ prio0=20..83, HUD=10 */
 constexpr int kObjPrioZ[4] = {20, 90, 870, 950};
 
-void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, int32_t camX, int32_t camY, bool bac3d) {
+void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, int32_t camX, int32_t camY,
+                  bool bac3d, bool allowWaterTint) {
     if (!s || s->hidden || !s->res || !s->res->loaded) return;
     const DsprImage *img = spr_image(s);
     if (!img) return;
@@ -165,6 +168,14 @@ void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, in
         sy += (s->ppos[0][1] >> 8);
     }
 
+    /* Water Palace underwater sprite tint (exact ZFX_TINT_ARGB: R*0.60, G*0.97, B*1.00 -> 0x807C4D). */
+    uint32_t bgr = 0x808080u;
+    if (allowWaterTint && !s->screen && g_dcp_world.zone == 1 &&
+        (g_obj_camera[0].flags & 0x1000000u) && !(g_obj_camera[0].flags & 0x2000000u) &&
+        py >= (int32_t)g_obj_camera[0].water) {
+        bgr = 0x807C4Du;
+    }
+
     const int prio = (int)((s->flags >> 17) & 3u);
     const int order = s->order > 63 ? 63 : (int)s->order;
     const int otZ = bac3d ? (500 + (order >> 1)) : (kObjPrioZ[prio] + order);
@@ -192,21 +203,25 @@ void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, in
             xs[k] = (int)(sx + ((rx * cs - ry * sn) >> 12));
             ys[k] = (int)(sy + ((rx * sn + ry * cs) >> 12));
         }
-        emitQuadFT4Free(otZ, xs, ys, ir.page, cl, u0, v0, u1, v1, 0x808080u, semi);
+        emitQuadFT4Free(otZ, xs, ys, ir.page, cl, u0, v0, u1, v1, bgr, semi);
         return;
     }
 
-    emitQuadFT4(otZ, x0, y0, x0 + (int)w, y0 + (int)h, ir.page, cl, u0, v0, u1, v1, 0x808080u, semi);
+    emitQuadFT4(otZ, x0, y0, x0 + (int)w, y0 + (int)h, ir.page, cl, u0, v0, u1, v1, bgr, semi);
 }
 
-void drawObjSpr(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, int32_t camX, int32_t camY, bool bac3d) {
+void drawObjSpr(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, int32_t camX, int32_t camY,
+                bool bac3d, bool allowWaterTint = true) {
     if (s->multi != nullptr && s->n_multi > 1) {
         for (int i = 0; i < s->n_multi; i++)
-            drawObjSprAt(s, s->multi[i][0], s->multi[i][1], vflipExtra, camX, camY, bac3d);
+            drawObjSprAt(s, s->multi[i][0], s->multi[i][1], vflipExtra, camX, camY, bac3d, allowWaterTint);
         return;
     }
-    drawObjSprAt(s, px, py, vflipExtra, camX, camY, bac3d);
+    drawObjSprAt(s, px, py, vflipExtra, camX, camY, bac3d, allowWaterTint);
 }
+
+ObjSprite s_waterSpr;
+int s_waterSprOk = -1;
 
 }  // namespace
 
@@ -338,6 +353,57 @@ bool ps1SprBind(const uint8_t *resBuf, uint32_t resEnd) {
     return true;
 }
 
+bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
+                        uint8_t *scratch32k, uint32_t *outResEnd) {
+    s_ready = false;
+    s_vfs = nullptr; s_vfsSz = 0;
+    s_waterSprOk = -1;
+    if (!resDst || !scratch32k || pakSize < 2048) return false;
+    if (!sr_cdReadBlocking(pakLba, 1, scratch32k)) return false;
+    if (scratch32k[0] != 'R' || scratch32k[1] != 'P' || scratch32k[2] != 'A' || scratch32k[3] != 'K') return false;
+
+    const unsigned n = le16(scratch32k + 6);
+    uint32_t resEnd = 0, sppgOff = 0, sppgSz = 0, spclOff = 0, spclSz = 0;
+    bool hasVfs = false, hasStbl = false;
+    for (unsigned i = 0; i < n && 32u + (i + 1u) * 16u <= 2048u; i++) {
+        const uint8_t *e = scratch32k + 32u + i * 16u;
+        const uint32_t off = le32(e + 4), len = le32(e + 8);
+        if (off > pakSize || len > pakSize - off) return false;
+        if (memcmp(e, "VFS0", 4) == 0) { hasVfs = true; if (off + len > resEnd) resEnd = off + len; }
+        else if (memcmp(e, "STBL", 4) == 0) { hasStbl = true; if (off + len > resEnd) resEnd = off + len; }
+        else if (memcmp(e, "SPPG", 4) == 0) { sppgOff = off; sppgSz = len; }
+        else if (memcmp(e, "SPCL", 4) == 0) { spclOff = off; spclSz = len; }
+    }
+    const uint32_t resAligned = (resEnd + 2047u) & ~2047u;
+    if (!hasVfs || !hasStbl || !sppgSz || !spclSz || resAligned > resCap) return false;
+
+    if (!sr_cdReadBlocking(pakLba, resAligned >> 11, resDst)) return false;
+
+    const unsigned nPages = sppgSz / 32768u;
+    for (unsigned i = 0; i < nPages && i < kMaxSprPages; i++) {
+        const uint32_t off = sppgOff + i * 32768u;
+        if (!sr_cdReadBlocking(pakLba + (off >> 11), 16, scratch32k)) return false;
+        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k),
+                               {.pos = {{.x = (int16_t)kPageX[i], .y = (int16_t)kPageY[i]}},
+                                .size = {{.w = 64, .h = 256}}});
+        SR_DBG(sr_dbgVramMark((int)kPageX[i], (int)kPageY[i], 64, 256));
+    }
+
+    const uint32_t clSectors = (spclSz + 2047u) >> 11;
+    if (clSectors == 0 || clSectors > 16) return false;
+    if (!sr_cdReadBlocking(pakLba + (spclOff >> 11), clSectors, scratch32k)) return false;
+    const unsigned nCluts = spclSz / 32u;
+    for (unsigned i = 0; i < nCluts && i < 120u; i++) {
+        const unsigned row = i / kClutsPerRow, col = i % kClutsPerRow;
+        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k + i * 32u),
+                               {.pos = {{.x = (int16_t)(col * 16u), .y = (int16_t)(kClutBaseY + row)}},
+                                .size = {{.w = 16, .h = 1}}});
+        SR_DBG(sr_dbgVramMark((int)(col * 16u), (int)(kClutBaseY + row), 16, 1));
+    }
+    if (outResEnd) *outResEnd = resAligned;
+    return ps1SprBind(resDst, resEnd);
+}
+
 void ps1ObjectsDraw(int32_t camX, int32_t camY) {
     if (!s_ready || !g_obj.hdr) return;
 
@@ -346,13 +412,36 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
         if (!o->used || (o->h.obj_flags & 4)) continue;
         if (o->has_sprA) drawObjSpr(&o->sprA, o->sprA.x, o->sprA.y, 0, camX, camY, false);
         const bool is3d = (o->bac3d != 0);
-        if (o->has_spr && (is3d || !(o->spr.flags & 0x80000u))) {
+        const bool suppressStandIn = (!g_ps1ModelSprites && o->model != nullptr);
+        if (o->has_spr && !suppressStandIn && (is3d || !(o->spr.flags & 0x80000u))) {
             drawObjSpr(&o->spr, o->spr.x, o->spr.y, 0, camX, camY, is3d);
         }
         for (int i = 0; i < o->n_xspr; i++) {
             const ObjSprite *xs = o->xspr[i];
             if (!xs || !xs->res) continue;
             drawObjSpr(xs, xs->x, xs->y, 0, camX, camY, false);
+        }
+    }
+
+    /* 1b. Water Palace animated water surface (ac_eff_water.bac anim 3 every 0x40 px along water line) */
+    if (g_dcp_world.zone == 1 && (g_obj_camera[0].flags & 0x1000000u) && !(g_obj_camera[0].flags & 0x2000000u)) {
+        if (s_waterSprOk < 0) {
+            s_waterSprOk = 0;
+            if (g_obj.res[OBJ_BAC_EFF_WATER].loaded && g_obj.res[OBJ_BAC_EFF_WATER].n_anims > 3) {
+                spr_init(&s_waterSpr, &g_obj.res[OBJ_BAC_EFF_WATER], 3, SPR_LOOP | 0x400u);
+                s_waterSpr.order = 0x15;
+                s_waterSprOk = 1;
+            }
+        }
+        if (s_waterSprOk) {
+            spr_process(&s_waterSpr, nullptr, nullptr);
+            const int32_t wy = (int32_t)g_obj_camera[0].water;
+            const int32_t sy = wy - camY;
+            if (sy >= -16 && sy <= 256) {
+                const int32_t xStart = (camX & ~63) - 64;
+                for (int32_t wx = xStart; wx < camX + 384; wx += 64)
+                    drawObjSprAt(&s_waterSpr, wx, wy, 0, camX, camY, false, false);
+            }
         }
     }
 
@@ -374,14 +463,14 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
         p[4] = xy((tq[i].x[3] >> 8) - camX, (tq[i].y[3] >> 8) - camY);
     }
 
-    /* 3. Spinning world rings + scattered rings */
+    /* 3. Spinning world rings + scattered rings (never tinted underwater, matching DS) */
     const ObjSprite *rs = ring_draw_sprite();
     if (rs) {
         const int nr = ring_draw_count();
         for (int i = 0; i < nr; i++) {
             s32 rx, ry; int vf;
             if (ring_draw_get(i, &rx, &ry, &vf))
-                drawObjSpr(rs, rx >> 8, ry >> 8, vf, camX, camY, false);
+                drawObjSpr(rs, rx >> 8, ry >> 8, vf, camX, camY, false, false);
         }
     }
 
@@ -390,11 +479,11 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
     for (int i = 0; i < nfx; i++) {
         const ObjSprite *fs = nullptr;
         if (ring_fx_get(i, &fs) && fs)
-            drawObjSpr(fs, fs->x, fs->y, 0, camX, camY, false);
+            drawObjSpr(fs, fs->x, fs->y, 0, camX, camY, false, false);
     }
 }
 
-void ps1UiDraw() {
+void ps1UiDraw(int screenFlash) {
     if (!s_ready) return;
     ui_draw_tr(); /* runs Dreamcast's exact sort_quads() painter's order! */
     const UiQuad **sorted = nullptr;
@@ -469,6 +558,12 @@ void ps1UiDraw() {
             const uint32_t v = (mag * 16u) > 255u ? 255u : (mag * 16u);
             emitTileFlat(1, 0, 0, 320, 240, br > 0 ? ((v << 16) | (v << 8) | v) : 0x000000u, true);
         }
+    }
+
+    /* Screen flash (OBJ_FX_SCREEN_FLASH: mine / Kuragen bomb white flash fading over 16 frames) */
+    if (screenFlash > 0) {
+        const uint32_t v = (uint32_t)(screenFlash > 16 ? 16 : screenFlash) * 15u;
+        emitTileFlat(2, 0, 0, 320, 240, (v << 16) | (v << 8) | v, true);
     }
 }
 

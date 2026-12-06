@@ -413,3 +413,117 @@ srLimbFaces:
     lui $s7, 0x1f80
     b .Lfaces_init
     nop
+
+/* -------------------------------------------------------------------------
+ * void srLimbDrawMixed(SrLimbDrawArgs *a0, const uint32_t *gtePal a1, uint32_t *lastPiPtr a2)
+ * Transforms mixed-bone limbs into Scratchpad 0x1F800000 (batching 3 verts
+ * via RTPT whenever 3 consecutive vertices share the same bone palette), then
+ * branches directly into .Lfaces_init with zero extra call overhead.
+ * ------------------------------------------------------------------------- */
+    .global srLimbDrawMixed
+    .type srLimbDrawMixed, @function
+
+srLimbDrawMixed:
+    addiu $sp, $sp, -40
+    sw $ra, 0($sp)
+    sw $s0, 4($sp)
+    sw $s1, 8($sp)
+    sw $s2, 12($sp)
+    sw $s3, 16($sp)
+    sw $s4, 20($sp)
+    sw $s5, 24($sp)
+    sw $s6, 28($sp)
+    sw $s7, 32($sp)
+
+    move $s0, $a0
+    lui $s7, 0x1f80
+    lw $s1, 0($s0)              /* verts */
+    move $s2, $s7               /* dst = Scratchpad */
+    lw $s3, 8($s0)              /* nv */
+    move $s4, $a1               /* gtePal base (32 B/entry) */
+    move $s5, $a2               /* lastPiPtr */
+    lw $s6, 0($s5)              /* lastPi */
+    beqz $s3, .Lmx_done
+
+.Lmx_loop:
+    lhu $t0, 6($s1)             /* vpi */
+    beq $t0, $s6, .Lmx_loaded
+    move $s6, $t0
+    sll $t1, $t0, 5
+    addu $t1, $t1, $s4          /* &gtePal[vpi][0] */
+    lw $t2, 0($t1)
+    lw $t3, 4($t1)
+    lw $t4, 8($t1)
+    lw $t5, 12($t1)
+    ctc2 $t2, $0
+    ctc2 $t3, $1
+    ctc2 $t4, $2
+    ctc2 $t5, $3
+    lw $t2, 16($t1)
+    lw $t3, 20($t1)
+    lw $t4, 24($t1)
+    lw $t5, 28($t1)
+    ctc2 $t2, $4
+    ctc2 $t3, $5
+    ctc2 $t4, $6
+    ctc2 $t5, $7
+
+.Lmx_loaded:
+    li $t9, 3
+    blt $s3, $t9, .Lmx_one
+    lhu $t1, 26($s1)            /* vpi of vert 1 */
+    bne $t1, $s6, .Lmx_one
+    lhu $t2, 46($s1)            /* vpi of vert 2 */
+    bne $t2, $s6, .Lmx_one
+
+    /* 3 consecutive verts share bone $s6: transform via RTPT! */
+    lwc2 $0, 0($s1)
+    lwc2 $1, 4($s1)
+    lwc2 $2, 20($s1)
+    lwc2 $3, 24($s1)
+    lwc2 $4, 40($s1)
+    lwc2 $5, 44($s1)
+    lhu $t6, 14($s1)
+    lhu $t7, 34($s1)
+    lhu $t8, 54($s1)
+    RTPT
+    mfc2 $t0, $12
+    mfc2 $t1, $13
+    mfc2 $t2, $14
+    mfc2 $t3, $17
+    mfc2 $t4, $18
+    mfc2 $t5, $19
+    sw $t0, 0($s2)
+    sh $t3, 4($s2)
+    sh $t6, 6($s2)
+    sw $t1, 8($s2)
+    sh $t4, 12($s2)
+    sh $t7, 14($s2)
+    sw $t2, 16($s2)
+    sh $t5, 20($s2)
+    sh $t8, 22($s2)
+    addiu $s1, $s1, 60
+    addiu $s2, $s2, 24
+    addiu $s3, $s3, -3
+    bgtz $s3, .Lmx_loop
+    b .Lmx_done
+
+.Lmx_one:
+    lwc2 $0, 0($s1)
+    lwc2 $1, 4($s1)
+    lhu $t6, 14($s1)
+    addiu $s3, $s3, -1
+    RTPS
+    mfc2 $t0, $14
+    mfc2 $t3, $19
+    sw $t0, 0($s2)
+    sh $t3, 4($s2)
+    sh $t6, 6($s2)
+    addiu $s1, $s1, 20
+    addiu $s2, $s2, 8
+    bgtz $s3, .Lmx_loop
+
+.Lmx_done:
+    sw $s6, 0($s5)
+    b .Lfaces_init
+    nop

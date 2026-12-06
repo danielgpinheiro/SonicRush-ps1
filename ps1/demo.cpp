@@ -23,6 +23,7 @@
 #include "platform/perf.hh"
 #include "render/bench.hh"
 #include "render/modelbench.hh"
+#include "render/stage.hh"
 #if SR_CORE
 #include "game/core.hh"
 #endif
@@ -168,7 +169,13 @@ void DemoScene::frame() {
     /* the GPU tail of the previous frame: how long it still had to draw before this one could queue */
     {
         const uint16_t l0 = lines();
+#if SR_CORE && SR_MODEL_BENCH
+        /* P11 double-buffered GPU overlap: kick Frame N-1's OT onto DMA2 immediately after flip()
+         * so the PS1 GPU rasterizes FB_cur IN PARALLEL while the CPU runs Frame N's sim + draw! */
+        chainKickPending();
+#else
         chainWait();
+#endif
         g_srPerf[kPfGpuTail] = (uint16_t)(lines() - l0);
         if (g_srPerf[kPfGpuTail] > g_srPerf[kPfGpuTailMost]) g_srPerf[kPfGpuTailMost] = g_srPerf[kPfGpuTail];
     }
@@ -200,7 +207,17 @@ void DemoScene::frame() {
 
     chainBegin();
     const uint16_t l2d = lines();
-    fill(1023, gpu().getParity() ? 256 : 0, 8, 12, 28);
+    {
+        const uint32_t bd = sr::stageBackdropBgr();
+#if SR_CORE && SR_MODEL_BENCH
+        /* Deferred submission executes on the NEXT frame when parity flips: target (!parity)'s back buffer! */
+        fill(1023, gpu().getParity() ? 0 : 256, (uint8_t)(bd & 0xffu), (uint8_t)((bd >> 8) & 0xffu),
+             (uint8_t)((bd >> 16) & 0xffu));
+#else
+        fill(1023, gpu().getParity() ? 256 : 0, (uint8_t)(bd & 0xffu), (uint8_t)((bd >> 8) & 0xffu),
+             (uint8_t)((bd >> 16) & 0xffu));
+#endif
+    }
 
     bool bench = false;
 #if SR_CORE
@@ -241,7 +258,11 @@ void DemoScene::frame() {
              fail ? 0x30 : pass ? 0x40 : 0x60);
     }
 #endif
+#if SR_CORE && SR_MODEL_BENCH
+    chainDefer();
+#else
     chainSubmit();
+#endif
     g_srPerf[kPfBuildLines] = (uint16_t)(lines() - lStart);
     if (g_srPerf[kPfBuildLines] > g_srPerf[kPfBuildMost]) g_srPerf[kPfBuildMost] = g_srPerf[kPfBuildLines];
     g_srPerf[kPfPrims] = g_srChainPrims;

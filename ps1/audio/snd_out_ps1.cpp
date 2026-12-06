@@ -266,8 +266,7 @@ int ps1AudioBootPreload(void) {
         PS1SpuInit();
         s_spuInited = true;
     }
-    /* Reset OverlaySlot scratch (TEST.OVL already finished during boot). */
-    sr::g_arena[sr::kArOverlay].reset();
+    /* OverlaySlot is managed by coreStart() (ZONES.OVL sits at its base); streamCdToSpu uses mark()/release(). */
 
     uint32_t lba = 0, sz = 0;
     /* 1. Preload CORE.SRB wave blob into 0x01000..0x30FFF (192 KiB cap). */

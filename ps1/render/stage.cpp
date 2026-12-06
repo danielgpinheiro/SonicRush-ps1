@@ -11,6 +11,15 @@
 #include "debug_overlay.h"
 #include "gpu_chain.hh"
 
+#if SR_CORE && SR_MODEL_BENCH
+extern "C" {
+#include "objects/objects.h"
+#include "zonefx/zonefx.h"
+void zonefx_host_palettes(const uint16_t *map_pal, const uint16_t *bg_pals, int n);
+void zonefx_host_reinit_palettes(void);
+}
+#endif
+
 extern psyqo::GPU *g_ps1GPU;
 volatile uint32_t g_srBenchBgWords, g_srBenchLayerBlocks, g_srBenchLayerWords;
 
@@ -20,6 +29,7 @@ using namespace sr;
 
 constexpr uint32_t kStageTexpage = 0xE1000000u | 8u | (1u << 7); /* x 512, 8bpp: even page base */
 constexpr uint32_t kStageClut = (496u << 6) | (0u >> 4);
+constexpr uint32_t kStageTintClut = (507u << 6) | (0u >> 4); /* row 507: Water Palace tinted map CLUT */
 constexpr uint32_t kBgTexpage = 0xE1000000u | 7u; /* x 448, 4bpp */
 constexpr uint32_t kStagePageAttr = kStageTexpage & 0xffffu;
 constexpr uint32_t kBgPageAttr = kBgTexpage & 0xffffu;
@@ -29,15 +39,47 @@ constexpr uint32_t kBgTintClut = (498u << 6) | (0u >> 4);
 /* Keep CHRE/CHRO in normal RAM (never in Scratchpad 0x1F800000..0x1F8001FF which pm1/limb_hot.S uses!). */
 static uint8_t s_emptyBits[128];
 static uint8_t s_opaqueBits[128];
+static uint8_t s_blockOpaque[256]; /* 1 bit per block (up to 2048 blocks): 1 if all 64 tiles opaque */
+static uint16_t s_blockBox[2048];  /* tight non-empty 8x8 tile bbox: bit15=nonempty, [2:0]=x0, [5:3]=y0, [8:6]=w-1, [11:9]=h-1 */
 
 constexpr int kScreenW = 320, kScreenH = 240;
 constexpr int kLayerZ[2] = {940, 85}; /* layer B behind OBJ prio2, layer A between OBJ prio1 & prio0 */
 constexpr int kBgZ = 1020;
 constexpr unsigned kBgCacheMax = 8192;
 static uint8_t s_bgRun[kBgCacheMax];
+static uint8_t s_bgCharSolid[1024]; /* 0 = textured, else 0x80 | solid 4bpp index (0..15) */
+static uint32_t s_bgRgb24[2][256];  /* live 24-bit GP0 TILE colors: [0]=normal BG1, [1]=water BG1 */
 static const uint8_t *s_bgRunMap;
 static unsigned s_bgRunTiles;
 static uint16_t s_bgPal[256];
+static uint32_t s_backdropBgr;
+static bool s_hasBgCh;
+
+inline uint32_t ps1Bgr555ToRgb24(uint16_t c) {
+    return (((uint32_t)(c & 0x7C00u)) << 9) | (((uint32_t)(c & 0x03E0u)) << 6) | (((uint32_t)(c & 0x001Fu)) << 3);
+}
+
+#if SR_CORE && SR_MODEL_BENCH
+/* 1:1 Dreamcast zonefx palette state (stored in DC ARGB1555 so zonefx.c formulas run unmodified!). */
+constexpr unsigned kMaxBgPals = 17; /* 1 base BGPL + up to 16 BGAP alternate palettes (Zone 4 = 16) */
+static uint16_t s_zfxMapPal[256];
+static uint16_t s_zfxBgPals[kMaxBgPals][256];
+static int s_zfxNumBgPals;
+static uint16_t s_zfxSent[4][256];
+static uint8_t s_zfxSentOk[4];
+static bool s_zfxAttached;
+static int s_zfxZone = -1;
+
+inline uint16_t ps1ToDc1555(uint16_t c) {
+    const uint16_t r = c & 0x1fu, g = (c >> 5) & 0x1fu, b = (c >> 10) & 0x1fu;
+    return (uint16_t)((c & 0x8000u) | (r << 10) | (g << 5) | b);
+}
+inline uint16_t dcToPs1Bgr(uint16_t c, bool transparent) {
+    if (transparent) return 0x0000u;
+    const uint16_t r = (c >> 10) & 0x1fu, g = (c >> 5) & 0x1fu, b = c & 0x1fu;
+    return (uint16_t)(0x8000u | (b << 10) | (g << 5) | r);
+}
+#endif
 
 /* P05b: one 64x64 8bpp texture per block, composed from the resident CHR0 page and uploaded once.
  * The layer pass then queues one variable-size sprite (plus its texture-page command) per block. */
@@ -46,6 +88,7 @@ constexpr unsigned kVramPageX = 768;
 constexpr uint32_t kVramPage0 = 0xE1000000u | (kVramPageX / 64u) | (1u << 7); /* 8bpp */
 constexpr uint32_t kVramPage1 = kVramPage0 | (1u << 4);                       /* y 256 */
 static uint16_t s_texKey[kVramSlots]; /* 0 = empty, else block id + 1 */
+static uint8_t s_blockSlot[2048];     /* O(1) block id -> VRAM slot (0..31), or 0xFF if uncached */
 static uint8_t s_texNext;
 static uint16_t s_texWords[64 * 32] __attribute__((aligned(4)));
 
@@ -211,6 +254,7 @@ static void buildTintPalette(const StagePack &pack) {
         const uint16_t c = le16(pl->data + i * 2);
         const unsigned r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
         tint[i] = (uint16_t)((c & 0x8000) | ((r * 3) / 5) | ((g ? g - 1 : 0) << 5) | (b << 10));
+        s_bgRgb24[1][i] = ps1Bgr555ToRgb24(tint[i]);
     }
     g_ps1GPU->uploadToVRAM(tint, {.pos = {{.x = 0, .y = 498}}, .size = {{.w = 256, .h = 1}}});
     SR_DBG(sr_dbgVramMark(0, 498, 256, 1));
@@ -227,36 +271,150 @@ static void animateNeon(const StagePack &pack, unsigned frame) {
                        b = (((c >> 10) & 31) * scale) >> 3;
         bank[i] = (uint16_t)((c & 0x8000) | (r > 31 ? 31 : r) | ((g > 31 ? 31 : g) << 5) |
                              ((b > 31 ? 31 : b) << 10));
+        s_bgRgb24[0][i] = ps1Bgr555ToRgb24(bank[i]);
     }
     g_ps1GPU->uploadToVRAM(bank, {.pos = {{.x = 0, .y = 497}}, .size = {{.w = 16, .h = 1}}});
 }
 
-/* BG1: 8x8 4bpp tiles with exact 1-pixel smooth scroll and Dreamcast ZoneBg_* parallax ratios. */
-void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
+/* Emit one horizontal BG1 tile slice covering screen rows [sy0, sy0 + stripH) from tilemap row ty,
+ * starting at sub-tile V offset vSub (0..7, vSub + stripH <= 8) with horizontal scroll rowX.
+ * Skips any 8x8 BG1 tiles completely occluded behind opaque LAYA/LAYB stage blocks! */
+static void emitBgTileStrip(ChainSpan &bg, unsigned &bgUsed, const uint8_t *entries, unsigned bw, unsigned tiles,
+                            int sy0, int stripH, int ty, int vSub, int rowX, uint32_t clutBase,
+                            const uint32_t occLo[30], const uint32_t occHi[30]) {
+    const int offX = rowX & 7;
+    const int baseTx = rowX >> 3;
+    const unsigned bwMask = bw - 1u;
+
+    /* Compute 41-bit occlusion mask for tile columns 0..40 overlapping [sy0, sy0 + stripH). */
+    int r0 = sy0 >> 3;
+    int r1 = (sy0 + stripH - 1) >> 3;
+    if (r0 < 0) r0 = 0;
+    if (r1 > 29) r1 = 29;
+    uint32_t mLo = occLo[r0], mHi = occHi[r0];
+    if (r1 != r0 && r1 >= 0 && r0 < 30) {
+        mLo &= occLo[r1];
+        mHi &= occHi[r1];
+    }
+    uint32_t colOccLo, colOccHi;
+    if (offX == 0) {
+        colOccLo = mLo;
+        colOccHi = mHi & 0xFFu;
+        if (colOccLo == 0xFFFFFFFFu && colOccHi == 0xFFu) return;
+    } else {
+        /* col 0 -> cell 0; col k (1..39) -> cell k-1 & cell k; col 40 -> cell 39 */
+        colOccLo = (mLo & 1u) | (mLo & (mLo << 1));
+        const uint32_t mHiShift = (mHi << 1) | (mLo >> 31);
+        colOccHi = (mHi & mHiShift & 0xFFu) | (((mHi >> 7) & 1u) << 8);
+        if (colOccLo == 0xFFFFFFFFu && colOccHi == 0x1FFu) return;
+    }
+
+    const uint16_t *rowEnt = reinterpret_cast<const uint16_t *>(entries) + (unsigned)ty * bw;
+    const uint8_t *rowRun = (tiles <= kBgCacheMax) ? (s_bgRun + (unsigned)ty * bw) : nullptr;
+    const uint32_t *rgbPal = s_bgRgb24[clutBase == kBgTintClut ? 1 : 0];
+
+    int col = 0;
+    while (col * 8 - offX < kScreenW) {
+        if ((col < 32 ? (colOccLo >> col) : (colOccHi >> (col - 32))) & 1u) {
+            col++;
+            continue;
+        }
+        const int sx = col * 8 - offX;
+        const unsigned tx = (unsigned)(baseTx + col) & bwMask;
+        const unsigned e = rowEnt[tx];
+        const unsigned c = e & 0x3FFu;
+        if (c == 0) { col++; continue; }
+        const unsigned pal = (e >> 12) & 0xFu;
+        const uint8_t rc = rowRun ? rowRun[tx] : 1u;
+        if (rc & 0x80u) {
+            /* Coalesced run of solid single-color 8x8 BG1 tiles -> 1 untextured GP0 TILE (3 words)! */
+            unsigned run = rc & 0x7Fu;
+            const unsigned maxCols = (unsigned)((kScreenW - sx + 7) >> 3);
+            if (run > maxCols) run = maxCols;
+            if (tx + run > bw) run = bw - tx;
+            const unsigned origRun = run;
+            while (run > 1u) {
+                const int tc = col + (int)run - 1;
+                if (!((tc < 32 ? (colOccLo >> tc) : (colOccHi >> (tc - 32))) & 1u)) break;
+                run--;
+            }
+            const unsigned sIdx = s_bgCharSolid[c] & 0x0Fu;
+            if (sIdx != 0) {
+                if (bgUsed + 3u > 240u) {
+                    sr::chainSpanEnd(bg, bgUsed);
+                    bg = sr::chainSpanBegin(240, kBgZ);
+                    if (!bg.frag) return;
+                    bgUsed = 0;
+                }
+                uint32_t *p = bg.data + bgUsed;
+                p[0] = 0x60000000u | rgbPal[(pal << 4) | sIdx];
+                p[1] = xy(sx, sy0);
+                p[2] = ((uint32_t)stripH << 16) | (run << 3);
+                bgUsed += 3u;
+            }
+            col += (int)origRun;
+            continue;
+        }
+        unsigned run = 1;
+        if (rowRun && !(e & 0xC00u)) {
+            run = rc;
+            const unsigned maxCols = (unsigned)((kScreenW - sx + 7) >> 3);
+            if (run > maxCols) run = maxCols;
+            if (tx + run > bw) run = bw - tx;
+            /* Trim trailing occluded columns to save GPU fillrate without splitting runs. */
+            while (run > 1u) {
+                const int tc = col + (int)run - 1;
+                if (!((tc < 32 ? (colOccLo >> tc) : (colOccHi >> (tc - 32))) & 1u)) break;
+                run--;
+            }
+        }
+        const bool flipped = (e & 0xC00u) != 0;
+        const unsigned need = flipped ? 9u : ((run > 1u || stripH != 8) ? 4u : 3u);
+        if (bgUsed + need > 240u) {
+            sr::chainSpanEnd(bg, bgUsed);
+            bg = sr::chainSpanBegin(240, kBgZ);
+            if (!bg.frag) return;
+            bgUsed = 0;
+        }
+        uint32_t *p = bg.data + bgUsed;
+        const uint32_t u = (c & 31u) << 3;
+        const uint32_t v = (c >> 5) << 3;
+        if (flipped) {
+            const bool hf = (e & 0x400u) != 0, vf = (e & 0x800u) != 0;
+            const uint32_t u0 = hf ? u + 8u : u, u1 = hf ? u : u + 8u;
+            const uint32_t v0 = vf ? (v + 8u - (uint32_t)vSub) : (v + (uint32_t)vSub);
+            const uint32_t v1 = vf ? (v + 8u - (uint32_t)(vSub + stripH)) : (v + (uint32_t)(vSub + stripH));
+            p[0] = 0x2C808080u;
+            p[1] = xy(sx, sy0);          p[2] = clutuv(clutBase + pal, u0, v0);
+            p[3] = xy(sx + 8, sy0);      p[4] = (kBgPageAttr << 16) | uv(u1, v0);
+            p[5] = xy(sx, sy0 + stripH); p[6] = uv(u0, v1);
+            p[7] = xy(sx + 8, sy0 + stripH); p[8] = uv(u1, v1);
+        } else if (run > 1u || stripH != 8) {
+            p[0] = 0x64808080u;
+            p[1] = xy(sx, sy0);
+            p[2] = clutuv(clutBase + pal, u, v + (uint32_t)vSub);
+            p[3] = ((uint32_t)stripH << 16) | (run << 3);
+        } else {
+            p = spr8(p, 0x808080u, sx, sy0, u, v, clutBase + pal);
+        }
+        bgUsed += need;
+        col += (int)run;
+    }
+}
+
+/* BG1: 8x8 4bpp tiles with exact 1:1 Dreamcast zonefx_lines() per-band / wave scroll & dual CLUTs. */
+void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
+            const uint32_t occLo[30], const uint32_t occHi[30]) {
+#if !(SR_CORE && SR_MODEL_BENCH)
     animateNeon(pack, frame);
+#endif
     const StageSection *mp = stageSection(pack, "BGMP");
-    const StageSection *ch = stageSection(pack, "BGCH");
-    if (!mp || !ch || mp->size < 4) return;
+    if (!mp || !mp->data || !s_hasBgCh || mp->size < 4) return;
     const unsigned bw = le16(mp->data), bh = le16(mp->data + 2);
     if (bw == 0 || bh == 0 || mp->size < 4 + bw * bh * 2) return;
     const uint8_t *entries = mp->data + 4;
-    const unsigned bgW = bw * 8, bgH = bh * 8;
+    const unsigned bgW = bw * 8u, bgH = bh * 8u;
     if (uint32_t *tp = sr::chainPrim(1, 1021)) *tp = kBgTexpage;
-    int bgX = 0, bgY = 0;
-    const int mapH = (int)pack.heightPx > 256 ? (int)pack.heightPx : 256;
-    if (pack.zone == 1) { /* Water Palace */
-        bgX = (camX >> 4);
-        bgY = (camY * 34) / (mapH - 192);
-    } else if (pack.zone == 3) { /* Night Carnival */
-        bgX = camX / 18;
-        bgY = (camY * 48) / (mapH - 192);
-    } else { /* Leaf Storm (ZoneBg_Zone1_Update): x = camX / 14, y = camY * 48 / (mapH - 192) */
-        bgX = camX / 14;
-        bgY = (camY * 48) / (mapH - 192);
-    }
-    if (bgX < 0) bgX = 0;
-    if (bgY < 0) bgY = 0;
-    uint32_t color = 0x808080;
     ChainSpan bg = sr::chainSpanBegin(240, kBgZ);
     if (!bg.frag) return;
     unsigned bgUsed = 0;
@@ -266,13 +424,28 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
             for (unsigned tx = 0; tx < bw; tx++) {
                 const unsigned e = le16(entries + (ty * bw + tx) * 2);
                 const unsigned c = e & 0x3FF;
+                if (c && (s_bgCharSolid[c] & 0x80u)) {
+                    const unsigned pal = (e >> 12) & 0xFu;
+                    const uint8_t solidTag = s_bgCharSolid[c];
+                    unsigned len = 1;
+                    while (tx + len < bw && len < 127u) {
+                        const unsigned e2 = le16(entries + (ty * bw + tx + len) * 2);
+                        const unsigned c2 = e2 & 0x3FFu;
+                        if (c2 == 0 || s_bgCharSolid[c2] != solidTag || ((e2 >> 12) & 0xFu) != pal) break;
+                        len++;
+                    }
+                    s_bgRun[ty * bw + tx] = (uint8_t)(0x80u | len);
+                    continue;
+                }
                 unsigned len = 1;
                 if (c && !(e & 0xC00)) {
                     const unsigned pal = (e >> 12) & 0xF;
                     while (tx + len < bw && (c % 32) + len < 32) {
                         const unsigned e2 = le16(entries + (ty * bw + tx + len) * 2);
                         const unsigned c2 = e2 & 0x3FF;
-                        if (c2 != ((c + len) & 0x3FF) || (e2 & 0xC00) || ((e2 >> 12) & 0xF) != pal) break;
+                        if (c2 != ((c + len) & 0x3FF) || (e2 & 0xC00) || ((e2 >> 12) & 0xF) != pal ||
+                            (s_bgCharSolid[c2] & 0x80u))
+                            break;
                         len++;
                     }
                 }
@@ -282,6 +455,86 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
         s_bgRunMap = entries;
         s_bgRunTiles = tiles;
     }
+
+#if SR_CORE && SR_MODEL_BENCH
+    if (s_zfxAttached) {
+        const ZfxLine *zl = zonefx_lines();
+        const bool waterOn = (pack.zone == 1) && (g_obj_camera[0].flags & 0x1000000u) &&
+                             !(g_obj_camera[0].flags & 0x2000000u);
+        int waterScreenY = kScreenH;
+        if (waterOn) {
+            waterScreenY = (int)g_obj_camera[0].water - camY;
+            if (waterScreenY < 0) waterScreenY = 0;
+            else if (waterScreenY > kScreenH) waterScreenY = kScreenH;
+        }
+
+        /* Group consecutive screen rows into vertical bands sharing (x, y, water-bank).
+         * Wave zones (Water Palace underwater wave, Mirage Road heat haze) quantize to 8-px strips
+         * aligned to tile rows so BG1 stays locked at 60 fps (~30 strips total, zero sub-tile splits). */
+        const bool hasWave = (pack.zone == 1 || pack.zone == 2 || (pack.zone == 7 && pack.act == 1));
+        int sy = 0;
+        while (sy < kScreenH) {
+            const int d0 = sy - 24;
+            const int c0 = d0 < 0 ? 0 : (d0 > 191 ? 191 : d0);
+            const int x0 = (int)(zl[c0].x & (bgW - 1u));
+            const int y0 = (int)zl[c0].y;
+            const bool w0 = (sy >= waterScreenY);
+            int syEnd = sy + 1;
+            bool isWaveBand = false;
+            while (syEnd < kScreenH) {
+                const int dn = syEnd - 24;
+                const int cn = dn < 0 ? 0 : (dn > 191 ? 191 : dn);
+                if ((syEnd >= waterScreenY) != w0) break;
+                const int xn = (int)(zl[cn].x & (bgW - 1u));
+                const int yn = (int)zl[cn].y;
+                if (xn != x0 || yn != y0) {
+                    if (hasWave && (syEnd - sy) < 8) { isWaveBand = true; syEnd++; continue; }
+                    break;
+                }
+                syEnd++;
+            }
+            const uint32_t clutBase = w0 ? kBgTintClut : kBgClut;
+            if (isWaveBand) {
+                /* Single 8-px strip from nearest tile row (no vertical split inside wave). */
+                const int texY = (y0 + (sy - 24)) & (int)(bgH - 1u);
+                const int h = (syEnd - sy) > 8 ? 8 : (syEnd - sy);
+                emitBgTileStrip(bg, bgUsed, entries, bw, tiles, sy, h, texY >> 3, 0, x0, clutBase, occLo, occHi);
+                if (!bg.frag) return;
+            } else {
+                int curY = sy;
+                while (curY < syEnd) {
+                    const int texY = (y0 + (curY - 24)) & (int)(bgH - 1u);
+                    const int ty = texY >> 3;
+                    const int vSub = texY & 7;
+                    int h = 8 - vSub;
+                    if (curY + h > syEnd) h = syEnd - curY;
+                    emitBgTileStrip(bg, bgUsed, entries, bw, tiles, curY, h, ty, vSub, x0, clutBase, occLo, occHi);
+                    if (!bg.frag) return;
+                    curY += h;
+                }
+            }
+            sy = syEnd;
+        }
+        sr::chainSpanEnd(bg, bgUsed);
+        g_srBenchBgWords = bgUsed;
+        return;
+    }
+#endif
+
+    int bgX = 0, bgY = 0;
+    const int mapH = (int)pack.heightPx > 256 ? (int)pack.heightPx : 256;
+    if (pack.zone == 1) {
+        bgX = (camX >> 4);
+        bgY = (camY * 34) / (mapH - 192);
+    } else if (pack.zone == 3) {
+        bgX = camX / 18;
+        bgY = (camY * 48) / (mapH - 192);
+    } else {
+        bgX = camX / 14;
+        bgY = (camY * 48) / (mapH - 192);
+    }
+    if (bgX < 0) bgX = 0;
+    if (bgY < 0) bgY = 0;
     const int offY = bgY & 7;
     const int baseTy = (bgY >> 3);
     for (int row = 0; row * 8 - offY < kScreenH; row++) {
@@ -294,45 +547,8 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame) {
             rowX += (int)s_sin[((sy * 3 + (int)frame * 5) >> 3) & 63] >> 3;
         }
         const int ty = (baseTy + row) & (int)(bh - 1);
-        const int offX = rowX & 7;
-        const int baseTx = (rowX >> 3);
-        int col = 0;
-        while (col * 8 - offX < kScreenW) {
-            const int sx = col * 8 - offX;
-            const int tx = (baseTx + col) & (int)(bw - 1);
-            const unsigned e = le16(entries + (ty * bw + tx) * 2);
-            const unsigned c = e & 0x3FF;
-            if (c == 0) { col++; continue; }
-            const unsigned pal = (e >> 12) & 0xF;
-            unsigned run = 1;
-            if (tiles <= kBgCacheMax && !(e & 0xC00)) {
-                run = s_bgRun[ty * bw + tx];
-                const unsigned maxCols = (unsigned)((kScreenW - sx + 7) >> 3);
-                if (run > maxCols) run = maxCols;
-                if (tx + (int)run > (int)bw) run = bw - (unsigned)tx;
-            }
-            const unsigned need = (e & 0xC00) ? 9 : (run > 1 ? 4 : 3);
-            if (bgUsed + need > 240) {
-                sr::chainSpanEnd(bg, bgUsed);
-                bg = sr::chainSpanBegin(240, kBgZ);
-                if (!bg.frag) return;
-                bgUsed = 0;
-            }
-            uint32_t *p = bg.data + bgUsed;
-            if (e & 0xC00) {
-                p = quad8(p, color, sx, sy, (c & 31) << 3, (c >> 5) << 3, (e & 0x400) != 0, (e & 0x800) != 0,
-                          clutBase + pal, kBgPageAttr);
-            } else if (run > 1) {
-                p[0] = 0x64808080u;
-                p[1] = xy(sx, sy);
-                p[2] = clutuv(clutBase + pal, (c & 31) << 3, (c >> 5) << 3);
-                p[3] = (8u << 16) | (run << 3);
-            } else {
-                p = spr8(p, color, sx, sy, (c & 31) << 3, (c >> 5) << 3, clutBase + pal);
-            }
-            bgUsed += need;
-            col += (int)run;
-        }
+        emitBgTileStrip(bg, bgUsed, entries, bw, tiles, sy, 8, ty, 0, rowX, clutBase, occLo, occHi);
+        if (!bg.frag) return;
     }
     sr::chainSpanEnd(bg, bgUsed);
     g_srBenchBgWords = bgUsed;
@@ -392,6 +608,7 @@ bool stageParse(StagePack &out, const uint8_t *image, uint32_t size) {
 bool stageUpload(StagePack &pack) {
     s_bgRunMap = nullptr; /* a reloaded pack may land at the same address */
     for (unsigned i = 0; i < kVramSlots; i++) s_texKey[i] = 0;
+    for (unsigned i = 0; i < 2048u; i++) s_blockSlot[i] = 0xFFu;
     s_texNext = 0;
     const StageSection *vram = stageSection(pack, "VRAM");
     if (!vram || (vram->size % 16)) return false;
@@ -416,14 +633,168 @@ bool stageUpload(StagePack &pack) {
     else
         for (unsigned i = 0; i < 128; i++) s_emptyBits[i] = 0;
     const StageSection *bgpl = stageSection(pack, "BGPL");
-    if (bgpl && bgpl->size >= 512)
-        for (unsigned i = 0; i < 256; i++) s_bgPal[i] = le16(bgpl->data + i * 2);
+    if (bgpl && bgpl->size >= 512) {
+        for (unsigned i = 0; i < 256; i++) {
+            s_bgPal[i] = le16(bgpl->data + i * 2);
+            s_bgRgb24[0][i] = ps1Bgr555ToRgb24(s_bgPal[i]);
+            s_bgRgb24[1][i] = s_bgRgb24[0][i];
+        }
+    }
+    const StageSection *bgpt = stageSection(pack, "BGPT");
+    s_backdropBgr = (bgpt && bgpt->size >= 4) ? le32(bgpt->data) : 0u;
+    const StageSection *bgch = stageSection(pack, "BGCH");
+    s_hasBgCh = (bgch != nullptr);
+    for (unsigned c = 0; c < 1024u; c++) s_bgCharSolid[c] = 0;
+    if (bgch && bgch->data && bgch->size >= 32768u) {
+        for (unsigned c = 0; c < 1024u; c++) {
+            const unsigned tx = c & 31u, ty = c >> 5;
+            const uint8_t *base = bgch->data + (ty * 8u) * 128u + tx * 4u;
+            const uint8_t b0 = base[0];
+            const uint8_t n0 = b0 & 0x0Fu;
+            if ((b0 >> 4) != n0) continue;
+            const uint32_t want = (uint32_t)b0 | ((uint32_t)b0 << 8) | ((uint32_t)b0 << 16) | ((uint32_t)b0 << 24);
+            bool same = true;
+            for (unsigned py = 0; py < 8u; py++) {
+                if (*reinterpret_cast<const uint32_t *>(base + py * 128u) != want) { same = false; break; }
+            }
+            if (same) s_bgCharSolid[c] = (uint8_t)(0x80u | n0);
+        }
+    }
     if (pack.zone == 1) buildTintPalette(pack);
+#if SR_CORE && SR_MODEL_BENCH
+    s_zfxAttached = false;
+    for (int k = 0; k < 4; k++) s_zfxSentOk[k] = 0;
+    const StageSection *clut = stageSection(pack, "CLUT");
+    for (unsigned i = 0; i < 256; i++)
+        s_zfxMapPal[i] = (clut && clut->size >= 512) ? ps1ToDc1555(le16(clut->data + i * 2)) : 0;
+    s_zfxNumBgPals = 0;
+    if (bgpl && bgpl->size >= 512) {
+        for (unsigned i = 0; i < 256; i++) s_zfxBgPals[0][i] = ps1ToDc1555(le16(bgpl->data + i * 2));
+        s_zfxNumBgPals = 1;
+        const StageSection *bgap = stageSection(pack, "BGAP");
+        if (bgap && bgap->size >= 2) {
+            unsigned extra = le16(bgap->data);
+            if (extra > kMaxBgPals - 1u) extra = kMaxBgPals - 1u;
+            for (unsigned p = 0; p < extra && 2u + (p + 1u) * 512u <= bgap->size; p++) {
+                const uint8_t *src = bgap->data + 2u + p * 512u;
+                for (unsigned i = 0; i < 256; i++) s_zfxBgPals[1 + p][i] = ps1ToDc1555(le16(src + i * 2));
+                s_zfxNumBgPals = (int)(2 + p);
+            }
+        }
+    }
+#endif
     if (o && o->size >= 128)
         for (unsigned i = 0; i < 128; i++) s_opaqueBits[i] = o->data[i];
     else
         for (unsigned i = 0; i < 128; i++) s_opaqueBits[i] = 0;
+    for (unsigned i = 0; i < 256; i++) s_blockOpaque[i] = 0;
+    for (unsigned i = 0; i < 2048u; i++) s_blockBox[i] = 0;
+    const StageSection *blk = stageSection(pack, "BLKS");
+    if (blk && blk->data) {
+        const unsigned maxB = pack.numBlocks < 2048u ? pack.numBlocks : 2048u;
+        for (unsigned b = 1; b < maxB && (b + 1u) * 128u <= blk->size; b++) {
+            const uint8_t *t = blk->data + b * 128u;
+            bool allOp = true;
+            unsigned x0 = 8, y0 = 8, x1 = 0, y1 = 0;
+            for (unsigned ty = 0; ty < 8u; ty++) {
+                for (unsigned tx = 0; tx < 8u; tx++) {
+                    const unsigned ch = le16(t + (ty * 8u + tx) * 2u) & 0x3FFu;
+                    if (!opaqueChar(ch)) allOp = false;
+                    if (!emptyChar(ch)) {
+                        if (tx < x0) x0 = tx;
+                        if (ty < y0) y0 = ty;
+                        if (tx + 1u > x1) x1 = tx + 1u;
+                        if (ty + 1u > y1) y1 = ty + 1u;
+                    }
+                }
+            }
+            if (allOp) s_blockOpaque[b >> 3] |= (uint8_t)(1u << (b & 7));
+            if (x0 < x1) {
+                s_blockBox[b] = (uint16_t)(0x8000u | x0 | (y0 << 3) | ((x1 - x0 - 1u) << 6) | ((y1 - y0 - 1u) << 9));
+            }
+        }
+    }
     return true;
+}
+
+uint32_t stageBackdropBgr() {
+    uint32_t col = (s_backdropBgr == 0x00ff00ffu) ? 0x000000u : s_backdropBgr;
+#if SR_CORE && SR_MODEL_BENCH
+    if (s_zfxAttached && s_zfxZone == 3) {
+        int evy = zonefx_bldy_level();
+        if (evy > 0) {
+            if (evy > 16) evy = 16;
+            uint32_t r = col & 0xffu, g = (col >> 8) & 0xffu, b = (col >> 16) & 0xffu;
+            r -= (r * (uint32_t)evy) >> 4;
+            g -= (g * (uint32_t)evy) >> 4;
+            b -= (b * (uint32_t)evy) >> 4;
+            col = (b << 16) | (g << 8) | r;
+        }
+    }
+#endif
+    return col & 0x00ffffffu;
+}
+
+void stageZoneFxAttach(int zone, int act) {
+#if SR_CORE && SR_MODEL_BENCH
+    /* Exact order: zonefx_init() zeroes s_base, so zonefx_host_palettes() MUST run AFTER it! */
+    s_zfxZone = zone;
+    zonefx_init(nullptr, zone, act);
+    zonefx_host_palettes(s_zfxMapPal, s_zfxNumBgPals > 0 ? s_zfxBgPals[0] : nullptr, s_zfxNumBgPals);
+    zonefx_host_reinit_palettes();
+    zonefx_update();
+    for (int k = 0; k < 4; k++) s_zfxSentOk[k] = 0;
+    s_zfxAttached = true;
+#else
+    (void)zone; (void)act;
+#endif
+}
+
+void stageZoneFxSync(const StagePack &pack) {
+#if SR_CORE && SR_MODEL_BENCH
+    if (!s_zfxAttached) return;
+    static const int16_t kRow[4] = {496, 497, 507, 498};
+    const int nPal = (pack.zone == 1) ? 4 : 2;
+    uint16_t tmp[256];
+    for (int k = 0; k < nPal; k++) {
+        const uint16_t *src = zonefx_palette(k);
+        if (!src) continue;
+        unsigned lo = 256, hi = 0;
+        if (!s_zfxSentOk[k]) {
+            lo = 0; hi = 256;
+        } else {
+            const uint32_t *a32 = reinterpret_cast<const uint32_t *>(s_zfxSent[k]);
+            const uint32_t *b32 = reinterpret_cast<const uint32_t *>(src);
+            for (unsigned i = 0; i < 128u; i++) {
+                if (a32[i] != b32[i]) {
+                    if ((i << 1) < lo) lo = i << 1;
+                    hi = (i << 1) + 2u;
+                }
+            }
+        }
+        if (lo >= hi) continue;
+        lo &= ~15u;
+        hi = (hi + 15u) & ~15u;
+        if (hi > 256u) hi = 256u;
+        const bool isBg = (k == 1 || k == 3);
+        const int bgBank = (k == 3) ? 1 : 0;
+        for (unsigned i = lo; i < hi; i++) {
+            s_zfxSent[k][i] = src[i];
+            const bool tr = isBg ? ((i & 15u) == 0u) : (i == 0u);
+            const uint16_t ps1c = dcToPs1Bgr(src[i], tr);
+            tmp[i - lo] = ps1c;
+            if (isBg) s_bgRgb24[bgBank][i] = ps1Bgr555ToRgb24(ps1c);
+        }
+        sr::chainWait();
+        g_ps1GPU->uploadToVRAM(tmp, {.pos = {{.x = (int16_t)lo, .y = kRow[k]}}, .size = {{.w = (int16_t)(hi - lo), .h = 1}}});
+        if (!s_zfxSentOk[k]) {
+            SR_DBG(sr_dbgVramMark(0, kRow[k], 256, 1));
+            s_zfxSentOk[k] = 1;
+        }
+    }
+#else
+    (void)pack;
+#endif
 }
 
 unsigned stageBlockC(const StagePack &pack, unsigned blockId, int baseX, int baseY, uint32_t *out, unsigned maxWords) {
@@ -435,24 +806,35 @@ extern "C" unsigned srStageBlockFallback(const StagePack *pack, unsigned blockId
     return pack ? stageBlockC(*pack, blockId, baseX, baseY, out, maxWords) : 0;
 }
 
-static unsigned texFind(unsigned id) {
+static inline unsigned texFind(unsigned id) {
+    if (id < 2048u) {
+        const uint8_t sl = s_blockSlot[id];
+        return sl < kVramSlots ? (unsigned)sl : kVramSlots;
+    }
     for (unsigned i = 0; i < kVramSlots; i++)
         if (s_texKey[i] == (uint16_t)(id + 1)) return i;
     return kVramSlots;
 }
 
+static void texSetSlot(unsigned slot, unsigned id) {
+    const uint16_t prev = s_texKey[slot];
+    if (prev && (unsigned)(prev - 1) < 2048u) s_blockSlot[prev - 1] = 0xFFu;
+    s_texKey[slot] = (uint16_t)(id + 1);
+    if (id < 2048u) s_blockSlot[id] = (uint8_t)slot;
+}
+
 static unsigned texAlloc(unsigned id, uint32_t pinMask) {
     for (unsigned i = 0; i < kVramSlots; i++)
-        if (!s_texKey[i]) { s_texKey[i] = (uint16_t)(id + 1); return i; }
+        if (!s_texKey[i]) { texSetSlot(i, id); return i; }
     for (unsigned tries = 0; tries < kVramSlots; tries++) {
         const unsigned i = s_texNext++ & (kVramSlots - 1);
         if ((pinMask & (1u << i)) == 0) {
-            s_texKey[i] = (uint16_t)(id + 1);
+            texSetSlot(i, id);
             return i;
         }
     }
     const unsigned i = s_texNext++ & (kVramSlots - 1);
-    s_texKey[i] = (uint16_t)(id + 1);
+    texSetSlot(i, id);
     return i;
 }
 
@@ -493,6 +875,7 @@ static bool texUploadBlock(const StagePack &pack, unsigned id, unsigned slot) {
     const unsigned page = slot >> 4, cell = slot & 15;
     const int x = (int)kVramPageX + (int)(cell & 3) * 32;
     const int y = (int)page * 256 + (int)(cell >> 2) * 64;
+    sr::chainWait();
     g_ps1GPU->uploadToVRAM(s_texWords,
                            {.pos = {{.x = (int16_t)x, .y = (int16_t)y}},
                             .size = {{.w = 32, .h = 64}}});
@@ -503,30 +886,75 @@ static bool texUploadBlock(const StagePack &pack, unsigned id, unsigned slot) {
 void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
     g_srBenchLayerBlocks = 0;
     g_srBenchLayerWords = 0;
-    drawBg(pack, camX, camY, frame);
+    stageZoneFxSync(pack);
     const StageSection *la = stageSection(pack, "LAYA");
     const StageSection *lb = stageSection(pack, "LAYB");
+    const unsigned laW = (la && la->data && la->size >= 4) ? le16(la->data) : 0u;
+    const unsigned laH = (la && la->data && la->size >= 4) ? le16(la->data + 2) : 0u;
+    const bool laValid = (laW && laH && la->size >= 4 + laW * laH * 2);
     unsigned ids[64];
     unsigned nids = 0;
+    uint32_t occLo[30] = {};
+    uint32_t occHi[30] = {};
+    const int bx0 = camX >> 6, bx1 = (camX + kScreenW - 1) >> 6;
+    const int by0 = camY >> 6, by1 = (camY + kScreenH - 1) >> 6;
     for (int layer = 0; layer < 2; layer++) {
         const StageSection *map = layer ? la : lb;
         if (!map || map->size < 4) continue;
         const unsigned w = le16(map->data), h = le16(map->data + 2);
         if (!w || !h || map->size < 4 + w * h * 2) continue;
-        const int bx0 = camX >> 6, bx1 = (camX + kScreenW - 1) >> 6;
-        const int by0 = camY >> 6, by1 = (camY + kScreenH - 1) >> 6;
         for (int by = by0; by <= by1; by++) {
             for (int bx = bx0; bx <= bx1; bx++) {
                 const unsigned id = layerId(*map, w, h, bx, by);
                 if (!id) continue;
+                /* Skip LAYB blocks completely occluded by an opaque LAYA block at the same (bx, by) cell! */
+                if (layer == 0 && laValid) {
+                    const unsigned aId = layerId(*la, laW, laH, bx, by);
+                    if (aId && aId < 2048u && ((s_blockOpaque[aId >> 3] >> (aId & 7)) & 1u)) continue;
+                }
                 const int baseX = bx * 64 - camX, baseY = by * 64 - camY;
                 if (baseX >= kScreenW || baseY >= kScreenH || baseX + 64 <= 0 || baseY + 64 <= 0) continue;
+                if (id < 2048u) {
+                    const uint16_t box = s_blockBox[id];
+                    if (!box) continue;
+                    const int ox = (int)(box & 7u) << 3, oy = (int)((box >> 3) & 7u) << 3;
+                    const int bw = (int)(((box >> 6) & 7u) + 1u) << 3, bh = (int)(((box >> 9) & 7u) + 1u) << 3;
+                    if (baseX + ox >= kScreenW || baseY + oy >= kScreenH || baseX + ox + bw <= 0 || baseY + oy + bh <= 0)
+                        continue;
+                }
+                if (id < 2048u && ((s_blockOpaque[id >> 3] >> (id & 7)) & 1u)) {
+                    int cx0 = (baseX + 7) >> 3;
+                    int cx1 = (baseX + 64) >> 3;
+                    int cy0 = (baseY + 7) >> 3;
+                    int cy1 = (baseY + 64) >> 3;
+                    if (cx0 < 0) cx0 = 0;
+                    if (cx1 > 40) cx1 = 40;
+                    if (cy0 < 0) cy0 = 0;
+                    if (cy1 > 30) cy1 = 30;
+                    if (cx0 < cx1 && cy0 < cy1) {
+                        uint32_t bLo = 0, bHi = 0;
+                        if (cx0 < 32) {
+                            const int e0 = cx1 < 32 ? cx1 : 32;
+                            bLo = (e0 == 32 ? 0xFFFFFFFFu : ((1u << e0) - 1u)) & ~((1u << cx0) - 1u);
+                        }
+                        if (cx1 > 32) {
+                            const int s1 = cx0 > 32 ? (cx0 - 32) : 0;
+                            const int e1 = cx1 - 32;
+                            bHi = ((1u << e1) - 1u) & ~((1u << s1) - 1u);
+                        }
+                        for (int cy = cy0; cy < cy1; cy++) {
+                            occLo[cy] |= bLo;
+                            occHi[cy] |= bHi;
+                        }
+                    }
+                }
                 bool known = false;
                 for (unsigned k = 0; k < nids; k++) if (ids[k] == id) { known = true; break; }
                 if (!known && nids < 64) ids[nids++] = id;
             }
         }
     }
+    drawBg(pack, camX, camY, frame, occLo, occHi);
     /* Pin all already-cached visible blocks so we never evict a block needed on this frame! */
     uint32_t pinMask = 0;
     for (unsigned k = 0; k < nids; k++) {
@@ -538,14 +966,15 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
         if (texFind(ids[k]) != kVramSlots) continue;
         const unsigned slot = texAlloc(ids[k], pinMask);
         pinMask |= (1u << slot);
-        if (!texUploadBlock(pack, ids[k], slot)) s_texKey[slot] = 0;
+        if (!texUploadBlock(pack, ids[k], slot)) {
+            if (ids[k] < 2048u) s_blockSlot[ids[k]] = 0xFFu;
+            s_texKey[slot] = 0;
+        }
         uploaded++;
     }
     /* Lookahead pre-warming: when no visible blocks missed cache, pre-warm 1 block in the
      * next column/row just outside the viewport so scrolling at boost speed avoids multi-block spikes! */
     if (uploaded == 0) {
-        const int bx0 = camX >> 6, bx1 = (camX + kScreenW - 1) >> 6;
-        const int by0 = camY >> 6, by1 = (camY + kScreenH - 1) >> 6;
         const int aheadX[2] = {bx1 + 1, bx0 - 1};
         for (int side = 0; side < 2 && uploaded == 0; side++) {
             const int bx = aheadX[side];
@@ -559,61 +988,121 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
                     if (!id || texFind(id) != kVramSlots) continue;
                     const unsigned slot = texAlloc(id, pinMask);
                     pinMask |= (1u << slot);
-                    if (!texUploadBlock(pack, id, slot)) s_texKey[slot] = 0;
+                    if (!texUploadBlock(pack, id, slot)) {
+                        if (id < 2048u) s_blockSlot[id] = 0xFFu;
+                        s_texKey[slot] = 0;
+                    }
                     uploaded++;
                 }
             }
         }
     }
+    int waterSplitY = kScreenH;
+#if SR_CORE && SR_MODEL_BENCH
+    if (s_zfxAttached && pack.zone == 1 && (g_obj_camera[0].flags & 0x1000000u) && !(g_obj_camera[0].flags & 0x2000000u)) {
+        waterSplitY = (int)g_obj_camera[0].water - camY;
+        if (waterSplitY < 0) waterSplitY = 0;
+        else if (waterSplitY > kScreenH) waterSplitY = kScreenH;
+    }
+#endif
     for (int layer = 0; layer < 2; layer++) {
         const StageSection *map = layer ? la : lb;
-        if (!map || map->size < 4) continue;
+        if (!map || !map->data || map->size < 4) continue;
         const unsigned w = le16(map->data), h = le16(map->data + 2);
         if (!w || !h || map->size < 4 + w * h * 2) continue;
-        const int bx0 = camX >> 6, bx1 = (camX + kScreenW - 1) >> 6;
-        const int by0 = camY >> 6, by1 = (camY + kScreenH - 1) >> 6;
         for (int by = by0; by <= by1; by++) {
             for (int bx = bx0; bx <= bx1; bx++) {
                 const unsigned id = layerId(*map, w, h, bx, by);
                 if (!id) continue;
-                const int baseX = bx * 64 - camX, baseY = by * 64 - camY;
-                if (baseX >= kScreenW || baseY >= kScreenH || baseX + 64 <= 0 || baseY + 64 <= 0) continue;
+                if (layer == 0 && laValid) {
+                    const unsigned aId = layerId(*la, laW, laH, bx, by);
+                    if (aId && aId < 2048u && ((s_blockOpaque[aId >> 3] >> (aId & 7)) & 1u)) continue;
+                }
+                int dx = bx * 64 - camX, dy = by * 64 - camY;
+                int bw = 64, bh = 64, ox = 0, oy = 0;
+                if (id < 2048u) {
+                    const uint16_t box = s_blockBox[id];
+                    if (!box) continue;
+                    ox = (int)(box & 7u) << 3;
+                    oy = (int)((box >> 3) & 7u) << 3;
+                    bw = (int)(((box >> 6) & 7u) + 1u) << 3;
+                    bh = (int)(((box >> 9) & 7u) + 1u) << 3;
+                    dx += ox;
+                    dy += oy;
+                }
+                /* Clip tight rect to [0, kScreenW) x [0, kScreenH) so GPU skips off-screen boundary pixels! */
+                if (dx < 0) { const int d = -dx; ox += d; bw -= d; dx = 0; }
+                if (dy < 0) { const int d = -dy; oy += d; bh -= d; dy = 0; }
+                if (dx + bw > kScreenW) bw = kScreenW - dx;
+                if (dy + bh > kScreenH) bh = kScreenH - dy;
+                if (bw <= 0 || bh <= 0) continue;
+
                 const unsigned slot = texFind(id);
                 if (slot == kVramSlots) continue;
                 const unsigned page = slot >> 4, cell = slot & 15;
-                const unsigned sx = (cell & 3) * 64, sy = (cell >> 2) * 64;
-                if (uint32_t *p = chainPrim(5, kLayerZ[layer])) {
-                    p[0] = page ? kVramPage1 : kVramPage0;
-                    p[1] = 0x64808080u;
-                    p[2] = xy(baseX, baseY);
-                    p[3] = clutuv(kStageClut, sx, sy);
-                    p[4] = (64u << 16) | 64u;
+                const unsigned sx = (cell & 3) * 64u + (unsigned)ox;
+                const unsigned sy = (cell >> 2) * 64u + (unsigned)oy;
+                if (dy + bh <= waterSplitY) {
+                    if (uint32_t *p = chainPrim(5, kLayerZ[layer])) {
+                        p[0] = page ? kVramPage1 : kVramPage0;
+                        p[1] = 0x64808080u;
+                        p[2] = xy(dx, dy);
+                        p[3] = clutuv(kStageClut, sx, sy);
+                        p[4] = ((uint32_t)bh << 16) | (uint32_t)bw;
+                    }
+                    g_srBenchLayerWords = g_srBenchLayerWords + 5;
+                } else if (dy >= waterSplitY) {
+                    if (uint32_t *p = chainPrim(5, kLayerZ[layer])) {
+                        p[0] = page ? kVramPage1 : kVramPage0;
+                        p[1] = 0x64808080u;
+                        p[2] = xy(dx, dy);
+                        p[3] = clutuv(kStageTintClut, sx, sy);
+                        p[4] = ((uint32_t)bh << 16) | (uint32_t)bw;
+                    }
+                    g_srBenchLayerWords = g_srBenchLayerWords + 5;
+                } else {
+                    /* Block straddles the Water Palace surface: emit exact dual-CLUT top + bottom slices. */
+                    const int hTop = waterSplitY - dy;
+                    const int hBot = bh - hTop;
+                    if (uint32_t *p = chainPrim(5, kLayerZ[layer])) {
+                        p[0] = page ? kVramPage1 : kVramPage0;
+                        p[1] = 0x64808080u;
+                        p[2] = xy(dx, dy);
+                        p[3] = clutuv(kStageClut, sx, sy);
+                        p[4] = ((uint32_t)hTop << 16) | (uint32_t)bw;
+                    }
+                    if (uint32_t *p = chainPrim(5, kLayerZ[layer])) {
+                        p[0] = page ? kVramPage1 : kVramPage0;
+                        p[1] = 0x64808080u;
+                        p[2] = xy(dx, waterSplitY);
+                        p[3] = clutuv(kStageTintClut, sx, sy + (unsigned)hTop);
+                        p[4] = ((uint32_t)hBot << 16) | (uint32_t)bw;
+                    }
+                    g_srBenchLayerWords = g_srBenchLayerWords + 10;
                 }
                 g_srBenchLayerBlocks = g_srBenchLayerBlocks + 1;
-                g_srBenchLayerWords = g_srBenchLayerWords + 5;
             }
         }
     }
-    /* Water Palace: the DS CLUT_MAP_WATER split under row 140.  The PS1 layers share one CLUT per block, so the
-     * under-water half gets a semi-transparent blue pass (the BG also uses its tinted palette), in front of the
-     * layers and behind the sprites. */
+#if !(SR_CORE && SR_MODEL_BENCH)
+    /* P05 bench fallback (without zonefx runtime): simple tint/darkness passes */
     if (pack.zone == 1) {
         if (uint32_t *p = chainPrim(4, 62)) {
-            p[0] = 0x2A600000u; /* semi-transparent blue (24-bit BGR, GP0 2Ah) */
+            p[0] = 0x2A600000u;
             p[1] = xy(0, 140);
             p[2] = xy(kScreenW, 140);
             p[3] = xy(0, kScreenH);
         }
     }
-    /* Night Carnival's BLDY: a full-screen semi-transparent black pass in front of both layers, behind sprites. */
     if (pack.zone == 3) {
         if (uint32_t *p = chainPrim(4, 60)) {
-            p[0] = 0x2A000000u | 0x000000u;
+            p[0] = 0x2A000000u;
             p[1] = xy(0, 0);
             p[2] = xy(kScreenW, 0);
             p[3] = xy(0, kScreenH);
         }
     }
+#endif
 }
 
 }  // namespace sr

@@ -47,6 +47,9 @@ struct StageView {
 
 bool stageParse(StagePack &out, const uint8_t *image, uint32_t size);
 bool stageUpload(StagePack &pack);
+uint32_t stageBackdropBgr();
+void stageZoneFxAttach(int zone, int act);
+void stageZoneFxSync(const StagePack &pack);
 void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame);
 
 /* section lookup (null when absent) */

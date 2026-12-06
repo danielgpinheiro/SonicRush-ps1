@@ -11,11 +11,16 @@ uint32_t ps1SprUpload(const uint8_t *pak, uint32_t size);
 /* Bind the permanent resident copy (bytes 0..resEnd of LS_SPR.PAK) for VFS0 + STBL lookups. */
 bool ps1SprBind(const uint8_t *resBuf, uint32_t resEnd);
 
-/* Draw all active Dreamcast objects, rings, ring sparkles, decorations, and boost trails at (camX, camY). */
+/* Stream Z<N>SPR.PAK from CD: read resident VFS0+STBL into resDst (<= resCap),
+ * stream SPPG (14x 32 KiB pages) and SPCL (CLUTs) to VRAM via scratch32k, and bind. */
+bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
+                        uint8_t *scratch32k, uint32_t *outResEnd);
+
+/* Draw all active Dreamcast objects, rings, ring sparkles, decorations, water surface, and boost trails. */
 void ps1ObjectsDraw(int32_t camX, int32_t camY);
 
-/* Draw all sorted Dreamcast UI quads (HUD, Tension Gauge, Title Card, Pause, Results, Game Over, Navi). */
-void ps1UiDraw();
+/* Draw all sorted Dreamcast UI quads (+ optional screen flash frames 0..16). */
+void ps1UiDraw(int screenFlash = 0);
 
 }  // namespace sr
 

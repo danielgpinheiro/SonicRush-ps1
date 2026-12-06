@@ -357,8 +357,16 @@ def main():
         m_limbs: list[bytes] = []
         m_verts: list[bytes] = []
         m_faces: list[bytes] = []
+
+        # Losslessly coalesce limbs with identical (mat, vis, visdef, flags, pi_key) into <=64-vertex
+        # batches, deduplicating identical 20-byte vertices and sorting mixed-bone vertices by palette
+        # index so the PS1 GTE can RTPT-batch consecutive same-bone vertices with minimal matrix loads.
+        groups: dict[tuple, list[tuple[int, list[bytes], list[bytes]]]] = {}
+        group_order: list[tuple] = []
         for lb in raw_limbs:
             l_pi, l_fv, l_nv, l_ff, l_nf, l_mat, l_vis, l_visdef, l_fl, l_pad = struct.unpack_from(LIMB_FMT, lb, 0)
+            if l_nv == 0 or l_nf == 0:
+                continue
             if is_effect and l_mat < nmat:
                 _ti, mflags = struct.unpack_from("<HH", m_mats[l_mat], 0)
                 if mflags & 0x80:  # MF_WIREFRAME (alpha=0 invisible shell in eff_barrier)
@@ -374,11 +382,68 @@ def main():
                         u0 = (_wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
                         v0 = (_wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
                         struct.pack_into("<H", raw_verts[vi], 14, (v0 << 8) | u0)
+            vs = [bytes(raw_verts[vi]) for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
+            fs = [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
+            mixed = (l_fl & 1) != 0
+            key = (l_mat, l_vis, l_visdef, l_fl, -1 if mixed else l_pi, l_pad)
+            if key not in groups:
+                groups[key] = []
+                group_order.append(key)
+            groups[key].append((l_pi, vs, fs))
+
+        def flush_batch(b_pi, b_mat, b_vis, b_visdef, b_fl, b_pad, b_verts, b_faces):
+            if not b_verts or not b_faces:
+                return
+            if b_fl & 1:
+                order = sorted(range(len(b_verts)), key=lambda idx: struct.unpack_from("<H", b_verts[idx], 6)[0])
+                remap = [0] * len(b_verts)
+                for new_i, old_i in enumerate(order):
+                    remap[old_i] = new_i
+                b_verts = [b_verts[old_i] for old_i in order]
+                remapped_f = []
+                for fbytes in b_faces:
+                    kind, p1, p2, a, b, c, d = struct.unpack_from("<BBHBBBB", fbytes, 0)
+                    remapped_f.append(struct.pack("<BBHBBBB", kind, p1, p2,
+                                                  remap[a], remap[b], remap[c],
+                                                  remap[d] if kind == 4 else 0))
+                b_faces = remapped_f
             new_fv = len(m_verts)
             new_ff = len(m_faces)
-            m_verts += [bytes(raw_verts[vi]) for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
-            m_faces += [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
-            m_limbs.append(struct.pack(LIMB_FMT, l_pi, new_fv, l_nv, new_ff, l_nf, l_mat, l_vis, l_visdef, l_fl, l_pad))
+            m_verts.extend(b_verts)
+            m_faces.extend(b_faces)
+            m_limbs.append(struct.pack(LIMB_FMT, b_pi, new_fv, len(b_verts), new_ff, len(b_faces),
+                                       b_mat, b_vis, b_visdef, b_fl, b_pad))
+
+        for key in group_order:
+            l_mat, l_vis, l_visdef, l_fl, pi_key, l_pad = key
+            b_pi = 0 if pi_key < 0 else pi_key
+            b_verts: list[bytes] = []
+            b_vmap: dict[bytes, int] = {}
+            b_faces: list[bytes] = []
+            for item_pi, vs, fs in groups[key]:
+                # Deduplicate within this chunk first to check combined vertex count
+                new_needed = sum(1 for v in set(vs) if v not in b_vmap)
+                if b_verts and len(b_verts) + new_needed > 64:
+                    flush_batch(b_pi, l_mat, l_vis, l_visdef, l_fl, l_pad, b_verts, b_faces)
+                    b_verts, b_vmap, b_faces = [], {}, []
+                if len(vs) > 64:
+                    # Preserve oversized source limbs as-is (runtime clamps at 64)
+                    flush_batch(item_pi, l_mat, l_vis, l_visdef, l_fl, l_pad, vs, fs)
+                    continue
+                local_remap = []
+                for v in vs:
+                    idx = b_vmap.get(v)
+                    if idx is None:
+                        idx = len(b_verts)
+                        b_vmap[v] = idx
+                        b_verts.append(v)
+                    local_remap.append(idx)
+                for fbytes in fs:
+                    kind, p1, p2, a, b, c, d = struct.unpack_from("<BBHBBBB", fbytes, 0)
+                    b_faces.append(struct.pack("<BBHBBBB", kind, p1, p2,
+                                               local_remap[a], local_remap[b], local_remap[c],
+                                               local_remap[d] if kind == 4 else 0))
+            flush_batch(b_pi, l_mat, l_vis, l_visdef, l_fl, l_pad, b_verts, b_faces)
         materials += m_mats
         texes += m_texs
         limbs += m_limbs

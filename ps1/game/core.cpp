@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <common/syscalls/syscalls.h>
 #include <psyqo/cdrom-device.hh>
 #include <psyqo/xprintf.h>
 
@@ -49,6 +50,9 @@ namespace sr {
 volatile uint32_t g_srCoreOk, g_srCoreVcacheOk, g_srCoreTick, g_srCoreCrc;
 volatile int32_t g_srCoreX, g_srCoreY, g_srCoreVx, g_srCoreVy;
 volatile uint32_t g_srCoreSimLines, g_srCoreSimMax;
+#if SR_DEBUG_OVERLAY || SR_PERF
+volatile uint32_t g_srDrawSplit[5]; /* stage, objects, player3d, gmk3d, ui */
+#endif
 
 namespace {
 
@@ -165,6 +169,7 @@ uint32_t mapPs1ToInputState(uint32_t pad) {
 }
 
 static int s_goalHeld = -1;
+static int s_screenFlash = 0;
 static void storyGoalHook(void *, DcPlayer *w, void *ring) {
     if (w->pf & 0x200000u) return;
     dcp_reset_gimmick_state(w);
@@ -176,13 +181,44 @@ static void storyGoalHook(void *, DcPlayer *w, void *ring) {
     w->tension_max = 0;
     w->invinc = 0;
 }
+static void ps1ObjEffectHook(void *, DcPlayer *w, s32 kind, s32 a, s32 b) {
+    switch (kind) {
+    case OBJ_FX_SCREEN_FLASH: s_screenFlash = 16; break;
+    case OBJ_FX_ENEMY_ROOM: ui_enemy_room(a, b); break;
+    case OBJ_FX_ZONE4_BLDY: zonefx_bldy(a, b); break;
+    default:
 #if SR_AUDIO
-static void audioObjEffectHook(void *, DcPlayer *w, s32 kind, s32 a, s32 b) {
-    (void)b;
-    bgm_obj_effect(w, kind, a);
+        bgm_obj_effect(w, kind, a);
+#else
+        (void)w; (void)a;
+#endif
+        break;
+    }
+}
+
+/* Map (zone 0..8, act 0..1) -> logical zone pack number 1..7 (handles z81/z82/z91/z92 reuse acts). */
+static int zoneAssetIndex(int zone, int act) {
+    if (zone >= 0 && zone <= 6) return zone + 1;
+    if (zone == 7) return act == 1 ? 3 : 1; /* z81->Z1, z82->Z3 */
+    if (zone == 8) return act == 1 ? 5 : 4; /* z91->Z4, z92->Z5 */
+    return 1;
 }
 #endif
-#endif
+
+static bool isStageTransientTag(const char tag[4]) {
+    if (tag[0] == 'C' && tag[1] == 'H' && tag[2] == 'R' && (tag[3] == 'E' || tag[3] == 'O')) return true;
+    if (tag[0] == 'B' && tag[1] == 'G' &&
+        ((tag[2] == 'P' && tag[3] == 'L') || (tag[2] == 'C' && tag[3] == 'H') || (tag[2] == 'A' && tag[3] == 'P')))
+        return true;
+    if (tag[0] == 'V' && tag[1] == 'R' && tag[2] == 'A' && tag[3] == 'M') return true;
+    if (tag[0] == 'C' && tag[1] == 'L' && tag[2] == 'U' && tag[3] == 'T') return true;
+    return false;
+}
+
+static void writeLe16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void writeLe32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
 
 /* Bind rlvl_header_t (allocated BEFORE pak in PackArena so all section offsets are positive!) in-place! */
 bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize) {
@@ -308,6 +344,10 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     s_crc = 0xffffffffu;
     s_prevButtons = 0;
     s_prevInButtons = 0;
+#if SR_MODEL_BENCH
+    s_goalHeld = -1;
+    s_screenFlash = 0;
+#endif
     if (!ftb || !cd || files == 0) return false;
     sr_ftbBind(ftb, files);
 
@@ -318,7 +358,23 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     g_arena[kArOverlay].reset();
     SR_DBG(sr_dbgVramReset());
 
-    /* 1. Read TRIG.BIN, PHYS.BIN, and stage PAK (with rlvl_header_t placed right before it in PackArena). */
+    /* Run vcache self-test BEFORE uploading BAC/3D-gimmick VRAM pages at (896..1023, 256..511). */
+    if (vcacheSelfTest()) g_srCoreVcacheOk = 1;
+
+#if SR_MODEL_BENCH
+    /* 0. Load ZONES.OVL (Zones 2..7 object + player-gimmick overlay) into 0x801C0000 and flush I-cache. */
+    if (sr_ftbFind("ZONES.OVL", &lba, &sz) && sz > 0) {
+        const uint32_t ovlAligned = (sz + 2047u) & ~2047u;
+        uint8_t *ovlDst = g_arena[kArOverlay].alloc(ovlAligned, 64);
+        if (!ovlDst || !sr_cdReadBlocking(lba, ovlAligned >> 11, ovlDst)) {
+            printf("SRUSH core: ZONES.OVL load fail (%u B)\n", (unsigned)sz);
+            return false;
+        }
+        syscall_flushCache();
+    }
+#endif
+
+    /* 1. Read TRIG.BIN, PHYS.BIN, and auto-detect stage PAK (Z11..Z72, Z81..Z92). */
     if (!sr_ftbFind("TRIG.BIN", &lba, &sz) || sz < 16640) { printf("SRUSH core: TRIG fail\n"); return false; }
     uint8_t *trigBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
     if (!trigBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, trigBuf)) { printf("SRUSH core: TRIG read\n"); return false; }
@@ -329,72 +385,100 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     const uint32_t physSz = sz;
 
     s_chara = (sr_ftbFind("BLZ.PAK", &lba, &sz) || sr_ftbFind("BLZ.TAG", &lba, &sz)) ? 1 : 0;
-    const char *pakFile = "Z11.PAK";
-    s_stageName = "z11";
-    if (!sr_ftbFind(pakFile, &lba, &sz)) {
-        pakFile = "Z12.PAK";
-        s_stageName = "z12";
-        if (!sr_ftbFind(pakFile, &lba, &sz)) { printf("SRUSH core: stage PAK missing\n"); return false; }
+    static const struct { const char *pak; const char *name; } kStages[] = {
+        {"Z11.PAK", "z11"}, {"Z12.PAK", "z12"}, {"Z21.PAK", "z21"}, {"Z22.PAK", "z22"},
+        {"Z31.PAK", "z31"}, {"Z32.PAK", "z32"}, {"Z41.PAK", "z41"}, {"Z42.PAK", "z42"},
+        {"Z51.PAK", "z51"}, {"Z52.PAK", "z52"}, {"Z61.PAK", "z61"}, {"Z62.PAK", "z62"},
+        {"Z71.PAK", "z71"}, {"Z72.PAK", "z72"}, {"Z81.PAK", "z81"}, {"Z82.PAK", "z82"},
+        {"Z91.PAK", "z91"}, {"Z92.PAK", "z92"},
+    };
+    bool foundStage = false;
+    for (unsigned si = 0; si < sizeof(kStages) / sizeof(kStages[0]); si++) {
+        if (sr_ftbFind(kStages[si].pak, &lba, &sz)) {
+            s_stageName = kStages[si].name;
+            foundStage = true;
+            break;
+        }
     }
+    if (!foundStage) { printf("SRUSH core: stage PAK missing\n"); return false; }
+
     rlvl_header_t *hdrBuf = reinterpret_cast<rlvl_header_t *>(g_arena[kArPack].alloc(sizeof(rlvl_header_t), 64));
-    /* Read full Z*.PAK transiently into PoolArena, upload BGPL/BGCH/CLUT to VRAM and copy
-     * CHRE/CHRO into stage static tables, then copy only the resident prefix (INFO..CHR0,
-     * freeing the 38 KiB CHRE/CHRO/BGPL/BGCH tail!) into PackArena. */
+    /* Read full Z*.PAK transiently into PoolArena, upload VRAM/palettes & cache CHRE/CHRO/BGAP,
+     * then compact ONLY resident sections (4-byte aligned, stripping 2048-B sector padding + VRAM tail)
+     * into PackArena so even z61.PAK fits with headroom! */
     uint8_t *stgTmp = g_arena[kArPool].alloc((sz + 2047u) & ~2047u, 64);
     if (!hdrBuf || !stgTmp || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, stgTmp)) {
         printf("SRUSH core: stage read fail\n"); return false;
     }
     const uint32_t stgFullSz = sz;
     if (stageParse(s_stage, stgTmp, stgFullSz) && stageUpload(s_stage)) s_hasStage = true;
-    uint32_t stgResSz = stgFullSz;
+
+    unsigned keptCount = 0;
+    uint32_t dataBytes = 0;
     for (unsigned si = 0; si < s_stage.count; si++) {
-        const StageSection &sec = s_stage.sections[si];
-        if ((sec.tag[0] == 'C' && sec.tag[1] == 'H' && sec.tag[2] == 'R' && (sec.tag[3] == 'E' || sec.tag[3] == 'O')) ||
-            (sec.tag[0] == 'B' && sec.tag[1] == 'G' &&
-             ((sec.tag[2] == 'P' && sec.tag[3] == 'L') || (sec.tag[2] == 'C' && sec.tag[3] == 'H')))) {
-            const uint32_t off = (uint32_t)(sec.data - stgTmp);
-            if (off < stgResSz) stgResSz = off;
-        }
+        if (isStageTransientTag(s_stage.sections[si].tag)) continue;
+        keptCount++;
+        dataBytes += (s_stage.sections[si].size + 3u) & ~3u;
     }
+    const uint32_t hdrBytes = 32u + keptCount * 16u;
+    const uint32_t stgResSz = hdrBytes + dataBytes;
     uint8_t *stgBuf = g_arena[kArPack].alloc(stgResSz, 64);
-    if (!stgBuf) { printf("SRUSH core: stage pack arena fail\n"); return false; }
-    memcpy(stgBuf, stgTmp, stgResSz);
-    const ptrdiff_t stgDelta = stgBuf - stgTmp;
+    if (!stgBuf) { printf("SRUSH core: stage pack arena fail (%u B)\n", (unsigned)stgResSz); return false; }
+    memset(stgBuf, 0, hdrBytes);
+    stgBuf[0] = 'R'; stgBuf[1] = 'P'; stgBuf[2] = 'A'; stgBuf[3] = 'K';
+    writeLe16(stgBuf + 4, 1);
+    writeLe16(stgBuf + 6, (uint16_t)keptCount);
+    writeLe32(stgBuf + 8, stgResSz);
+    uint32_t curOff = hdrBytes;
+    unsigned dstIdx = 0;
+    for (unsigned si = 0; si < s_stage.count; si++) {
+        StageSection &sec = s_stage.sections[si];
+        if (isStageTransientTag(sec.tag)) {
+            sec.data = nullptr;
+            continue;
+        }
+        uint8_t *ent = stgBuf + 32u + dstIdx * 16u;
+        ent[0] = (uint8_t)sec.tag[0]; ent[1] = (uint8_t)sec.tag[1];
+        ent[2] = (uint8_t)sec.tag[2]; ent[3] = (uint8_t)sec.tag[3];
+        writeLe32(ent + 4, curOff);
+        writeLe32(ent + 8, sec.size);
+        writeLe32(ent + 12, 0);
+        memcpy(stgBuf + curOff, sec.data, sec.size);
+        sec.data = stgBuf + curOff;
+        curOff += (sec.size + 3u) & ~3u;
+        dstIdx++;
+    }
     s_stage.image = stgBuf;
     s_stage.size = stgResSz;
-    for (unsigned si = 0; si < s_stage.count; si++) {
-        const uint32_t off = (uint32_t)(s_stage.sections[si].data - stgTmp);
-        s_stage.sections[si].data = (off < stgResSz) ? (s_stage.sections[si].data + stgDelta) : nullptr;
-    }
     g_arena[kArPool].reset();
     const uint32_t stgSz = stgResSz;
 
-#if SR_MODEL_BENCH
-    /* 2. Read LSSPR.PAK into PoolArena, upload 4bpp pages/CLUTs to VRAM, copy its ~61 KiB resident VFS0+STBL
-     *    into PackArena's remaining room, then reset PoolArena for SON.PAK / BLZ.PAK! */
-    bool sprOk = false;
-    if (sr_ftbFind("LSSPR.PAK", &lba, &sz) && sz >= 32) {
-        uint8_t *sprTmp = g_arena[kArPool].alloc((sz + 2047u) & ~2047u, 64);
-        if (sprTmp && sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, sprTmp)) {
-            const uint32_t resEnd = ps1SprUpload(sprTmp, sz);
-            if (resEnd > 0 && resEnd <= g_arena[kArPack].room()) {
-                uint8_t *sprRes = g_arena[kArPack].alloc(resEnd, 64);
-                if (sprRes) {
-                    memcpy(sprRes, sprTmp, resEnd);
-                    sprOk = ps1SprBind(sprRes, resEnd);
-                }
-            }
-        }
-        g_arena[kArPool].reset();
-    }
+    /* 2. Bind player trig/physics + stage collision in-place (sets g_dcp_world.zone/act!). */
+    const s16 *trig = reinterpret_cast<const s16 *>(trigBuf);
+    dcp_set_trig(trig, trig + 8192);
+    if (dcp_set_physics(physBuf, physSz) != 2) return false;
+    if (!bindStageFromRpak(hdrBuf, stgBuf, stgSz)) return false;
 
+#if SR_MODEL_BENCH
+#if SR_AUDIO
+    /* 3. Preload SPU CORE/JINGLE/zone SRB FIRST while OverlaySlot has ~146 KiB free for 34 KiB streaming scratch! */
+    audio_init();
+    sound_init();
+    sound_hooks_install();
+    bgm_init();
+    {
+        const char *sdat = sound_stage_sdat(g_dcp_world.zone, g_dcp_world.act, s_chara);
+        if (sdat && sound_load_bank(sdat) == 0) s_hasAudio = true;
+        sound_hooks_reset_players();
+    }
+#endif
+
+    /* 4. Load 3D player model (SON/BLZ) into PoolArena and stream its VRAM tail via temporary OverlaySlot scratch. */
     uint8_t *modBuf = nullptr;
     uint32_t modResSz = 0, modFileSz = 0, modLba = 0;
     const char *modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
     if (!sr_ftbFind(modFile, &lba, &sz)) modFile = "M06.PAK";
     if (sr_ftbFind(modFile, &lba, &sz) && sz >= 2048) {
-        /* Read 1-sector RPAK header first to find MTPG tail offset so only the resident prefix
-         * stays in PoolArena (~410 KiB Sonic / ~466 KiB Blaze) while MTPG+MTPL stream to VRAM. */
         uint8_t *hdrSec = g_arena[kArPool].alloc(2048, 64);
         if (hdrSec && sr_cdReadBlocking(lba, 1, hdrSec) &&
             hdrSec[0] == 'R' && hdrSec[1] == 'P' && hdrSec[2] == 'A' && hdrSec[3] == 'K') {
@@ -417,17 +501,6 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
             }
         }
     }
-#endif
-
-    /* 3. Bind player trig/physics + stage collision in-place! */
-    const s16 *trig = reinterpret_cast<const s16 *>(trigBuf);
-    dcp_set_trig(trig, trig + 8192);
-    if (dcp_set_physics(physBuf, physSz) != 2) return false;
-    if (!bindStageFromRpak(hdrBuf, stgBuf, stgSz)) return false;
-
-    /* 4. Upload 3D player model VRAM + init Dreamcast objects, camera, zonefx, UI, audio!
-     *    (Stage VRAM was already uploaded in step 1 before freeing the BGPL/BGCH tail.) */
-#if SR_MODEL_BENCH
     if (modBuf && modResSz && pm1LoadResident(modBuf, modResSz, modFileSz)) {
         pm1SetVramBase(896, 0, 2, 505);
         uint8_t *ovlMark = g_arena[kArOverlay].mark();
@@ -438,33 +511,90 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         }
         g_arena[kArOverlay].release(ovlMark);
     }
-#if SR_AUDIO
-    /* Exact Dreamcast main.c order: audio_init -> sound_init -> sound_hooks_install BEFORE objects_init! */
-    audio_init();
-    sound_init();
-    sound_hooks_install();
-    {
-        const char *sdat = sound_stage_sdat(g_dcp_world.zone, g_dcp_world.act, s_chara);
-        if (sdat && sound_load_bank(sdat) == 0) s_hasAudio = true;
-        sound_hooks_reset_players();
+
+    /* 5. Stream Z<N>SPR.PAK (or legacy LSSPR.PAK) resident VFS0+STBL into OverlaySlot + VRAM pages via 32 KiB scratch. */
+    bool sprOk = false;
+    const int zIdx = zoneAssetIndex(g_dcp_world.zone, g_dcp_world.act);
+    char sprName[16] = "Z1SPR.PAK";
+    sprName[1] = (char)('0' + zIdx);
+    if (!sr_ftbFind(sprName, &lba, &sz)) sr_ftbFind("LSSPR.PAK", &lba, &sz);
+    if (lba != 0 && sz >= 2048) {
+        uint8_t *probeMark = g_arena[kArOverlay].mark();
+        uint8_t *hdrSec = g_arena[kArOverlay].alloc(2048, 64);
+        uint32_t sprResAligned = 0;
+        if (hdrSec && sr_cdReadBlocking(lba, 1, hdrSec) &&
+            hdrSec[0] == 'R' && hdrSec[1] == 'P' && hdrSec[2] == 'A' && hdrSec[3] == 'K') {
+            const uint16_t nsec = le16(hdrSec + 6);
+            uint32_t resEnd = 0;
+            for (uint16_t si = 0; si < nsec && 32u + (si + 1u) * 16u <= 2048u; si++) {
+                const uint8_t *e = hdrSec + 32u + si * 16u;
+                if (memcmp(e, "VFS0", 4) == 0 || memcmp(e, "STBL", 4) == 0) {
+                    const uint32_t end = le32(e + 4) + le32(e + 8);
+                    if (end > resEnd) resEnd = end;
+                }
+            }
+            sprResAligned = (resEnd + 2047u) & ~2047u;
+        }
+        g_arena[kArOverlay].release(probeMark);
+        if (sprResAligned > 0) {
+            uint8_t *sprRes = g_arena[kArOverlay].alloc(sprResAligned, 64);
+            uint8_t *scrMark = g_arena[kArOverlay].mark();
+            uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
+            if (sprRes && scr) {
+                sprOk = ps1SprUploadFromCd(lba, sz, sprRes, sprResAligned, scr, nullptr);
+            }
+            g_arena[kArOverlay].release(scrMark);
+        }
     }
-#endif
+
+    /* 6. Stream optional Z<N>GMK.PAK (per-zone 3D stage gimmicks) into OverlaySlot + VRAM (960,256). */
+    pm1ClearGmk();
+    bool hasGmk = false;
+    char gmkName[16] = "Z1GMK.PAK";
+    gmkName[1] = (char)('0' + zIdx);
+    if (sr_ftbFind(gmkName, &lba, &sz) && sz >= 2048) {
+        uint8_t *probeMark = g_arena[kArOverlay].mark();
+        uint8_t *hdrSec = g_arena[kArOverlay].alloc(2048, 64);
+        uint32_t gmkResAligned = 0;
+        if (hdrSec && sr_cdReadBlocking(lba, 1, hdrSec) &&
+            hdrSec[0] == 'R' && hdrSec[1] == 'P' && hdrSec[2] == 'A' && hdrSec[3] == 'K') {
+            const uint16_t nsec = le16(hdrSec + 6);
+            uint32_t resEnd = 0;
+            for (uint16_t si = 0; si < nsec && 32u + (si + 1u) * 16u <= 2048u; si++) {
+                const uint8_t *e = hdrSec + 32u + si * 16u;
+                if (memcmp(e, "MTPG", 4) != 0 && memcmp(e, "MTPL", 4) != 0) {
+                    const uint32_t end = le32(e + 4) + le32(e + 8);
+                    if (end > resEnd) resEnd = end;
+                }
+            }
+            gmkResAligned = (resEnd + 2047u) & ~2047u;
+        }
+        g_arena[kArOverlay].release(probeMark);
+        if (gmkResAligned > 0) {
+            uint8_t *gmkRes = g_arena[kArOverlay].alloc(gmkResAligned, 64);
+            uint8_t *scrMark = g_arena[kArOverlay].mark();
+            uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
+            if (gmkRes && scr) {
+                hasGmk = pm1LoadGmkFromCd(lba, sz, gmkRes, gmkResAligned, scr, nullptr);
+            }
+            g_arena[kArOverlay].release(scrMark);
+        }
+    }
+
+    /* 7. Init Dreamcast zonefx, objects, UI, audio BGM, and camera in exact main.c order! */
     if (sprOk) {
         objects_set_paths("/cd/objects", "/cd/sprites");
         ui_set_paths("/cd/ui", "/cd/sprites");
-        /* Exact Dreamcast main.c init order: objects_init -> ui_stage_start -> camera_create!
-         * (objects_init resets g_obj_camera, so camera_create MUST run after it!) */
+        zonefx_load_data("/cd/zonefx/zonefx.bin");
         s_hasObj = (objects_init(&s_map, reinterpret_cast<const uint8_t *>(s_hdr)) == 0);
         if (s_hasObj) {
             objects_add_player(&s_player);
             objects_set_view_count(3);
             objects_respawn_view();
             objects_set_player_anim_done(s_hasModel ? 0 : 1);
-            objects_set_model_sprites(1);
+            objects_set_model_sprites(hasGmk ? 0 : 1);
             g_obj_hooks.goal = storyGoalHook;
-#if SR_AUDIO
-            g_obj_hooks.effect = audioObjEffectHook;
-#endif
+            g_obj_hooks.effect = ps1ObjEffectHook;
         }
         s_hasUi = (ui_init() == 0);
         if (s_hasUi) {
@@ -488,6 +618,7 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         bgm_stage_start(g_dcp_world.zone, g_dcp_world.act, s_chara, &s_player);
 #endif
         camera_create(reinterpret_cast<const uint8_t *>(s_hdr), &s_player, g_dcp_world.zone, g_dcp_world.act);
+        stageZoneFxAttach(g_dcp_world.zone, g_dcp_world.act);
         camera_apply();
         if (s_hasObj) {
             s32 vx = 0, vy = 0, px2 = 0, py2 = 0;
@@ -506,7 +637,6 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         ui_set_camera(s_camX, s_camY);
     }
 #endif
-    if (vcacheSelfTest()) g_srCoreVcacheOk = 1;
 
     s_ready = true;
     g_srCoreOk = 1;
@@ -581,6 +711,7 @@ void coreTick(uint32_t padButtons) {
     } else {
         if (s_hasModel) pm1PlayerStep(&s_player, 1);
     }
+    if (s_screenFlash > 0) s_screenFlash--;
     if (s_hasUi) ui_post_update(&s_player);
     if (s_hasObj) {
         /* Exact Dreamcast main.c:1758 order: StageTitleCard_HoldPlayerX/Y snaps camera before camera_apply(). */
@@ -664,6 +795,28 @@ void coreTick(uint32_t padButtons) {
 
 bool coreDraw() {
     if (!s_ready || !s_hasStage) return false;
+#if SR_DEBUG_OVERLAY || SR_PERF
+    uint16_t t0 = lines();
+    stageDraw(s_stage, s_camX, s_camY, g_srCoreTick);
+    uint16_t t1 = lines();
+    g_srDrawSplit[0] = (uint16_t)(t1 - t0);
+#if SR_MODEL_BENCH
+    if (s_hasObj) ps1ObjectsDraw(s_camX, s_camY);
+    uint16_t t2 = lines();
+    g_srDrawSplit[1] = (uint16_t)(t2 - t1);
+    if (s_hasModel) {
+        pm1PlayerDraw(&s_player, s_camX, s_camY);
+        uint16_t t3 = lines();
+        g_srDrawSplit[2] = (uint16_t)(t3 - t2);
+        pm1DrawObjectModels(&s_player, s_camX, s_camY);
+        uint16_t t4 = lines();
+        g_srDrawSplit[3] = (uint16_t)(t4 - t3);
+    }
+    uint16_t t5 = lines();
+    if (s_hasUi) ps1UiDraw(s_screenFlash);
+    g_srDrawSplit[4] = (uint16_t)(lines() - t5);
+#endif
+#else
     stageDraw(s_stage, s_camX, s_camY, g_srCoreTick);
 #if SR_MODEL_BENCH
     if (s_hasObj) ps1ObjectsDraw(s_camX, s_camY);
@@ -671,7 +824,8 @@ bool coreDraw() {
         pm1PlayerDraw(&s_player, s_camX, s_camY);
         pm1DrawObjectModels(&s_player, s_camX, s_camY);
     }
-    if (s_hasUi) ps1UiDraw();
+    if (s_hasUi) ps1UiDraw(s_screenFlash);
+#endif
 #endif
     return true;
 }

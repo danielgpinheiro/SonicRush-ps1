@@ -44,6 +44,9 @@ SRCS += render/ps1_spr.cpp game/dc_stubs.c \
         camera/camera.c zonefx/zonefx.c \
         objects/obj_manager.c objects/obj_anim.c objects/obj_colmap.c objects/obj_rect.c \
         objects/obj_ring.c objects/obj_shared.c objects/obj_gimmicks.c objects/obj_leafstorm.c \
+        objects/obj_water.c objects/obj_pwater.c objects/obj_mirage.c objects/obj_pmirage.c \
+        objects/obj_carnival.c objects/obj_pcarnival.c objects/obj_crisis.c objects/obj_pcrisis.c \
+        objects/obj_altitude.c objects/obj_paltitude.c objects/obj_deadline.c objects/obj_pdeadline.c \
         objects/obj_enemy.c objects/obj_enemy2.c objects/obj_flapper.c objects/obj_fx.c \
         objects/obj_peffect.c objects/obj_effects2.c objects/obj_decor.c objects/obj_palanim.c \
         objects/obj_player.c objects/obj_pgimmick.c objects/obj_vs.c \
@@ -54,10 +57,18 @@ CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/ps1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../Soni
 LDFLAGS += -lgcc
 endif
 
-# P03 WP3: .testovl is linked at the top-of-RAM slot and copied out as Overlay.testovl (TEST.OVL on the disc)
+# P03/P11: .testovl and .zonesovl live at the top-of-RAM overlay slot and are stripped from SRUSH.EXE
 OVERLAYSCRIPT := $(ROOT)/ps1/overlay.ld
 EXTRA_LDSCRIPT := $(ROOT)/ps1/heapcap.ld
+ifeq ($(CORE),1)
+ifeq ($(MODEL_BENCH),1)
+OVERLAYSECTION := .testovl .zonesovl
+else
 OVERLAYSECTION := .testovl
+endif
+else
+OVERLAYSECTION := .testovl
+endif
 EXTRA_DEPS += $(OVERLAYSCRIPT) $(EXTRA_LDSCRIPT) srbuild.h
 
 CPPFLAGS += -I$(ROOT)/ps1 -I. -I$(ROOT)/../psxzam/include
@@ -66,9 +77,6 @@ LDFLAGS += -Wl,--wrap=memcpy -Wl,--wrap=memset -Wl,--defsym,RAM_SIZE=2M
 
 # libc.cpp's loops must not be rewritten into memcpy/memset calls (they would call the wrappers again)
 libc.o: CXXFLAGS += -fno-tree-loop-distribute-patterns
-
-# Hot per-frame simulation C units compiled at -O2 for locked 60 fps headroom on R3000A
-player/dcp_probe.o player/dcp_player.o objects/obj_manager.o objects/obj_rect.o objects/obj_ring.o camera/camera.o: CPPFLAGS_Release = -O2
 
 ifeq ($(AUDIO),1)
 SRCS += audio/spu.cpp audio/snd_out_ps1.cpp audio/xa_music.cpp audio/audio_ps1.cpp \
@@ -85,4 +93,7 @@ SRCS += pakprobe.cpp
 endif
 
 include $(ROOT)/../SonicRush_nugget/psyqo/psyqo.mk
+
+# Tiny hot inner-loop units compiled at -O2 (placed AFTER psyqo.mk so -O2 overrides -Os without bloating .text)
+player/dcp_probe.o objects/obj_rect.o objects/obj_ring.o render/ps1_spr.o gpu_chain.o: CPPFLAGS += -O2
 

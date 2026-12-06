@@ -32,8 +32,10 @@ bossf) FLAGS="MODEL_BENCH=1 BOSSF=1" ;;
 z11m) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11M=1" ;;
 z11mlod) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11MLOD=1" ;;
 core|corez12|coreblz|coreblz12) FLAGS="CORE=1 TEST=1 STAGE_ASM=1" ;;
-playz11|playz12|playblz) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1" ;;
-playz11dbg|playz12dbg|playblzdbg) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1 DEBUG_OVERLAY=1" ;;
+playz11|playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92)
+    FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1" ;;
+playz11dbg|playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg)
+    FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1 DEBUG_OVERLAY=1" ;;
 audt) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1 AUDIO_TEST=1 DEBUG_OVERLAY=1" ;;
 benchc) FLAGS="STAGE_BENCH=1 STAGE_ASM=0" ;;
 perfdbg) FLAGS="PERF=1 DEBUG_OVERLAY=1" ;;
@@ -44,8 +46,10 @@ OUT=build/ps1/$KIND
 BIN_KIND=$KIND
 case "$KIND" in
 corez12|coreblz|coreblz12) BIN_KIND=core ;;
-playz12|playblz) BIN_KIND=playz11 ;;
-playz12dbg|playblzdbg) BIN_KIND=playz11dbg ;;
+playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92)
+    BIN_KIND=playz11 ;;
+playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg)
+    BIN_KIND=playz11dbg ;;
 esac
 BIN_OUT=build/ps1/$BIN_KIND
 ISO=$OUT/iso
@@ -108,14 +112,20 @@ if [ "$KIND" = boss1 ] || [ "$KIND" = bossf ]; then
     python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" $MODELS >/dev/null
     PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
 fi
-if [ "$KIND" = core ] || [ "$KIND" = corez12 ] || [ "$KIND" = coreblz ] || [ "$KIND" = coreblz12 ] ||
-   [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playblz ] ||
-   [ "$KIND" = playz11dbg ] || [ "$KIND" = playz12dbg ] || [ "$KIND" = playblzdbg ] ||
-   [ "$KIND" = audt ]; then
-    STG_SRC=build/ps1/packs/z11.PAK; STG_NAME=Z11.PAK
-    if [ "$KIND" = corez12 ] || [ "$KIND" = coreblz12 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playz12dbg ]; then
-        STG_SRC=build/ps1/packs/z12.PAK; STG_NAME=Z12.PAK
-    fi
+IS_CORE=0; IS_PLAY=0; PLAY_BLZ=0; STG_ID=z11
+case "$KIND" in
+core) IS_CORE=1; STG_ID=z11 ;;
+corez12) IS_CORE=1; STG_ID=z12 ;;
+coreblz) IS_CORE=1; PLAY_BLZ=1; STG_ID=z11 ;;
+coreblz12) IS_CORE=1; PLAY_BLZ=1; STG_ID=z12 ;;
+playblz|playblzdbg) IS_CORE=1; IS_PLAY=1; PLAY_BLZ=1; STG_ID=z11 ;;
+audt) IS_CORE=1; IS_PLAY=1; STG_ID=z11 ;;
+playz*) IS_CORE=1; IS_PLAY=1; STG_ID=$(echo "$KIND" | sed 's/^play//; s/dbg$//') ;;
+esac
+
+if [ "$IS_CORE" = 1 ]; then
+    STG_SRC="build/ps1/packs/${STG_ID}.PAK"
+    STG_NAME=$(echo "${STG_ID}.PAK" | tr 'a-z' 'A-Z')
     [ -f "$STG_SRC" ] || { echo "mkdisc.sh: $STG_SRC missing" >&2; exit 1; }
     cp build/dreamcast/player/trig.bin "$ISO/TRIG.BIN"
     cp build/dreamcast/player/physics.bin "$ISO/PHYS.BIN"
@@ -123,31 +133,50 @@ if [ "$KIND" = core ] || [ "$KIND" = corez12 ] || [ "$KIND" = coreblz ] || [ "$K
     PAK_LINE="<file name=\"TRIG.BIN\" type=\"data\" source=\"$ROOT/$ISO/TRIG.BIN\" date=\"$DATE\"/>
 <file name=\"PHYS.BIN\" type=\"data\" source=\"$ROOT/$ISO/PHYS.BIN\" date=\"$DATE\"/>
 <file name=\"$STG_NAME\" type=\"data\" source=\"$ROOT/$ISO/$STG_NAME\" date=\"$DATE\"/>"
-    if [ "$KIND" = coreblz ] || [ "$KIND" = coreblz12 ]; then
+    if [ "$IS_PLAY" = 0 ] && [ "$PLAY_BLZ" = 1 ]; then
         printf 'BLZ1' >"$ISO/BLZ.TAG"
         PAK_LINE="$PAK_LINE
 <file name=\"BLZ.TAG\" type=\"data\" source=\"$ROOT/$ISO/BLZ.TAG\" date=\"$DATE\"/>"
     fi
-    if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playblz ] ||
-       [ "$KIND" = playz11dbg ] || [ "$KIND" = playz12dbg ] || [ "$KIND" = playblzdbg ] ||
-       [ "$KIND" = audt ]; then
-        python3 -I tools/ps1/pack_leafstorm_spr.py "$ISO/LSSPR.PAK" >/dev/null
+    if [ "$IS_PLAY" = 1 ]; then
+        ZOVL=$BIN_OUT/Overlay.zonesovl
+        [ -f "$ZOVL" ] || { echo "mkdisc.sh: $ZOVL missing" >&2; exit 1; }
+        cp "$ZOVL" "$ISO/ZONES.OVL"
         PAK_LINE="$PAK_LINE
-<file name=\"LSSPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/LSSPR.PAK\" date=\"$DATE\"/>"
-    fi
-    if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playz11dbg ] || [ "$KIND" = playz12dbg ] || [ "$KIND" = audt ]; then
-        python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son >/dev/null
+<file name=\"ZONES.OVL\" type=\"data\" source=\"$ROOT/$ISO/ZONES.OVL\" date=\"$DATE\"/>"
+
+        # Map stage id -> logical zone asset index (1..7)
+        case "$STG_ID" in
+        z11|z12|z81) ZN=1 ;;
+        z21|z22)     ZN=2 ;;
+        z31|z32|z82) ZN=3 ;;
+        z41|z42|z91) ZN=4 ;;
+        z51|z52|z92) ZN=5 ;;
+        z61|z62)     ZN=6 ;;
+        z71|z72)     ZN=7 ;;
+        *) ZN=1 ;;
+        esac
+
+        SPR_PAK="build/ps1/packs/Z${ZN}SPR.PAK"
+        GMK_PAK="build/ps1/packs/Z${ZN}GMK.PAK"
+        [ -f "$SPR_PAK" ] || python3 -I tools/ps1/pack_zone_spr.py "$SPR_PAK" --zone "$ZN" >/dev/null
+        [ -f "$GMK_PAK" ] || python3 -I tools/ps1/pack_zone_gmk.py build/ps1/packs/MODELS.PAK "$GMK_PAK" --zone "$ZN" >/dev/null
+        cp "$SPR_PAK" "$ISO/Z${ZN}SPR.PAK"
+        cp "$GMK_PAK" "$ISO/Z${ZN}GMK.PAK"
         PAK_LINE="$PAK_LINE
-<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
-    fi
-    if [ "$KIND" = playblz ] || [ "$KIND" = playblzdbg ]; then
-        python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --chara blz >/dev/null
-        PAK_LINE="$PAK_LINE
+<file name=\"Z${ZN}SPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z${ZN}SPR.PAK\" date=\"$DATE\"/>
+<file name=\"Z${ZN}GMK.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z${ZN}GMK.PAK\" date=\"$DATE\"/>"
+
+        if [ "$PLAY_BLZ" = 1 ]; then
+            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --chara blz >/dev/null
+            PAK_LINE="$PAK_LINE
 <file name=\"BLZ.PAK\" type=\"data\" source=\"$ROOT/$ISO/BLZ.PAK\" date=\"$DATE\"/>"
-    fi
-    if [ "$KIND" = playz11 ] || [ "$KIND" = playz12 ] || [ "$KIND" = playblz ] ||
-       [ "$KIND" = playz11dbg ] || [ "$KIND" = playz12dbg ] || [ "$KIND" = playblzdbg ] ||
-       [ "$KIND" = audt ]; then
+        else
+            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son >/dev/null
+            PAK_LINE="$PAK_LINE
+<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
+        fi
+
         cp build/ps1/audio/MUSIC.TBL "$ISO/MUSIC.TBL"
         cp build/dreamcast/audio/disc_music/streams.txt "$ISO/STREAMS.TXT"
         cp build/ps1/audio/srb/CORE.SRB "$ISO/CORE.SRB"
@@ -157,18 +186,22 @@ if [ "$KIND" = core ] || [ "$KIND" = corez12 ] || [ "$KIND" = coreblz ] || [ "$K
 <file name=\"STREAMS.TXT\" type=\"data\" source=\"$ROOT/$ISO/STREAMS.TXT\" date=\"$DATE\"/>
 <file name=\"CORE.SRB\" type=\"data\" source=\"$ROOT/$ISO/CORE.SRB\" date=\"$DATE\"/>
 <file name=\"JINGLE.SRB\" type=\"data\" source=\"$ROOT/$ISO/JINGLE.SRB\" date=\"$DATE\"/>"
-        if [ "$KIND" = playblz ] || [ "$KIND" = playblzdbg ]; then
-            cp build/ps1/audio/srb/Z_Z1B.SRB "$ISO/Z_Z1B.SRB"
-            PAK_LINE="$PAK_LINE
-<file name=\"Z_Z1B.SRB\" type=\"data\" source=\"$ROOT/$ISO/Z_Z1B.SRB\" date=\"$DATE\"/>
-<file name=\"MUSIC04.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC04.XA\" date=\"$DATE\"/>"
-        else
-            cp build/ps1/audio/srb/Z_Z1S.SRB "$ISO/Z_Z1S.SRB"
-            PAK_LINE="$PAK_LINE
-<file name=\"Z_Z1S.SRB\" type=\"data\" source=\"$ROOT/$ISO/Z_Z1S.SRB\" date=\"$DATE\"/>
-<file name=\"MUSIC05.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC05.XA\" date=\"$DATE\"/>"
-        fi
-        if [ "$KIND" = audt ]; then
+
+        CHAR_TAG=S; [ "$PLAY_BLZ" = 1 ] && CHAR_TAG=B
+        SRB_NAME="Z_Z${ZN}${CHAR_TAG}.SRB"
+        cp "build/ps1/audio/srb/$SRB_NAME" "$ISO/$SRB_NAME"
+        case "${ZN}${CHAR_TAG}" in
+        1S|6S|6B) XA_FILE=MUSIC05.XA ;;
+        1B|4S|4B|5S|5B|7S) XA_FILE=MUSIC04.XA ;;
+        2S) XA_FILE=MUSIC02.XA ;;
+        2B|3S|3B) XA_FILE=MUSIC01.XA ;;
+        7B) XA_FILE=MUSIC03.XA ;;
+        *) XA_FILE=MUSIC05.XA ;;
+        esac
+        PAK_LINE="$PAK_LINE
+<file name=\"$SRB_NAME\" type=\"data\" source=\"$ROOT/$ISO/$SRB_NAME\" date=\"$DATE\"/>
+<file name=\"$XA_FILE\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/$XA_FILE\" date=\"$DATE\"/>"
+        if [ "$KIND" = audt ] && [ "$XA_FILE" != MUSIC02.XA ]; then
             PAK_LINE="$PAK_LINE
 <file name=\"MUSIC02.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC02.XA\" date=\"$DATE\"/>"
         fi

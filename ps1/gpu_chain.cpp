@@ -1,5 +1,6 @@
 /* P03 WP2: see gpu_chain.hh. */
 #include "gpu_chain.hh"
+#include "srbuild.h"
 
 #include <common/hardware/dma.h>
 #include <psyqo/fragments.hh>
@@ -14,11 +15,23 @@ volatile uint32_t g_srChainWords, g_srChainPrims, g_srChainOverflows, g_srChainW
 
 namespace {
 
-constexpr unsigned kArenaWords = 8 * 1024; /* 32 KiB of GP0 words a frame (~8,192 words; Leaf Storm peaks ~3,500) */
+#if SR_CORE && SR_MODEL_BENCH
+constexpr unsigned kArenaWords = 6656; /* 26 KiB x 2 double-buffered arenas (peak zone z51 = ~6,016 words) */
+constexpr unsigned kChainBufs = 2;
+#else
+constexpr unsigned kArenaWords = 8 * 1024;
+constexpr unsigned kChainBufs = 1;
+#endif
 
-alignas(4) psyqo::Fragments::ChainEntry s_ot[sr::kOtBuckets + 1];
-alignas(4) uint32_t s_arena[kArenaWords];
+alignas(4) psyqo::Fragments::ChainEntry s_otBuf[kChainBufs][sr::kOtBuckets + 1];
+alignas(4) uint32_t s_arenaBuf[kChainBufs][kArenaWords];
+unsigned s_curBuf;
+bool s_hasPending;
 unsigned s_used;
+unsigned s_pendingUsed;
+
+inline psyqo::Fragments::ChainEntry *curOt() { return s_otBuf[s_curBuf]; }
+inline uint32_t *curArena() { return s_arenaBuf[s_curBuf]; }
 
 inline bool gpuReady() { return (psyqo::Hardware::GPU::Ctrl & (1u << 26)) != 0; }
 inline bool dmaBusy() { return (DMA_CTRL[DMA_GPU].CHCR & 0x01000000u) != 0; }
@@ -30,8 +43,9 @@ void sr::chainBegin() {
     g_srChainWords = 0;
     g_srChainPrims = 0;
     /* platform/ot.hh's clear: ot[0] ends; ot[i] links to the address of ot[i-1] */
-    s_ot[0].setEndMarker();
-    for (unsigned i = 1; i <= kOtBuckets; i++) s_ot[i].head = (uintptr_t)&s_ot[i - 1] & 0xffffff;
+    auto *ot = curOt();
+    ot[0].setEndMarker();
+    for (unsigned i = 1; i <= kOtBuckets; i++) ot[i].head = (uintptr_t)&ot[i - 1] & 0xffffff;
 }
 
 uint32_t *sr::chainPrim(unsigned words, int z) {
@@ -42,9 +56,9 @@ uint32_t *sr::chainPrim(unsigned words, int z) {
         g_srChainOverflows = g_srChainOverflows + 1;
         return nullptr;
     }
-    auto *frag = reinterpret_cast<psyqo::Fragments::ChainEntry *>(&s_arena[s_used]);
+    auto *frag = reinterpret_cast<psyqo::Fragments::ChainEntry *>(&curArena()[s_used]);
     s_used += words + 1;
-    auto *table = s_ot + 1;
+    auto *table = curOt() + 1;
     frag->set(&table[z], words);
     table[z].head = (uintptr_t)frag & 0xffffff;
     g_srChainWords = g_srChainWords + words;
@@ -60,8 +74,8 @@ sr::ChainSpan sr::chainSpanBegin(unsigned maxWords, int z) {
         g_srChainOverflows = g_srChainOverflows + 1;
         return span;
     }
-    auto *frag = reinterpret_cast<psyqo::Fragments::ChainEntry *>(&s_arena[s_used]);
-    auto *table = s_ot + 1;
+    auto *frag = reinterpret_cast<psyqo::Fragments::ChainEntry *>(&curArena()[s_used]);
+    auto *table = curOt() + 1;
     span.frag = frag;
     span.nextLow = (unsigned)(table[z].head & 0xffffff);
     span.data = reinterpret_cast<uint32_t *>(frag + 1);
@@ -84,8 +98,8 @@ void sr::chainSpanEnd(ChainSpan &span, unsigned usedWords) {
 }
 
 void sr::chainFastBegin(ChainFast &cf) {
-    cf.arena = s_arena;
-    cf.ot = reinterpret_cast<uint32_t *>(s_ot + 1);
+    cf.arena = curArena();
+    cf.ot = reinterpret_cast<uint32_t *>(curOt() + 1);
     cf.used = s_used;
     cf.cap = kArenaWords;
     cf.prims = 0;
@@ -100,8 +114,9 @@ void sr::chainFastEnd(const ChainFast &cf) {
 
 uint32_t sr::chainCrc() {
     uint32_t crc = 0xffffffffu;
+    const uint32_t *ar = curArena();
     for (unsigned i = 0; i < s_used; i++) {
-        uint32_t v = s_arena[i];
+        uint32_t v = ar[i];
         for (int k = 0; k < 4; k++) {
             crc ^= (v >> (k * 8)) & 0xff;
             for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
@@ -121,6 +136,32 @@ void sr::chainWait() {
     (void)l0;
 }
 
+void sr::chainKickPending() {
+#if SR_CORE && SR_MODEL_BENCH
+    if (!s_hasPending) return;
+    chainWait();
+    const unsigned drawBuf = s_curBuf ^ 1u;
+    psyqo::Hardware::GPU::Ctrl = 0x04000002;
+    DMA_CTRL[DMA_GPU].MADR = (uintptr_t)&s_otBuf[drawBuf][kOtBuckets] & 0xffffff;
+    psyqo::Kernel::dmaReleaseBarrier();
+    DMA_CTRL[DMA_GPU].CHCR = 0x01000401;
+    g_srChainLastWords = s_pendingUsed;
+    s_hasPending = false;
+#endif
+}
+
+void sr::chainDefer() {
+#if SR_CORE && SR_MODEL_BENCH
+    /* Wait for the previous frame's DMA2 (usually already finished during coreTick!) before flipping buffers. */
+    chainWait();
+    s_pendingUsed = s_used;
+    s_hasPending = true;
+    s_curBuf ^= 1u;
+#else
+    chainSubmit();
+#endif
+}
+
 void sr::chainSubmit() {
     /* the previous list is over before another can start (chainSubmit is synchronous, but a font.print or an
      * overlay rectangle may have used psyqo's DMA since) */
@@ -128,7 +169,7 @@ void sr::chainSubmit() {
     /* GP1(04h): DMA direction 2 = CPU -> GPU, linked list; then DMA channel 2 reads the list (psyqo's
      * GPU::scheduleChainedDMA sequence). */
     psyqo::Hardware::GPU::Ctrl = 0x04000002;
-    DMA_CTRL[DMA_GPU].MADR = (uintptr_t)&s_ot[kOtBuckets] & 0xffffff;
+    DMA_CTRL[DMA_GPU].MADR = (uintptr_t)&curOt()[kOtBuckets] & 0xffffff;
     psyqo::Kernel::dmaReleaseBarrier();
     DMA_CTRL[DMA_GPU].CHCR = 0x01000401;
     g_srChainLastWords = s_used;

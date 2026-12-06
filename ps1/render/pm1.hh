@@ -30,6 +30,9 @@ void pm1PlayerSetSpeed(int32_t speedShift4);
 void pm1PlayerSetSlotSpeed(int32_t fx12);
 void pm1PlayerStep(DcPlayer *p, int paused);
 void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY);
+bool pm1LoadGmkFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
+                      uint8_t *scratch32k, uint32_t *outResEnd);
+void pm1ClearGmk();
 void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY);
 
 }  // namespace sr

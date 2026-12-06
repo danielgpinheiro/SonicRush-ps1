@@ -45,6 +45,8 @@ void chainFastEnd(const ChainFast &cf);
 
 uint32_t chainCrc();                   /* CRC-32 of the words queued since chainBegin (CHAINCRC builds) */
 void chainSubmit();                    /* DMA it and poll until the GPU took it */
+void chainKickPending();               /* P11: kick previous frame's double-buffered OT onto DMA2 (non-blocking) */
+void chainDefer();                     /* P11: mark current OT pending for next frame, swap, and wait for current DMA2 */
 void chainWait();                      /* poll a previous chain out (the frame's GPU-tail measurement) */
 bool chainBusy();
 

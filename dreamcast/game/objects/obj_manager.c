@@ -881,6 +881,11 @@ static int load_objdata(int stage) {
     TAKE(d->valve_puff, 32);
     TAKE(d->valve_anim, 48);
 #undef TAKE
+#ifdef SRUSH_PS1
+    /* Per-zone trimmed objdata.bin stores 2 or 3 stages: [act0, act1, (z8x/z9x reuse act)]. */
+    if (nstages <= 3 && (u32)stage >= nstages)
+        stage = (stage >= 21) ? (nstages > 2 ? 2 : 0) : (stage % 3);
+#endif
     if (nslots != OBJ_BAC_COUNT || idlen != 48 || (u32)stage >= nstages || size < off + nstages * nslots * idlen) {
         free(b);
         return -1;
