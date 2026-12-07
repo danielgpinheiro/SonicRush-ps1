@@ -208,67 +208,119 @@ static void loadBindLocals(unsigned mi, LocalJnt *dst) {
     }
 }
 
-/* Sample a packed DANI animation into dst[0..nj-1] (bind pose already loaded in dst). */
+/* Sample a packed DANI animation (pack_dani format from pack_player.py) into dst[0..nj-1]
+ * (bind pose already loaded in dst). Supports any stride >= 1, Q11 trans, Q14 quat, Q12 mat/scale. */
 __attribute__((optimize("O2")))
 static void sampleDani(const uint8_t *dani, int animIdx, int frameInt, unsigned mi, LocalJnt *dst) {
-    if (!dani || dani[0] != 'D' || dani[1] != 'A' || dani[2] != 'N' || dani[3] != 'I') return;
-    const uint16_t na = le16(dani + 6);
+    if (!dani) return;
+    const uint16_t na = le16(dani + 0);
     if (animIdx < 0 || (unsigned)animIdx >= na) return;
-    const uint8_t *ad = dani + 8 + (unsigned)animIdx * 16;
-    const uint16_t nf = le16(ad + 0);
-    const uint16_t nn = le16(ad + 2);
-    const uint16_t nkf = le16(ad + 4);
-    const uint8_t stride = ad[6] ? ad[6] : 1;
-    const uint32_t dataOff = le32(ad + 8);
-    if (nf == 0 || nn == 0 || nkf == 0) return;
+    const uint32_t off = le32(dani + 4u + (unsigned)animIdx * 4u);
+    if (off == 0) return;
+
+    const uint8_t *ah = dani + off;
+    const unsigned nf = le16(ah + 0);
+    const unsigned aJoints = le16(ah + 2);
+    const unsigned stride = le16(ah + 4);
+    const unsigned ns = le16(ah + 6);
+    if (nf == 0 || aJoints == 0 || ns == 0) return;
 
     int f = frameInt;
     if (f < 0) f = 0;
-    if (f >= (int)nf) f = (int)nf - 1;
-    const unsigned k0 = (unsigned)f / stride;
-    const unsigned rem = (unsigned)f % stride;
-    const unsigned ka = (k0 < nkf) ? k0 : (nkf - 1u);
-    const unsigned kb = (ka + 1u < nkf) ? (ka + 1u) : ka;
+    if ((unsigned)f >= nf) f = (int)nf - 1;
+
+    unsigned s0 = 0, s1 = 0, rem = 0, span = 1;
+    if ((unsigned)f == nf - 1u || ns == 1u) {
+        s0 = s1 = ns - 1u;
+    } else if (stride <= 1u) {
+        s0 = s1 = ((unsigned)f < ns) ? (unsigned)f : (ns - 1u);
+    } else {
+        s0 = (unsigned)f / stride;
+        rem = (unsigned)f % stride;
+        if (s0 >= ns - 1u) {
+            s0 = s1 = ns - 1u;
+            rem = 0;
+        } else if (rem == 0) {
+            s1 = s0;
+        } else {
+            s1 = s0 + 1u;
+            const unsigned f0 = s0 * stride;
+            const unsigned f1 = (s1 == ns - 1u) ? (nf - 1u) : (s1 * stride);
+            span = (f1 > f0) ? (f1 - f0) : 1u;
+            if (rem >= span) {
+                s0 = s1;
+                rem = 0;
+                span = 1u;
+            }
+        }
+    }
+    const bool interp = (s0 != s1 && rem != 0);
+    const int32_t wa = (int32_t)(span - rem);
+    const int32_t wb = (int32_t)rem;
+    const int32_t sp = (int32_t)span;
 
     const MdlHeader &mh = s_mdls[mi];
     const unsigned nj = mh.nj > 64 ? 64 : mh.nj;
-    const uint8_t *cur = dani + dataOff;
-    for (unsigned ni = 0; ni < nn; ni++) {
-        const uint8_t jid = cur[0];
-        const uint8_t flags = cur[1];
-        cur += 4;
-        const bool isAnim = (flags & 1) != 0;
-        const bool hasScale = (flags & 2) != 0;
-        const unsigned rSz = isAnim ? (nkf * 8u) : 8u;
-        const unsigned tSz = isAnim ? (nkf * 6u) : 6u;
-        const unsigned sSz = hasScale ? (isAnim ? (nkf * 6u) : 6u) : 0u;
-        if (jid < nj) {
-            const int16_t *rq = reinterpret_cast<const int16_t *>(cur);
-            const int16_t *tq = reinterpret_cast<const int16_t *>(cur + rSz);
-            const int16_t *sq = hasScale ? reinterpret_cast<const int16_t *>(cur + rSz + tSz) : nullptr;
-            if (!isAnim || rem == 0 || ka == kb) {
-                const unsigned idx = isAnim ? ka : 0;
-                quatToRowsQ12(rq[idx * 4 + 0], rq[idx * 4 + 1], rq[idx * 4 + 2], rq[idx * 4 + 3], dst[jid].r);
-                dst[jid].t[0] = (int32_t)tq[idx * 3 + 0] << 4;
-                dst[jid].t[1] = (int32_t)tq[idx * 3 + 1] << 4;
-                dst[jid].t[2] = (int32_t)tq[idx * 3 + 2] << 4;
-                if (sq) {
-                    dst[jid].s[0] = (int32_t)sq[idx * 3 + 0] << 2;
-                    dst[jid].s[1] = (int32_t)sq[idx * 3 + 1] << 2;
-                    dst[jid].s[2] = (int32_t)sq[idx * 3 + 2] << 2;
+    const unsigned lim = (aJoints < nj) ? aJoints : nj;
+    const uint8_t *chBase = ah + 8u;
+    const uint8_t *pool = chBase + aJoints * 16u;
+
+    for (unsigned j = 0; j < lim; j++) {
+        const uint8_t *ch = chBase + j * 16u;
+        const unsigned tm = ch[0], rm = ch[1], sm = ch[2];
+        const uint32_t to = le32(ch + 4);
+        const uint32_t ro = le32(ch + 8);
+        const uint32_t so = le32(ch + 12);
+
+        /* Translation: Q11 int16[3] -> Q12 int32[3] */
+        if (tm == 1u) {
+            dst[j].t[0] = dst[j].t[1] = dst[j].t[2] = 0;
+        } else if (tm == 2u || (tm == 3u && !interp)) {
+            const int16_t *p = reinterpret_cast<const int16_t *>(pool + to + (tm == 3u ? s0 : 0u) * 6u);
+            dst[j].t[0] = (int32_t)p[0] << 1;
+            dst[j].t[1] = (int32_t)p[1] << 1;
+            dst[j].t[2] = (int32_t)p[2] << 1;
+        } else if (tm == 3u) {
+            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6u);
+            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6u);
+            dst[j].t[0] = (((int32_t)p0[0] * wa + (int32_t)p1[0] * wb) << 1) / sp;
+            dst[j].t[1] = (((int32_t)p0[1] * wa + (int32_t)p1[1] * wb) << 1) / sp;
+            dst[j].t[2] = (((int32_t)p0[2] * wa + (int32_t)p1[2] * wb) << 1) / sp;
+        }
+
+        /* Scale: Q12 int16[3] */
+        if (sm == 1u) {
+            dst[j].s[0] = dst[j].s[1] = dst[j].s[2] = 4096;
+        } else if (sm == 2u || (sm == 3u && !interp)) {
+            const int16_t *p = reinterpret_cast<const int16_t *>(pool + so + (sm == 3u ? s0 : 0u) * 6u);
+            dst[j].s[0] = p[0];
+            dst[j].s[1] = p[1];
+            dst[j].s[2] = p[2];
+        } else if (sm == 3u) {
+            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6u);
+            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6u);
+            dst[j].s[0] = ((int32_t)p0[0] * wa + (int32_t)p1[0] * wb) / sp;
+            dst[j].s[1] = ((int32_t)p0[1] * wa + (int32_t)p1[1] * wb) / sp;
+            dst[j].s[2] = ((int32_t)p0[2] * wa + (int32_t)p1[2] * wb) / sp;
+        }
+
+        /* Rotation: rm=1 identity, rm=2/3 Q14 unit quat (w,x,y,z), rm=4/5 Q12 3x3 row matrix */
+        if (rm == 1u) {
+            dst[j].r[0] = dst[j].r[4] = dst[j].r[8] = 4096;
+            dst[j].r[1] = dst[j].r[2] = dst[j].r[3] = dst[j].r[5] = dst[j].r[6] = dst[j].r[7] = 0;
+        } else if (rm == 2u || rm == 3u) {
+            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + ro + (rm == 3u ? s0 : 0u) * 8u);
+            int32_t qw = p0[0], qx = p0[1], qy = p0[2], qz = p0[3];
+            if (rm == 3u && interp) {
+                const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + ro + s1 * 8u);
+                int32_t w1 = p1[0], x1 = p1[1], y1 = p1[2], z1 = p1[3];
+                if (qw * w1 + qx * x1 + qy * y1 + qz * z1 < 0) {
+                    w1 = -w1; x1 = -x1; y1 = -y1; z1 = -z1;
                 }
-            } else {
-                const int32_t wb = (int32_t)rem;
-                const int32_t wa = (int32_t)(stride - rem);
-                int32_t q0w = rq[ka * 4 + 0], q0x = rq[ka * 4 + 1], q0y = rq[ka * 4 + 2], q0z = rq[ka * 4 + 3];
-                int32_t q1w = rq[kb * 4 + 0], q1x = rq[kb * 4 + 1], q1y = rq[kb * 4 + 2], q1z = rq[kb * 4 + 3];
-                if (q0w * q1w + q0x * q1x + q0y * q1y + q0z * q1z < 0) {
-                    q1w = -q1w; q1x = -q1x; q1y = -q1y; q1z = -q1z;
-                }
-                int32_t qw = (q0w * wa + q1w * wb) / (int32_t)stride;
-                int32_t qx = (q0x * wa + q1x * wb) / (int32_t)stride;
-                int32_t qy = (q0y * wa + q1y * wb) / (int32_t)stride;
-                int32_t qz = (q0z * wa + q1z * wb) / (int32_t)stride;
+                qw = (qw * wa + w1 * wb) / sp;
+                qx = (qx * wa + x1 * wb) / sp;
+                qy = (qy * wa + y1 * wb) / sp;
+                qz = (qz * wa + z1 * wb) / sp;
                 const uint32_t len = isqrt32((uint32_t)(qw * qw + qx * qx + qy * qy + qz * qz));
                 if (len > 0) {
                     qw = (qw * 16384) / (int32_t)len;
@@ -276,22 +328,19 @@ static void sampleDani(const uint8_t *dani, int animIdx, int frameInt, unsigned 
                     qy = (qy * 16384) / (int32_t)len;
                     qz = (qz * 16384) / (int32_t)len;
                 }
-                quatToRowsQ12(qw, qx, qy, qz, dst[jid].r);
-                for (int c = 0; c < 3; c++) {
-                    const int32_t t0 = (int32_t)tq[ka * 3 + c] << 4;
-                    const int32_t t1 = (int32_t)tq[kb * 3 + c] << 4;
-                    dst[jid].t[c] = t0 + ((t1 - t0) * wb) / (int32_t)stride;
-                }
-                if (sq) {
-                    for (int c = 0; c < 3; c++) {
-                        const int32_t s0 = (int32_t)sq[ka * 3 + c] << 2;
-                        const int32_t s1 = (int32_t)sq[kb * 3 + c] << 2;
-                        dst[jid].s[c] = s0 + ((s1 - s0) * wb) / (int32_t)stride;
-                    }
-                }
+            }
+            quatToRowsQ12(qw, qx, qy, qz, dst[j].r);
+        } else if (rm == 4u || rm == 5u) {
+            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + ro + (rm == 5u ? s0 : 0u) * 18u);
+            if (rm == 5u && interp) {
+                const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + ro + s1 * 18u);
+                for (int k = 0; k < 9; k++)
+                    dst[j].r[k] = ((int32_t)p0[k] * wa + (int32_t)p1[k] * wb) / sp;
+            } else {
+                for (int k = 0; k < 9; k++)
+                    dst[j].r[k] = p0[k];
             }
         }
-        cur += (rSz + tSz + sSz + 3u) & ~3u;
     }
 }
 
@@ -364,9 +413,10 @@ static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
                 };
                 int32_t rs[9];
                 for (int i = 0; i < 3; i++) {
-                    rs[i * 3 + 0] = (int32_t)(((int64_t)r[i * 3 + 0] * sc[i]) >> 12);
-                    rs[i * 3 + 1] = (int32_t)(((int64_t)r[i * 3 + 1] * sc[i]) >> 12);
-                    rs[i * 3 + 2] = (int32_t)(((int64_t)r[i * 3 + 2] * sc[i]) >> 12);
+                    const int32_t fscale = (int32_t)(((int64_t)sc[i] * pa[i]) >> 12);
+                    rs[i * 3 + 0] = (int32_t)(((int64_t)r[i * 3 + 0] * fscale) >> 12);
+                    rs[i * 3 + 1] = (int32_t)(((int64_t)r[i * 3 + 1] * fscale) >> 12);
+                    rs[i * 3 + 2] = (int32_t)(((int64_t)r[i * 3 + 2] * fscale) >> 12);
                 }
                 /* pw_unscaled = diag(pi) * pw_rot */
                 int32_t pwu[9];
@@ -1033,11 +1083,15 @@ static u16 ps1AnimFrames(const BossAnimRes *res, u32 idx, int *ok) {
     if (!res) return 0;
     if (res->loaded && res->bytes) {
         const uint8_t *b = static_cast<const uint8_t *>(res->bytes);
-        if (res->count == 1 && b[0] == 'D' && b[1] == 'A' && b[2] == 'N' && b[3] == 'I') {
-            const uint16_t na = le16(b + 6);
+        if (res->count == 1) {
+            /* Packed DANI (pack_dani): u16 numAnims, u16 flags, u32 animOff[numAnims];
+             * each animation entry begins with u16 nf, u16 nj, u16 stride, u16 ns. */
+            const uint16_t na = le16(b + 0);
             if (idx >= na) return 0;
+            const uint32_t off = le32(b + 4u + idx * 4u);
+            if (off == 0) return 0;
             *ok = 1;
-            return le16(b + 8 + idx * 16u);
+            return le16(b + off);
         }
         if (res->count == 2 && b[0] == 'D' && b[1] == 'C' && b[2] == 'A' && b[3] == '1') {
             const uint16_t na = le16(b + 12);
@@ -1164,19 +1218,15 @@ void boss_ps1_visibility(const BossAnmObj *a, const dcm_model_t *mdl, u8 *vis) {
     const uint8_t *ah = b + ofsa + (unsigned)a->idx * 32u;
     const uint16_t nf = le16(ah + 16);
     const uint16_t nn = le16(ah + 18);
-    const uint32_t chanOff = le32(ah + 24);
-    if (nf == 0) return;
+    const uint32_t ofsData = le32(ah + 24);
+    if (nf == 0 || nn == 0) return;
     int f = (int)(a->frame >> 12);
     if (f < 0) f = 0;
     if (f >= (int)nf) f = (int)nf - 1;
-    for (unsigned i = 0; i < nn; i++) {
-        const uint8_t *ch = b + chanOff + i * 8u;
-        const uint16_t jid = le16(ch + 0);
-        const uint32_t bitOff = le32(ch + 4);
-        if (jid < nj) {
-            const uint8_t byteVal = b[bitOff + ((unsigned)f >> 3)];
-            vis[jid] = (byteVal >> (f & 7)) & 1u;
-        }
+    const unsigned cnt = nn < nj ? nn : nj;
+    for (unsigned n = 0; n < cnt; n++) {
+        const uint32_t bit = (uint32_t)f * nn + n;
+        vis[n] = (b[ofsData + (bit >> 3)] >> (bit & 7)) & 1u;
     }
 }
 

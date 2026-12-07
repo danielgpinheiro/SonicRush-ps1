@@ -435,16 +435,33 @@ void ex_draw_frame(int list) {
         }
     }
 
-    /* 4. Extra Boss HUD & 2D rings (DS 256x192 -> PS1 320x240 at exact 1.25x = 5/4 scale!) */
+    /* 4. Extra Boss HUD & 2D rings.
+     * Playfield rings (itm_ring) scale 5/4 (256x192 -> 320x240) to stay locked to the 3D arena.
+     * HUD sprites (ex_fix_moji) draw crisp 1:1 inside NTSC safe bounds (y in [12, 226] of 320x224
+     * visible scanlines y=8..231, matching normal-stage ui_hud_layout(1, 16, 12, 304, 228)). */
     for (int i = 0; i < s_nspr; i++) {
         const Ps1ExSprItem &q = s_spr[i];
         const char *bid = sprIdForRes(q.res);
         if (!bid || q.image < 0 || q.image >= q.res->n_images) continue;
         const ExSprImage &im = q.res->images[q.image];
-        const int psx = (q.x * 5) >> 2;
-        const int psy = (q.y * 5) >> 2;
-        const int32_t scx = (q.sx * 5) >> 2;
-        const int32_t scy = (q.sy * 5) >> 2;
+        int psx, psy;
+        int32_t scx, scy;
+        if (q.res == &data_ov001_0231f320) {
+            scx = q.sx;
+            scy = q.sy;
+            if (q.y < 96) {
+                psx = (q.x >= 70 ? 32 : 12) + q.x;
+                psy = 12 + q.y;
+            } else {
+                psx = 12 + q.x;
+                psy = 34 + q.y;
+            }
+        } else {
+            psx = (q.x * 5) >> 2;
+            psy = (q.y * 5) >> 2;
+            scx = (q.sx * 5) >> 2;
+            scy = (q.sy * 5) >> 2;
+        }
         sr::ps1SprDrawByName(bid, q.image, psx, psy, im.ox, im.oy, scx, scy,
                              15, (q.flags & 0x80u) != 0, false, 0x808080u);
     }
