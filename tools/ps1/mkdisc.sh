@@ -32,9 +32,9 @@ bossf) FLAGS="MODEL_BENCH=1 BOSSF=1" ;;
 z11m) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11M=1" ;;
 z11mlod) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11MLOD=1" ;;
 core|corez12|coreblz|coreblz12) FLAGS="CORE=1 TEST=1 STAGE_ASM=1" ;;
-playz11|playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92)
+playz11|playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92|playz13|playz23|playz33|playz43|playz53|playz63|playz73|playzf3|playbex)
     FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1" ;;
-playz11dbg|playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg)
+playz11dbg|playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg|playz13dbg|playz23dbg|playz33dbg|playz43dbg|playz53dbg|playz63dbg|playz73dbg|playzf3dbg|playbexdbg)
     FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1 DEBUG_OVERLAY=1" ;;
 audt) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1 AUDIO_TEST=1 DEBUG_OVERLAY=1" ;;
 benchc) FLAGS="STAGE_BENCH=1 STAGE_ASM=0" ;;
@@ -46,9 +46,9 @@ OUT=build/ps1/$KIND
 BIN_KIND=$KIND
 case "$KIND" in
 corez12|coreblz|coreblz12) BIN_KIND=core ;;
-playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92)
+playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92|playz13|playz23|playz33|playz43|playz53|playz63|playz73|playzf3|playbex)
     BIN_KIND=playz11 ;;
-playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg)
+playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg|playz13dbg|playz23dbg|playz33dbg|playz43dbg|playz53dbg|playz63dbg|playz73dbg|playzf3dbg|playbexdbg)
     BIN_KIND=playz11dbg ;;
 esac
 BIN_OUT=build/ps1/$BIN_KIND
@@ -112,7 +112,7 @@ if [ "$KIND" = boss1 ] || [ "$KIND" = bossf ]; then
     python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" $MODELS >/dev/null
     PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
 fi
-IS_CORE=0; IS_PLAY=0; PLAY_BLZ=0; STG_ID=z11
+IS_CORE=0; IS_PLAY=0; IS_BOSS=0; PLAY_BLZ=0; STG_ID=z11
 case "$KIND" in
 core) IS_CORE=1; STG_ID=z11 ;;
 corez12) IS_CORE=1; STG_ID=z12 ;;
@@ -120,10 +120,67 @@ coreblz) IS_CORE=1; PLAY_BLZ=1; STG_ID=z11 ;;
 coreblz12) IS_CORE=1; PLAY_BLZ=1; STG_ID=z12 ;;
 playblz|playblzdbg) IS_CORE=1; IS_PLAY=1; PLAY_BLZ=1; STG_ID=z11 ;;
 audt) IS_CORE=1; IS_PLAY=1; STG_ID=z11 ;;
+playbex|playbexdbg) IS_CORE=1; IS_PLAY=1; IS_BOSS=1; STG_ID=bex ;;
+playz13|playz13dbg|playz23|playz23dbg|playz33|playz33dbg|playz43|playz43dbg|playz53|playz53dbg|playz63|playz63dbg|playz73|playz73dbg|playzf3|playzf3dbg)
+    IS_CORE=1; IS_PLAY=1; IS_BOSS=1; STG_ID=$(echo "$KIND" | sed 's/^play//; s/dbg$//') ;;
 playz*) IS_CORE=1; IS_PLAY=1; STG_ID=$(echo "$KIND" | sed 's/^play//; s/dbg$//') ;;
 esac
 
-if [ "$IS_CORE" = 1 ]; then
+if [ "$IS_CORE" = 1 ] && [ "$IS_BOSS" = 1 ]; then
+    cp build/dreamcast/player/trig.bin "$ISO/TRIG.BIN"
+    cp build/dreamcast/player/physics.bin "$ISO/PHYS.BIN"
+    PAK_LINE="<file name=\"TRIG.BIN\" type=\"data\" source=\"$ROOT/$ISO/TRIG.BIN\" date=\"$DATE\"/>
+<file name=\"PHYS.BIN\" type=\"data\" source=\"$ROOT/$ISO/PHYS.BIN\" date=\"$DATE\"/>"
+
+    case "$STG_ID" in
+    z13) B_OVL=boss1ovl; B_OVL_NAME=BOSS1.OVL; B_PAK=B1.PAK; B_SRB=Z_Z1ES.SRB; XA1=MUSIC02.XA; XA2=MUSIC06.XA ;;
+    z23) B_OVL=boss2ovl; B_OVL_NAME=BOSS2.OVL; B_PAK=B2.PAK; B_SRB=Z_Z2ES.SRB; XA1=MUSIC02.XA; XA2=MUSIC06.XA ;;
+    z33) B_OVL=boss3ovl; B_OVL_NAME=BOSS3.OVL; B_PAK=B3.PAK; B_SRB=Z_Z3ES.SRB; XA1=MUSIC03.XA; XA2=MUSIC07.XA ;;
+    z43) B_OVL=boss4ovl; B_OVL_NAME=BOSS4.OVL; B_PAK=B4.PAK; B_SRB=Z_Z4ES.SRB; XA1=MUSIC03.XA; XA2=MUSIC07.XA ;;
+    z53) B_OVL=boss1ovl; B_OVL_NAME=BOSS1.OVL; B_PAK=B5.PAK; B_SRB=Z_Z5ES.SRB; XA1=MUSIC03.XA; XA2=MUSIC07.XA ;;
+    z63) B_OVL=boss6ovl; B_OVL_NAME=BOSS6.OVL; B_PAK=B6.PAK; B_SRB=Z_Z6ES.SRB; XA1=MUSIC03.XA; XA2=MUSIC07.XA ;;
+    z73) B_OVL=boss7ovl; B_OVL_NAME=BOSS7.OVL; B_PAK=B7.PAK; B_SRB=Z_Z7ES.SRB; XA1=MUSIC04.XA; XA2=MUSIC08.XA ;;
+    zf3) B_OVL=bossfovl; B_OVL_NAME=BOSSF.OVL; B_PAK=BF.PAK; B_SRB=Z_ZFES.SRB; XA1=MUSIC01.XA; XA2=MUSIC06.XA ;;
+    bex) B_OVL=bossexovl; B_OVL_NAME=BOSSEX.OVL; B_PAK=BEX.PAK; B_SRB=Z_ZE.SRB; XA1=MUSIC03.XA; XA2=MUSIC06.XA ;;
+    esac
+
+    [ -f "$BIN_OUT/Overlay.$B_OVL" ] || { echo "mkdisc.sh: Overlay.$B_OVL missing" >&2; exit 1; }
+    [ -f "build/ps1/packs/$B_PAK" ] || python3 -I tools/ps1/pack_boss.py --boss "$STG_ID" --out "build/ps1/packs/$B_PAK" >/dev/null
+    [ -f "build/ps1/packs/BSPR.PAK" ] || python3 -I tools/ps1/pack_zone_spr.py build/ps1/packs/BSPR.PAK --zone boss >/dev/null
+
+    cp "$BIN_OUT/Overlay.$B_OVL" "$ISO/$B_OVL_NAME"
+    cp "build/ps1/packs/$B_PAK" "$ISO/$B_PAK"
+    cp "build/ps1/packs/BSPR.PAK" "$ISO/BSPR.PAK"
+    PAK_LINE="$PAK_LINE
+<file name=\"$B_OVL_NAME\" type=\"data\" source=\"$ROOT/$ISO/$B_OVL_NAME\" date=\"$DATE\"/>
+<file name=\"$B_PAK\" type=\"data\" source=\"$ROOT/$ISO/$B_PAK\" date=\"$DATE\"/>
+<file name=\"BSPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/BSPR.PAK\" date=\"$DATE\"/>"
+
+    if [ "$STG_ID" != bex ]; then
+        STG_NAME=$(echo "${STG_ID}.PAK" | tr 'a-z' 'A-Z')
+        cp "build/ps1/packs/${STG_ID}.PAK" "$ISO/$STG_NAME"
+        python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son --stride 4 >/dev/null
+        PAK_LINE="$PAK_LINE
+<file name=\"$STG_NAME\" type=\"data\" source=\"$ROOT/$ISO/$STG_NAME\" date=\"$DATE\"/>
+<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
+    fi
+
+    cp build/ps1/audio/MUSIC.TBL "$ISO/MUSIC.TBL"
+    cp build/dreamcast/audio/disc_music/streams.txt "$ISO/STREAMS.TXT"
+    cp build/ps1/audio/srb/CORE.SRB "$ISO/CORE.SRB"
+    cp build/ps1/audio/srb/JINGLE.SRB "$ISO/JINGLE.SRB"
+    cp "build/ps1/audio/srb/$B_SRB" "$ISO/$B_SRB"
+    PAK_LINE="$PAK_LINE
+<file name=\"MUSIC.TBL\" type=\"data\" source=\"$ROOT/$ISO/MUSIC.TBL\" date=\"$DATE\"/>
+<file name=\"STREAMS.TXT\" type=\"data\" source=\"$ROOT/$ISO/STREAMS.TXT\" date=\"$DATE\"/>
+<file name=\"CORE.SRB\" type=\"data\" source=\"$ROOT/$ISO/CORE.SRB\" date=\"$DATE\"/>
+<file name=\"JINGLE.SRB\" type=\"data\" source=\"$ROOT/$ISO/JINGLE.SRB\" date=\"$DATE\"/>
+<file name=\"$B_SRB\" type=\"data\" source=\"$ROOT/$ISO/$B_SRB\" date=\"$DATE\"/>
+<file name=\"$XA1\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/$XA1\" date=\"$DATE\"/>
+<file name=\"$XA2\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/$XA2\" date=\"$DATE\"/>"
+fi
+
+if [ "$IS_CORE" = 1 ] && [ "$IS_BOSS" = 0 ]; then
     STG_SRC="build/ps1/packs/${STG_ID}.PAK"
     STG_NAME=$(echo "${STG_ID}.PAK" | tr 'a-z' 'A-Z')
     [ -f "$STG_SRC" ] || { echo "mkdisc.sh: $STG_SRC missing" >&2; exit 1; }

@@ -160,6 +160,45 @@ void Model_Animate(BossModel *s);
 void boss_model_pose(BossModel *m, const dcm_mtx_t *restored);
 /* world matrix of joint `joint` after boss_model_pose (NNS_G3dGetCurrentMtx in a node callback) */
 void boss_model_joint_world(const BossModel *m, int joint, dcm_mtx_t *out);
+#if defined(SRUSH_PS1) && !defined(PS1SIM)
+#define BOSS_PS1_HW 1
+/* On PS1 hardware, dcm_mtx_t stores integer Q12 fx32 values directly in its 4x3 float slots (zero soft-float). */
+static inline fx32 boss_mtx_fx(const dcm_mtx_t *m, int r, int c) {
+    union { float f; fx32 i; } u;
+    u.f = m->m[r][c];
+    return u.i;
+}
+static inline void boss_mtx_set_fx(dcm_mtx_t *m, int r, int c, fx32 v) {
+    union { float f; fx32 i; } u;
+    u.i = v;
+    m->m[r][c] = u.f;
+}
+void *boss_ps1_alloc(u32 size);
+void boss_ps1_set_data(const u8 *buf, u32 sz);
+void boss_ps1_set_b7bac(const u8 *buf, u32 sz);
+void boss_camera_ps1_get(fx32 eye[3], fx32 at[3], fx32 up[3], fx32 *fovy, fx32 *aspect);
+int boss_camera_ps1_project(const BossVec *v, s32 *sx, s32 *sy);
+void boss_ps1_visibility(const BossAnmObj *a, const dcm_model_t *mdl, u8 *vis);
+int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_mtx_t *mtx, const u8 *vis, int list);
+typedef struct BossPs1Ops {
+    int kind;
+    int (*load)(void);
+    void (*unload)(void);
+    void (*init)(void);
+    void *(*create)(const ObjParam *a, s32 x, s32 y);
+    void (*update_pre)(void);
+    void (*update)(void);
+    void (*zone_script)(void);
+    int (*draw)(int list);
+    void (*destroy)(void);
+    int (*defeated)(void);
+    const char *(*state_name)(int part);
+    void (*body_pos)(s32 *x, s32 *y, s32 *z);
+    int (*box_armed)(int box);
+    void (*set_map_width)(s32 blocks);
+} BossPs1Ops;
+void boss_ps1_register(const BossPs1Ops *ops);
+#endif
 /* node index by name (NNS_G3dGetResDictIdxByName), from the bossdata.bin joint table; -1 if absent */
 int boss_joint_index(const char *model, const char *node);
 /* i-th effect package of a boss stage (bossdata.bin effect table); -1 past the end */

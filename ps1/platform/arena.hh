@@ -24,6 +24,7 @@ constexpr uint32_t kArenaBytes[kArCount] = {SR_ARENA_OVERLAY_BYTES, SR_ARENA_PAC
 class Arena {
   public:
     void setup(ArenaKind kind, uint8_t *base, uint32_t bytes);
+    void extendTo(uint8_t *newEnd);
     void reset();
     uint8_t *alloc(uint32_t bytes, uint32_t align = 4);
     uint32_t room() const { return (uint32_t)(m_end - m_low); }
@@ -38,6 +39,8 @@ class Arena {
 
 extern Arena g_arena[kArCount];
 void arenaInit();
+void arenaSetMergedPackPool(bool merged);
+void arenaExtendPackIntoPool();
 
 }  // namespace sr
 

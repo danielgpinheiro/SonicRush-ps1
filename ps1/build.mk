@@ -51,7 +51,14 @@ SRCS += render/ps1_spr.cpp game/dc_stubs.c \
         objects/obj_peffect.c objects/obj_effects2.c objects/obj_decor.c objects/obj_palanim.c \
         objects/obj_player.c objects/obj_pgimmick.c objects/obj_vs.c \
         ui/ui_state.c ui/ui_data.c ui/ui_draw.c ui/ui_hud.c ui/ui_titlecard.c \
-        ui/ui_pause.c ui/ui_results.c ui/ui_gameover.c ui/ui_tahud.c ui/ui_enemyroom.c ui/ui_navi.c
+        ui/ui_pause.c ui/ui_results.c ui/ui_gameover.c ui/ui_tahud.c ui/ui_enemyroom.c ui/ui_navi.c \
+        render/boss_ps1.cpp render/boss_ovl.c \
+        boss/boss_core.c boss/boss_camera.c boss/boss_effect.c \
+        boss/boss1.c boss/boss5.c boss/boss2.c boss/boss3.c boss/boss4.c \
+        boss/boss6.c boss/boss7.c boss/boss_final.c \
+        boss/boss_extra.c boss/boss_extra_hand.c boss/boss_extra_obj.c \
+        boss/boss_extra_player.c boss/boss_extra_stage.c boss/boss_extra_weapon.c \
+        render/bossex_ps1.cpp
 endif
 CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/ps1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../SonicRush_nugget/common/psxlibc
 LDFLAGS += -lgcc
@@ -62,7 +69,7 @@ OVERLAYSCRIPT := $(ROOT)/ps1/overlay.ld
 EXTRA_LDSCRIPT := $(ROOT)/ps1/heapcap.ld
 ifeq ($(CORE),1)
 ifeq ($(MODEL_BENCH),1)
-OVERLAYSECTION := .testovl .zonesovl
+OVERLAYSECTION := .testovl .zonesovl .boss1ovl .boss2ovl .boss3ovl .boss4ovl .boss6ovl .boss7ovl .bossfovl .bossexovl
 else
 OVERLAYSECTION := .testovl
 endif

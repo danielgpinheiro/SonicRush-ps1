@@ -19,6 +19,9 @@ namespace sr {
 constexpr unsigned kOtBuckets = 1024;
 
 void chainBegin();                     /* reset the arena and clear the ordering table */
+void chainSetExternalArena(uint32_t *buf0, uint32_t *buf1, unsigned words); /* boss 3D oversized OT arena */
+void chainEnableBossDoubleBuf(uint32_t *buf1, unsigned words); /* reuse contiguous 52 KiB s_arenaBuf as buf0 + buf1 */
+bool chainIsSingleBuf();               /* true when external arena shares 1 oversized 64 KiB buffer */
 uint32_t *chainPrim(unsigned words, int z); /* n words to fill, linked into bucket z; null when the arena is full */
 
 /* A run of prims linked as one fragment.  The PS1 DMA-chain length field is 8 bits, so a fragment holds at

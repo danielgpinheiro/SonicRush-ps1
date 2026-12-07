@@ -62,7 +62,7 @@ echo "--- ds_boot $KIND: exit $ST, $FRAMES frames, focus samples $(wc -l <"$OUT/
 [ "$FOCUS_BAD" -gt 0 ] && { echo "ds_boot.sh: THE EMULATOR TOOK FOCUS" >&2; exit 5; }
 [ "$ST" -eq 124 ] && { echo "ds_boot.sh: watchdog" >&2; exit 3; }
 [ -f "$OUT/game/ram.bin" ] || { echo "ds_boot.sh: no RAM export (host exit $ST; see $OUT/run.log)" >&2; exit 2; }
-python3 - "$OUT/game/ram.bin" "$BUILD/srush.elf" "$EXPECT" <<'PY'
+python3 - "$OUT/game/ram.bin" "$BUILD/srush.elf" "$EXPECT" "$KIND" <<'PY'
 import struct, subprocess, sys
 ram = open(sys.argv[1], 'rb').read()
 sym = {}
@@ -89,7 +89,10 @@ if expect == 0xff:
           % (pak[0], pak[1], pak[2], pak[3], pak[4], pak[5], pak[6]))
 if ovl != 0x48ca01d4 or seeks != 1: bad.append('overlay / FILES.TBL')
 if frame < 30: bad.append('frame counter')
-if perf[1] != 1: bad.append('frame is not 1 vertical blank')
+kind = sys.argv[4]
+is_boss = kind.startswith('playbex') or (kind.startswith('playz') and kind[5:].replace('dbg', '').endswith('3'))
+max_vb = 2 if is_boss else 1
+if perf[1] < 1 or perf[1] > max_vb: bad.append('frame is not <= %d vertical blank(s)' % max_vb)
 if perf[10]: bad.append('stack guard')
 print('ds_boot: ' + ('FAIL: ' + '; '.join(bad) if bad else 'PASS'))
 sys.exit(1 if bad else 0)

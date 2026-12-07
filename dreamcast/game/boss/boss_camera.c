@@ -5,7 +5,9 @@
  * the G3D calls (G3i_PerspectiveW_, G3i_LookAt_) become a dcm_camera_t built
  * from the same eye / at / up / fovy / aspect / near / far.
  */
+#if !defined(SRUSH_PS1) || defined(PS1SIM)
 #include <math.h>
+#endif
 #include <string.h>
 #include <stddef.h>
 #include "boss_internal.h"
@@ -279,6 +281,39 @@ void BossCamera_Main(void) {
 }
 
 /* --------------------------------------------- native camera output */
+#ifdef BOSS_PS1_HW
+static fx32 s_eye_fx[3], s_at_fx[3], s_up_fx[3];
+static int s_committed;
+
+void boss_camera_commit(void) {
+    s_eye_fx[0] = CAM.unk18.x + CAM.unk3C.x;
+    s_eye_fx[1] = CAM.unk18.y + CAM.unk3C.y;
+    s_eye_fx[2] = CAM.unk18.z + CAM.unk3C.z;
+    s_at_fx[0] = CAM.unk24.x + CAM.unk3C.x;
+    s_at_fx[1] = CAM.unk24.y + CAM.unk3C.y;
+    s_at_fx[2] = CAM.unk24.z + CAM.unk3C.z;
+    s_up_fx[0] = CAM.unk30.x;
+    s_up_fx[1] = CAM.unk30.y;
+    s_up_fx[2] = CAM.unk30.z;
+    s_committed = 1;
+}
+
+void boss_camera_ps1_get(fx32 eye[3], fx32 at[3], fx32 up[3], fx32 *fovy, fx32 *aspect) {
+    if (!s_committed)
+        boss_camera_commit();
+    eye[0] = s_eye_fx[0]; eye[1] = s_eye_fx[1]; eye[2] = s_eye_fx[2];
+    at[0]  = s_at_fx[0];  at[1]  = s_at_fx[1];  at[2]  = s_at_fx[2];
+    up[0]  = s_up_fx[0];  up[1]  = s_up_fx[1];  up[2]  = s_up_fx[2];
+    if (fovy)   *fovy   = CAM.unk4;
+    if (aspect) *aspect = CAM.unk10;
+}
+
+void boss_camera(dcm_camera_t *c) {
+    if (!s_committed)
+        boss_camera_commit();
+    memset(c, 0, sizeof(*c));
+}
+#else
 static float s_eye[3], s_at[3], s_up[3];
 static float s_view_rot[9];
 static int s_committed;
@@ -364,3 +399,4 @@ void boss_camera_eye(float eye[3], float at[3]) {
     memcpy(eye, s_eye, sizeof(s_eye));
     memcpy(at, s_at, sizeof(s_at));
 }
+#endif

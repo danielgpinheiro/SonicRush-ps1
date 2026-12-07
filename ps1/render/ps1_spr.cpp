@@ -9,6 +9,7 @@
 #include "debug_overlay.h"
 #include "gpu_chain.hh"
 #include "platform/cdread.hh"
+#include "render/boss_ps1.hh"
 
 extern "C" {
 #include "player/dcp_player.h"
@@ -481,6 +482,93 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
         if (ring_fx_get(i, &fs) && fs)
             drawObjSpr(fs, fs->x, fs->y, 0, camX, camY, false, false);
     }
+}
+
+void ps1ObjectsDrawBoss() {
+    if (!s_ready) return;
+
+    auto drawSpr3d = [&](const ObjSprite *s, int32_t x24_8, int32_t y24_8, int32_t z24_8, int vfExtra) {
+        if (!s || s->hidden || !s->res || !s->res->loaded) return;
+        const DsprImage *img = spr_image(s);
+        if (!img) return;
+        const SprResRec *rr = reinterpret_cast<const SprResRec *>(s->res->atlas);
+        if (!rr) return;
+        const unsigned imIdx = (unsigned)(img - s->res->images);
+        if (imIdx >= rr->numImgs) return;
+        const SprImgRec &ir = s_imgTab[rr->firstImg + imIdx];
+        int sx = 0, sy = 0, otz = 200;
+        int32_t scQ12 = 4096;
+        if (!bossCamProject24_8(x24_8, y24_8, z24_8, &sx, &sy, &otz, &scQ12)) return;
+        if (scQ12 < 512) scQ12 = 512;
+        if (scQ12 > 16384) scQ12 = 16384;
+        const int w = (int)(((int64_t)((int)ir.w_m1 + 1) * scQ12) >> 12);
+        const int h = (int)(((int64_t)((int)ir.h_m1 + 1) * scQ12) >> 12);
+        if (w <= 0 || h <= 0) return;
+        const int ox = (int)(((int64_t)img->origin_x * scQ12) >> 12);
+        const int oy = (int)(((int64_t)img->origin_y * scQ12) >> 12);
+        const bool hf = (s->flags & SPR_HFLIP) != 0;
+        const bool vf = (((s->flags & SPR_VFLIP) != 0) ^ (vfExtra != 0));
+        const bool semi = (s->flags & 0x400u) != 0;
+        const uint32_t uMax = (ir.u + ir.w_m1 + 1u > 255u) ? 255u : (uint32_t)(ir.u + ir.w_m1 + 1u);
+        const uint32_t vMax = (ir.v + ir.h_m1 + 1u > 255u) ? 255u : (uint32_t)(ir.v + ir.h_m1 + 1u);
+        const uint32_t u0 = hf ? uMax : (uint32_t)ir.u;
+        const uint32_t u1 = hf ? (uint32_t)ir.u : uMax;
+        const uint32_t v0 = vf ? vMax : (uint32_t)ir.v;
+        const uint32_t v1 = vf ? (uint32_t)ir.v : vMax;
+        const int x0 = hf ? (sx - (w - ox)) : (sx - ox);
+        const int y0 = vf ? (sy - (h - oy)) : (sy - oy);
+        emitQuadFT4(otz, x0, y0, x0 + w, y0 + h, ir.page, ir.clutIdx, u0, v0, u1, v1, 0x808080u, semi);
+    };
+
+    /* 1. Boss rings (static & scattered) projected into 3D arena space */
+    const ObjSprite *rs = ring_draw_sprite();
+    if (rs) {
+        const int nr = ring_draw_count();
+        for (int i = 0; i < nr; i++) {
+            s32 rx, ry; int vf;
+            if (ring_draw_get(i, &rx, &ry, &vf))
+                drawSpr3d(rs, rx, ry, 0, vf);
+        }
+    }
+    /* 2. Ring pickup sparkles */
+    const int nfx = ring_fx_max();
+    for (int i = 0; i < nfx; i++) {
+        const ObjSprite *fs = nullptr;
+        if (ring_fx_get(i, &fs) && fs)
+            drawSpr3d(fs, fs->x << 8, fs->y << 8, 0, 0);
+    }
+    /* 3. Boss 3D one-shot FX sprites (Boss 7 boost/fire/spin + player effects) */
+    for (Obj *o = g_obj.head; o; o = o->next) {
+        if (!o->used || (o->h.obj_flags & 4) || (o->h.disp_flags & 0x20u)) continue;
+        if (o->has_spr && o->spr.res && o->spr.res->loaded && !o->spr.hidden)
+            drawSpr3d(&o->spr, o->h.x, o->h.y, o->h.z, 0);
+    }
+}
+
+void ps1SprDrawByName(const char *bacId, int imgIdx, int scrX, int scrY, int ox, int oy,
+                      int32_t scaleXQ12, int32_t scaleYQ12, int otZ, bool hflip, bool semi, uint32_t bgr) {
+    if (!s_ready || !bacId || imgIdx < 0) return;
+    const SprResRec *rr = findRes(bacId);
+    if (!rr || (unsigned)imgIdx >= rr->numImgs) return;
+    const SprImgRec &ir = s_imgTab[rr->firstImg + (unsigned)imgIdx];
+    const int iw = (int)ir.w_m1 + 1;
+    const int ih = (int)ir.h_m1 + 1;
+    const int w = (int)(((int64_t)iw * scaleXQ12) >> 12);
+    const int h = (int)(((int64_t)ih * scaleYQ12) >> 12);
+    if (w <= 0 || h <= 0) return;
+    const int sox = (int)(((int64_t)ox * scaleXQ12) >> 12);
+    const int soy = (int)(((int64_t)oy * scaleYQ12) >> 12);
+    const uint32_t uMax = (ir.u + iw > 255) ? 255u : (uint32_t)(ir.u + iw);
+    const uint32_t vMax = (ir.v + ih > 255) ? 255u : (uint32_t)(ir.v + ih);
+    const uint32_t u0 = hflip ? uMax : (uint32_t)ir.u;
+    const uint32_t u1 = hflip ? (uint32_t)ir.u : uMax;
+    const int x0 = hflip ? (scrX - (w - sox)) : (scrX - sox);
+    const int y0 = scrY - soy;
+    emitQuadFT4(otZ, x0, y0, x0 + w, y0 + h, ir.page, ir.clutIdx, u0, (uint32_t)ir.v, u1, vMax, bgr, semi);
+}
+
+void ps1SprTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi) {
+    emitTileFlat(otZ, x, y, w, h, bgr, semi);
 }
 
 void ps1UiDraw(int screenFlash) {

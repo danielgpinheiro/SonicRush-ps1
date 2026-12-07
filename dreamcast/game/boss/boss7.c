@@ -454,7 +454,7 @@ static void apply_material_colors(void) {
     for (i = 0; i < 2; i++) {
         dcm_material_t *mat;
         const BossModelRes *r = &data_ov000_02369b7c[i];
-        if (!r->loaded || s_mat_own[i] == NULL)
+        if (!r->loaded || s_mat_own[i] == NULL || r->mdl.materials == NULL)
             continue;
         mat = (dcm_material_t *)r->mdl.materials;
         for (k = 0; k < r->mdl.hdr->num_materials; k++) {
@@ -780,6 +780,14 @@ static void boss7_pose(BossModel *m, const fx32 *trans2, u8 *vis, int vis_on) {
     if (!m->posed)
         return;
     if (trans2 != NULL) {
+#ifdef BOSS_PS1_HW
+        int c;
+        for (c = 0; c < 3; c++) {
+            s64 add = (s64)trans2[0] * m->rot.m[0 * 3 + c] + (s64)trans2[1] * m->rot.m[1 * 3 + c] +
+                      (s64)trans2[2] * m->rot.m[2 * 3 + c];
+            boss_mtx_set_fx(&m->mdl_mtx, 3, c, boss_mtx_fx(&m->mdl_mtx, 3, c) + (fx32)(add >> 12));
+        }
+#else
         float t[3];
         int c;
         for (c = 0; c < 3; c++)
@@ -787,20 +795,32 @@ static void boss7_pose(BossModel *m, const fx32 *trans2, u8 *vis, int vis_on) {
         for (c = 0; c < 3; c++) /* t2 * R (unscaled rotation rows) */
             m->mdl_mtx.m[3][c] += t[0] * (m->rot.m[0 * 3 + c] / 4096.0f) + t[1] * (m->rot.m[1 * 3 + c] / 4096.0f) +
                                   t[2] * (m->rot.m[2 * 3 + c] / 4096.0f);
+#endif
     }
     if (vis != NULL) {
         const BossAnmObj *a = m->anm[4];
+#ifdef BOSS_PS1_HW
+        if (vis_on && a != NULL && a->res != NULL && a->res->loaded)
+            boss_ps1_visibility(a, &m->res->mdl, vis);
+        else
+            memset(vis, 1, DCM_MAX_JOINTS);
+#else
         if (vis_on && a != NULL && a->res != NULL && a->res->loaded && a->res->set.hdr != NULL &&
             a->res->set.hdr->kind == DCA_KIND_VIS)
             dca_visibility(&a->res->set, a->idx, (float)(a->frame >> 12), &m->res->mdl, vis);
         else
             memset(vis, 1, DCM_MAX_JOINTS);
+#endif
     }
 }
 
 /* boss_model_draw with a visibility array, a palette and lights of our own */
 static int boss7_model_draw(const BossModel *m, const dcm_mtx_t *pal, const dcm_mtx_t *mtx, const u8 *vis,
                             const dcm_lights_t *lights, int list) {
+#ifdef BOSS_PS1_HW
+    (void)lights;
+    return boss_ps1_model_draw_ex(m, pal, mtx, vis, list);
+#else
     dcm_camera_t cam;
     dcm_draw_opts_t o;
     if (m->res == NULL || !m->res->loaded || !m->posed || (m->flag & 1))
@@ -836,6 +856,7 @@ static int boss7_model_draw(const BossModel *m, const dcm_mtx_t *pal, const dcm_
             }
         return n;
     }
+#endif
 #endif
 }
 
@@ -2529,11 +2550,19 @@ static Boss7PartD5 *Boss7PartD5_Create(const ObjParam *p, s32 b, s32 c) {
     w->h.y = c;
     w->h.z = mgr->h.z;
     w->unk430 = (s16)(data_ov000_02368b7e[w->unk3D0][0] / 2);
+#ifdef SRUSH_PS1
+    w->unk432 = (s16)((s32)w->unk430 * 15 / 100);
+    w->unk434 = (s16)((s32)w->unk430 * 3 / 10);
+    w->unk436 = (s16)((s32)w->unk430 / 2);
+    w->unk438 = (s16)((s32)w->unk430 * 7 / 10);
+    w->unk43A = (s16)((s32)w->unk430 * 9 / 10);
+#else
     w->unk432 = (s16)(w->unk430 * 0.15f);
     w->unk434 = (s16)(w->unk430 * 0.3f);
     w->unk436 = (s16)(w->unk430 * 0.5f);
     w->unk438 = (s16)(w->unk430 * 0.7f);
     w->unk43A = (s16)(w->unk430 * 0.9f);
+#endif
     w->h.gravity = data_ov000_02368ba4[w->unk3D0][0];  /* unk40 */
     w->h.fall_max = data_ov000_02368ba6[w->unk3D0][0]; /* unk42 */
     w->h.box_l = -6;  /* unk64 */
@@ -3887,7 +3916,22 @@ static int timing_res(BossAnimRes *r, const char *name) {
     return 0;
 }
 
+#ifdef BOSS_PS1_HW
+static const u8 *s_ps1_b7bac;
+static u32 s_ps1_b7bac_sz;
+void boss_ps1_set_b7bac(const u8 *buf, u32 sz) {
+    s_ps1_b7bac = buf;
+    s_ps1_b7bac_sz = sz;
+}
+#endif
+
 static int load_bac(void) {
+#ifdef BOSS_PS1_HW
+    long n = (long)s_ps1_b7bac_sz;
+    if (s_ps1_b7bac == NULL || n < 16 || memcmp(s_ps1_b7bac, "B7BC", 4) != 0)
+        return -1;
+    s_bac = (u8 *)s_ps1_b7bac;
+#else
     char path[192];
     FILE *f;
     long n;
@@ -3908,12 +3952,15 @@ static int load_bac(void) {
         return -1;
     }
     fclose(f);
+#endif
     s_bac_nanims = *(u16 *)(s_bac + 6);
     s_bac_nframes = *(u16 *)(s_bac + 8);
     s_bac_nevents = *(u16 *)(s_bac + 10);
     if (16 + s_bac_nanims * sizeof(Boss7BacAnim) + s_bac_nframes * sizeof(Boss7BacFrame) +
             s_bac_nevents * sizeof(Boss7BacEvent) > (size_t)n) {
+#ifndef BOSS_PS1_HW
         free(s_bac);
+#endif
         s_bac = NULL;
         return -1;
     }
@@ -3964,7 +4011,7 @@ int boss7_load(void) {
         s_mat_use_own[i][0] = s_mat_use_own[i][1] = 1;
         free(s_mat_own[i]);
         s_mat_own[i] = NULL;
-        if (m->loaded && m->mdl.hdr->num_materials) {
+        if (m->loaded && m->mdl.hdr->num_materials && m->mdl.materials != NULL) {
             s_mat_own[i] = (u32 *)malloc(m->mdl.hdr->num_materials * 2 * sizeof(u32));
             if (s_mat_own[i] != NULL)
                 for (k = 0; k < (int)m->mdl.hdr->num_materials; k++) {
@@ -3994,7 +4041,9 @@ void boss7_unload(void) {
     boss_res_free_anim(&s_son_ca);
     boss_res_free_anim(&s_son_va);
     boss_res_free_model(&s_d6_mdl);
+#ifndef BOSS_PS1_HW
     free(s_bac);
+#endif
     s_bac = NULL;
 }
 
@@ -4005,6 +4054,10 @@ static const Boss7Ops s_ops_d7 = {Boss7PartD7_Draw, NULL, Boss7PartD7_Destructor
 
 /* NNS_G3dGlbLightVector / LightColor: the zone set and the after-image colours, in view space */
 static void boss7_build_lights(void) {
+#ifdef BOSS_PS1_HW
+    g_boss_lights = NULL;
+    return;
+#else
     dcm_camera_t cam;
     int i, c, z = g_dcp_world.zone, a = g_dcp_world.act;
     if (z > 7)
@@ -4033,6 +4086,7 @@ static void boss7_build_lights(void) {
         s_lights_after.col[i][2] = ((s_after_col >> 10) & 31) / 31.0f;
     }
     g_boss_lights = &s_lights;
+#endif
 }
 
 void boss7_update(void) {
@@ -4277,7 +4331,7 @@ int boss7_info(Boss7Info *o) {
         o->base_nodes = s_boss7.unk24C.res->mdl.hdr->num_joints;
         for (i = 0; i < o->base_nodes && i < DCM_MAX_JOINTS; i++)
             o->base_hidden += s_boss7.vis[i] == 0;
-        if (s_boss7.unk24C.res->mdl.hdr->num_materials)
+        if (s_boss7.unk24C.res->mdl.hdr->num_materials && s_boss7.unk24C.res->mdl.materials != NULL)
             o->base_diffuse = s_boss7.unk24C.res->mdl.materials[0].diffuse;
     }
     o->rival_posed = s_d5.unk20C.posed;

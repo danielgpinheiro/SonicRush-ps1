@@ -21,8 +21,12 @@ extern "C" {
 #include "player/dcp_player.h"
 #if SR_MODEL_BENCH
 #include "objects/objects.h"
+#include "boss/boss.h"
 #endif
 }
+#if SR_MODEL_BENCH
+#include "render/boss_ps1.hh"
+#endif
 #endif
 
 extern psyqo::GPU *g_ps1GPU;
@@ -562,7 +566,8 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
     chainFastBegin(cf);
     SrLimbDrawArgs da;
     da.arena = cf.arena;
-    da.ot = cf.ot;
+    /* Bias 3D boss player 6 OT buckets closer to camera so large floor quads never Z-fight Sonic's feet. */
+    da.ot = useCachedGtePal ? (cf.ot - 6) : cf.ot;
     da.used = cf.used;
     da.cap = cf.cap;
     da.prims = 0;
@@ -1080,6 +1085,143 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
     const int effShift = (int)s_h.shift - zShift;
     const int32_t cz = (int32_t)(((uint32_t)kStageZMilli << effShift) / 1000u);
     emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr, useCachedGte);
+}
+
+void pm1PlayerDrawBoss(const DcPlayer *p) {
+#if SR_MODEL_BENCH
+    if (!p || !s_pl.ok || (p->disp_flags & 0x20)) return;
+    if (s_pl.curRes >= (int)s_nmodels) return;
+    s_h = s_models[s_pl.curRes];
+
+    /* Evaluate joint pose & visibility (reusing pose/vis caches!) */
+    const int frameInt = s_pl.jntFrame >> 12;
+    if (s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
+        evalDaniLocalPose(s_pl.jntAnim, frameInt);
+        s_poseRes = s_pl.curRes;
+        s_poseAnim = s_pl.jntAnim;
+        s_poseFrame = frameInt;
+    }
+    const int visFrameInt = s_pl.visFrame >> 12;
+    if (s_visCacheRes != s_pl.curRes || s_visCacheAnim != s_pl.visAnim || s_visCacheFrame != visFrameInt) {
+        if (s_pl.curRes == 0 && s_pl.visAnim >= 0) evalVisibility(s_pl.visAnim, visFrameInt);
+        else { memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj); s_useVisBits = true; }
+        s_visCacheRes = s_pl.curRes;
+        s_visCacheAnim = s_pl.visAnim;
+        s_visCacheFrame = visFrameInt;
+    }
+    s_gteCacheValid = false;
+
+    /* Build world model matrix M12 (row vectors, Q12 DS pixel units), 1:1 with Dreamcast main.c:337-353. */
+    constexpr int32_t kPmScale = 0x34cc; /* 3.299805 */
+    int32_t rot[9], trans[3];
+    s32 bt[3], br[9];
+    if (boss_player_model(bt, br)) {
+        /* Circular arenas (Boss 2/3/4) & BossF HandRide: ry(0x4000) * br, then PM_OFS_Y = -16 along row 1 */
+        int32_t ry[9] = { 0, 0, -4096,  0, 4096, 0,  4096, 0, 0 };
+        mul3x3(rot, ry, br);
+        trans[0] = bt[0] + ((-16 * rot[3]));
+        trans[1] = bt[1] + ((-16 * rot[4]));
+        trans[2] = bt[2] + ((-16 * rot[5]));
+    } else {
+        const u16 facing = (p->disp_flags & 1) ? 0xc000u : 0x4000u;
+        const int32_t fs = dcp_sin(facing), fc = dcp_cos(facing);
+        rot[0] = fc; rot[1] = 0;    rot[2] = -fs;
+        rot[3] = 0;  rot[4] = 4096; rot[5] = 0;
+        rot[6] = fs; rot[7] = 0;    rot[8] = fc;
+        int32_t t[9];
+        if (p->rot2 != 0) {
+            const u16 aX = (u16)(-(int32_t)(p->rot2) << 8);
+            const int32_t s = dcp_sin(aX), c = dcp_cos(aX);
+            t[0] = 4096; t[1] = 0; t[2] = 0; t[3] = 0; t[4] = c; t[5] = s; t[6] = 0; t[7] = -s; t[8] = c;
+            mul3x3(rot, rot, t);
+        }
+        if (p->rot3 != 0) {
+            const u16 aY = (u16)(-(int32_t)(p->rot3) << 8);
+            const int32_t s = dcp_sin(aY), c = dcp_cos(aY);
+            t[0] = c; t[1] = 0; t[2] = -s; t[3] = 0; t[4] = 4096; t[5] = 0; t[6] = s; t[7] = 0; t[8] = c;
+            mul3x3(rot, rot, t);
+        }
+        const uint8_t rz = (uint8_t)(p->angle + p->grav_rot);
+        if (rz != 0) {
+            const u16 aZ = (u16)(-(int32_t)rz << 8);
+            const int32_t s = dcp_sin(aZ), c = dcp_cos(aZ);
+            t[0] = c; t[1] = s; t[2] = 0; t[3] = -s; t[4] = c; t[5] = 0; t[6] = 0; t[7] = 0; t[8] = 4096;
+            mul3x3(rot, rot, t);
+        }
+        trans[0] = (p->x << 4) + (-16 * rot[3]);
+        trans[1] = -(p->y << 4) + (-16 * rot[4]);
+        trans[2] = (p->z << 4) + (-16 * rot[5]);
+    }
+
+    int32_t M12[12];
+    for (int i = 0; i < 9; i++) M12[i] = (int32_t)(((int64_t)rot[i] * kPmScale) >> 12);
+    M12[9] = trans[0]; M12[10] = trans[1]; M12[11] = trans[2];
+
+    /* Get active boss 3D camera (same kBossZScaleBits = 3 GTE coordinate space as boss_ps1.cpp!) */
+    int32_t camRot[9], camEye[3];
+    int camH = 208, camOfx = 160, camOfy = 120;
+    bossCamGet(camRot, camEye, &camH, &camOfx, &camOfy);
+
+    int32_t V12[12];
+    memcpy(V12, camRot, sizeof(camRot));
+    V12[9]  = -(int32_t)(((int64_t)camEye[0] * camRot[0] + (int64_t)camEye[1] * camRot[3] + (int64_t)camEye[2] * camRot[6]) >> 12);
+    V12[10] = -(int32_t)(((int64_t)camEye[0] * camRot[1] + (int64_t)camEye[1] * camRot[4] + (int64_t)camEye[2] * camRot[7]) >> 12);
+    V12[11] = -(int32_t)(((int64_t)camEye[0] * camRot[2] + (int64_t)camEye[1] * camRot[5] + (int64_t)camEye[2] * camRot[8]) >> 12);
+
+    /* mv = M12 * V12 */
+    int32_t mv[12];
+    for (int i = 0; i < 3; i++) {
+        const int64_t a0 = M12[i * 3 + 0], a1 = M12[i * 3 + 1], a2 = M12[i * 3 + 2];
+        mv[i * 3 + 0] = (int32_t)((a0 * V12[0] + a1 * V12[3] + a2 * V12[6]) >> 12);
+        mv[i * 3 + 1] = (int32_t)((a0 * V12[1] + a1 * V12[4] + a2 * V12[7]) >> 12);
+        mv[i * 3 + 2] = (int32_t)((a0 * V12[2] + a1 * V12[5] + a2 * V12[8]) >> 12);
+    }
+    mv[9]  = (int32_t)(((int64_t)M12[9] * V12[0] + (int64_t)M12[10] * V12[3] + (int64_t)M12[11] * V12[6]) >> 12) + V12[9];
+    mv[10] = (int32_t)(((int64_t)M12[9] * V12[1] + (int64_t)M12[10] * V12[4] + (int64_t)M12[11] * V12[7]) >> 12) + V12[10];
+    mv[11] = (int32_t)(((int64_t)M12[9] * V12[2] + (int64_t)M12[10] * V12[5] + (int64_t)M12[11] * V12[8]) >> 12) + V12[11];
+
+    /* Pack every palette joint (s_world[j] * mv) directly into s_gtePal[p] at kBossZScaleBits = 3 */
+    const Section *pal = sec("MPAL");
+    const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
+    const unsigned np = s_h.np > 64 ? 64 : s_h.np;
+    const int rShift = (int)s_h.shift - 3;
+    for (unsigned pi = 0; pi < np; pi++) {
+        const uint8_t *pe = pal->data + (s_h.fp + pi) * 8u;
+        const unsigned kind = pe[0], joint = *(const uint16_t *)(pe + 2);
+        int32_t pmv[12];
+        if (kind == 0 && joint < nj) {
+            const int32_t *w = s_world[joint];
+            for (int i = 0; i < 3; i++) {
+                const int64_t a0 = w[i * 3 + 0], a1 = w[i * 3 + 1], a2 = w[i * 3 + 2];
+                pmv[i * 3 + 0] = (int32_t)((a0 * mv[0] + a1 * mv[3] + a2 * mv[6]) >> 12);
+                pmv[i * 3 + 1] = (int32_t)((a0 * mv[1] + a1 * mv[4] + a2 * mv[7]) >> 12);
+                pmv[i * 3 + 2] = (int32_t)((a0 * mv[2] + a1 * mv[5] + a2 * mv[8]) >> 12);
+            }
+            pmv[9]  = (int32_t)(((int64_t)w[9] * mv[0] + (int64_t)w[10] * mv[3] + (int64_t)w[11] * mv[6]) >> 12) + mv[9];
+            pmv[10] = (int32_t)(((int64_t)w[9] * mv[1] + (int64_t)w[10] * mv[4] + (int64_t)w[11] * mv[7]) >> 12) + mv[10];
+            pmv[11] = (int32_t)(((int64_t)w[9] * mv[2] + (int64_t)w[10] * mv[5] + (int64_t)w[11] * mv[8]) >> 12) + mv[11];
+        } else {
+            memcpy(pmv, mv, sizeof(mv));
+        }
+        auto sh = [rShift](int32_t v) -> int16_t { return (int16_t)(rShift >= 0 ? (v >> rShift) : (v << -rShift)); };
+        const int16_t c00 =  sh(pmv[0]), c01 =  sh(pmv[3]), c02 =  sh(pmv[6]);
+        const int16_t c10 = -sh(pmv[1]), c11 = -sh(pmv[4]), c12 = -sh(pmv[7]);
+        const int16_t c20 = -sh(pmv[2]), c21 = -sh(pmv[5]), c22 = -sh(pmv[8]);
+        s_gtePal[pi][0] = (uint32_t)(uint16_t)c00 | ((uint32_t)(uint16_t)c01 << 16);
+        s_gtePal[pi][1] = (uint32_t)(uint16_t)c02 | ((uint32_t)(uint16_t)c10 << 16);
+        s_gtePal[pi][2] = (uint32_t)(uint16_t)c11 | ((uint32_t)(uint16_t)c12 << 16);
+        s_gtePal[pi][3] = (uint32_t)(uint16_t)c20 | ((uint32_t)(uint16_t)c21 << 16);
+        s_gtePal[pi][4] = (uint32_t)(uint16_t)c22;
+        s_gtePal[pi][5] = (uint32_t)(pmv[9] >> 9);
+        s_gtePal[pi][6] = (uint32_t)(-(pmv[10] >> 9));
+        s_gtePal[pi][7] = (uint32_t)(-(pmv[11] >> 9));
+    }
+
+    /* Emit Sonic/Blaze using emitCurrentModel with useCachedGtePal = true! */
+    emitCurrentModel(camOfx - 160, camOfy - 120, camH, 0, 0, nullptr, true);
+#else
+    (void)p;
+#endif
 }
 
 #if SR_MODEL_BENCH

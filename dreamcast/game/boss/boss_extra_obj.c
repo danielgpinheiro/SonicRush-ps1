@@ -251,7 +251,11 @@ void ExtraBossObj_DrawModel(ExObj *w, BossModel *a) {
     u32 fl = w->unk14;
     u16 ang;
     BOOL cam;
+#ifdef BOSS_PS1_HW
+    fx32 fr[4];
+#else
     float fr[4];
+#endif
     ang = 0;
     if (fl & 0x20) {
         if (fl & 0x40)
@@ -279,14 +283,25 @@ void ExtraBossObj_DrawModel(ExObj *w, BossModel *a) {
         s32 dx = FX_Mul(d, c->unk14[0] - a->trans[0]);
         a->trans[0] = c->unk14[0];
         a->trans[1] = c->unk14[1];
+#ifdef BOSS_PS1_HW
+        fr[0] = x + dy;
+        fr[1] = dy - x;
+        fr[2] = dx - y;
+        fr[3] = y + dx;
+#else
         fr[0] = (x + dy) / 4096.0f;   /* G3i_FrustumW_(t, b, l, r, n, f) */
         fr[1] = (dy - x) / 4096.0f;
         fr[2] = (dx - y) / 4096.0f;
         fr[3] = (y + dx) / 4096.0f;
+#endif
     }
     if (!(fl & 0x10000))
         Model_Animate(a);
+#ifdef BOSS_PS1_HW
+    ex_draw_model_fx(a, cam, cam ? fr : NULL);
+#else
     ex_draw_model(a, cam, cam ? fr : NULL);
+#endif
 }
 
 void ExtraBossObj_Draw_Default(ExObj *p) {

@@ -20,6 +20,7 @@
 #if SR_MODEL_BENCH
 #include "render/pm1.hh"
 #include "render/ps1_spr.hh"
+#include "render/boss_ps1.hh"
 #endif
 
 #if SR_AUDIO
@@ -35,8 +36,17 @@ extern "C" {
 #include "objects/objects.h"
 #include "objects/obj_internal.h"
 #include "ui/ui.h"
+#include "boss/boss.h"
+#include "boss/boss_extra.h"
 #include "engine/input.h"
 extern s32 g_cam_x_px, g_cam_y_px;
+void boss1_ovl_register(void);
+void boss2_ovl_register(void);
+void boss3_ovl_register(void);
+void boss4_ovl_register(void);
+void boss6_ovl_register(void);
+void boss7_ovl_register(void);
+void bossf_ovl_register(void);
 #endif
 #if SR_AUDIO
 #include "engine/audio.h"
@@ -168,6 +178,7 @@ uint32_t mapPs1ToInputState(uint32_t pad) {
     return b;
 }
 
+static bool s_isBoss, s_isExtraBoss, s_bossStarted;
 static int s_goalHeld = -1;
 static int s_screenFlash = 0;
 static void storyGoalHook(void *, DcPlayer *w, void *ring) {
@@ -203,10 +214,25 @@ static int zoneAssetIndex(int zone, int act) {
     if (zone == 8) return act == 1 ? 5 : 4; /* z91->Z4, z92->Z5 */
     return 1;
 }
+static void bossHelpHook(void *, s32 kind, s32 a, s32) {
+    if (kind == BOSS_HELP_CREATE) BossHelp_Create((u32)a);
+    else if (kind == BOSS_HELP_DESTROY) BossHelp_Destroy();
+}
+static void bossPlayerBoxFlagsHook(void *, DcPlayer *p, s32 box, u16 clear, u16 set) {
+    if (!p) return;
+    ObjPlayerCtx *ctx = obj_player_ctx(p);
+    if (!ctx) return;
+    ObjBox *b = (box == 1) ? &ctx->atk : &ctx->body;
+    b->flags = (u16)((b->flags & ~clear) | set);
+}
+static void bossClearedHook(void *) {
+    if (s_hasUi) ui_stage_exit(OBJ_EXIT_CLEAR_DEMO);
+}
 #endif
 
-static bool isStageTransientTag(const char tag[4]) {
-    if (tag[0] == 'C' && tag[1] == 'H' && tag[2] == 'R' && (tag[3] == 'E' || tag[3] == 'O')) return true;
+static bool isStageTransientTag(const char tag[4], bool isBoss) {
+    if (tag[0] == 'C' && tag[1] == 'H' && tag[2] == 'R' && (tag[3] == 'E' || tag[3] == 'O' || (isBoss && tag[3] == '0')))
+        return true;
     if (tag[0] == 'B' && tag[1] == 'G' &&
         ((tag[2] == 'P' && tag[3] == 'L') || (tag[2] == 'C' && tag[3] == 'H') || (tag[2] == 'A' && tag[3] == 'P')))
         return true;
@@ -340,6 +366,9 @@ bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize)
 
 bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     s_ready = s_hasStage = s_hasModel = s_hasObj = s_hasUi = s_hasAudio = false;
+#if SR_MODEL_BENCH
+    s_isBoss = s_isExtraBoss = s_bossStarted = false;
+#endif
     g_srCoreOk = 0; g_srCoreVcacheOk = 0; g_srCoreTick = 0; g_srCoreSimLines = 0; g_srCoreSimMax = 0;
     s_crc = 0xffffffffu;
     s_prevButtons = 0;
@@ -353,6 +382,8 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
 
     uint32_t lba = 0, sz = 0;
     if (g_arena[kArPack].room() == 0) arenaInit();
+    chainSetExternalArena(nullptr, nullptr, 0);
+    arenaSetMergedPackPool(false);
     g_arena[kArPack].reset();
     g_arena[kArPool].reset();
     g_arena[kArOverlay].reset();
@@ -362,8 +393,150 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     if (vcacheSelfTest()) g_srCoreVcacheOk = 1;
 
 #if SR_MODEL_BENCH
-    /* 0. Load ZONES.OVL (Zones 2..7 object + player-gimmick overlay) into 0x801C0000 and flush I-cache. */
-    if (sr_ftbFind("ZONES.OVL", &lba, &sz) && sz > 0) {
+    /* --- P12 Extra Boss (Egg Salamander, stage 26): self-contained 3D flight mode --- */
+    if (sr_ftbFind("BEX.PAK", &lba, &sz) && sz >= 2048) {
+        arenaSetMergedPackPool(true);
+        g_arena[kArPack].reset();
+        g_arena[kArOverlay].reset();
+        uint32_t bLba = lba, bSz = sz;
+        if (!sr_ftbFind("BOSSEX.OVL", &lba, &sz) || sz == 0) { printf("SRUSH core: BOSSEX.OVL missing\n"); return false; }
+        const uint32_t ovlAligned = (sz + 2047u) & ~2047u;
+        uint8_t *ovlDst = g_arena[kArOverlay].alloc(ovlAligned, 64);
+        if (!ovlDst || !sr_cdReadBlocking(lba, ovlAligned >> 11, ovlDst)) { printf("SRUSH core: BOSSEX.OVL fail\n"); return false; }
+        syscall_flushCache();
+
+        if (!sr_ftbFind("TRIG.BIN", &lba, &sz) || sz < 16640) return false;
+        uint8_t *trigBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
+        if (!trigBuf || !sr_cdReadBlocking(lba, (sz + 2047u) >> 11, trigBuf)) return false;
+        const s16 *trig = reinterpret_cast<const s16 *>(trigBuf);
+        dcp_set_trig(trig, trig + 8192);
+
+#if SR_AUDIO
+        audio_init();
+        sound_init();
+        sound_hooks_install();
+        bgm_init();
+        {
+            if (sound_load_bank("ze") == 0) s_hasAudio = true;
+            bgm_set_context("ze");
+            sound_hooks_reset_players();
+        }
+#endif
+        /* Load BSPR.PAK (ex_fix_moji, itm_ring, ex_vs) into OverlaySlot */
+        if (sr_ftbFind("BSPR.PAK", &lba, &sz) && sz >= 2048) {
+            uint8_t *pm = g_arena[kArOverlay].mark();
+            uint8_t *hdrSec = g_arena[kArOverlay].alloc(2048, 64);
+            uint32_t sprResAligned = 0;
+            if (hdrSec && sr_cdReadBlocking(lba, 1, hdrSec) &&
+                hdrSec[0] == 'R' && hdrSec[1] == 'P' && hdrSec[2] == 'A' && hdrSec[3] == 'K') {
+                const uint16_t nsec = le16(hdrSec + 6);
+                uint32_t resEnd = 0;
+                for (uint16_t si = 0; si < nsec && 32u + (si + 1u) * 16u <= 2048u; si++) {
+                    const uint8_t *e = hdrSec + 32u + si * 16u;
+                    if (memcmp(e, "VFS0", 4) == 0 || memcmp(e, "STBL", 4) == 0) {
+                        const uint32_t end = le32(e + 4) + le32(e + 8);
+                        if (end > resEnd) resEnd = end;
+                    }
+                }
+                sprResAligned = (resEnd + 2047u) & ~2047u;
+            }
+            g_arena[kArOverlay].release(pm);
+            if (sprResAligned > 0) {
+                uint8_t *sprRes = g_arena[kArOverlay].alloc(sprResAligned, 64);
+                uint8_t *sm = g_arena[kArOverlay].mark();
+                uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
+                if (sprRes && scr) ps1SprUploadFromCd(lba, sz, sprRes, sprResAligned, scr, nullptr);
+                g_arena[kArOverlay].release(sm);
+            }
+        }
+
+        /* Load BEX.PAK into merged Pack+Pool arena (844 KiB) using 32 KiB scratch in OverlaySlot */
+        bossPakReset();
+        if (!bossPakAllocWork()) { printf("SRUSH core: BEX work alloc fail\n"); return false; }
+        uint8_t *sm = g_arena[kArOverlay].mark();
+        uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
+        uint32_t resUsed = 0;
+        uint8_t *bexDst = g_arena[kArPack].mark();
+        const uint32_t bexCap = g_arena[kArPack].room();
+        if (!scr || !bossPakLoadFromCd(bLba, bSz, bexDst, bexCap, scr, &resUsed)) {
+            printf("SRUSH core: BEX.PAK load fail (cap=%u)\n", (unsigned)bexCap);
+            return false;
+        }
+        g_arena[kArPack].alloc(resUsed, 64);
+        g_arena[kArOverlay].release(sm);
+
+        /* Reuse built-in 58 KiB s_arenaBuf as buf0 + allocate 58 KiB buf1 from PackArena ->
+         * full 2 x 14,848-word double-buffered OT while leaving >= 158 KiB for ZEXD + ExHeap + palettes! */
+        constexpr uint32_t kBossOtWords = 14848u;
+        if (g_arena[kArPack].room() > 148u * 1024u + kBossOtWords * 4u) {
+            uint32_t *b1 = reinterpret_cast<uint32_t *>(g_arena[kArPack].alloc(kBossOtWords * 4u, 64));
+            if (b1) chainEnableBossDoubleBuf(b1, kBossOtWords);
+        }
+
+#if SR_AUDIO
+        g_boss_hooks.music = bgm_boss_music_hook;
+        g_boss_hooks.music_stop = bgm_boss_music_stop_hook;
+        g_boss_hooks.music_fade = bgm_boss_music_fade_hook;
+        g_boss_hooks.music_volume = bgm_boss_music_volume_hook;
+        g_boss_hooks.sfx = sound_boss_sfx;
+        g_boss_hooks.voice = sound_boss_voice;
+        g_boss_hooks.sfx_handle = sound_boss_sfx_handle;
+        g_boss_hooks.sfx_stop = sound_boss_sfx_stop;
+        g_boss_hooks.sfx_volume = sound_boss_sfx_volume;
+#endif
+        boss_extra_set_lives(3, 3);
+        boss_extra_set_difficulty(1);
+        if (boss_extra_init(0) != 0) {
+            printf("SRUSH core: boss_extra_init fail\n");
+            return false;
+        }
+        s_stageName = "bex";
+        s_isExtraBoss = true;
+        s_ready = true;
+        g_srCoreOk = 1;
+        printf("SRUSH core: Extra Boss (Egg Salamander) ready! res=%uK aud=%d\n",
+               (unsigned)(resUsed >> 10), (int)s_hasAudio);
+        return true;
+    }
+
+    /* Detect stage boss disc (Z13..Z73, ZF3) vs normal act disc (Z11..Z92). */
+    struct BossDiscSpec {
+        const char *stgPak, *name, *ovlFile, *bossPak;
+        void (*regFn)(void);
+    };
+    static const BossDiscSpec kBossSpecs[] = {
+        {"Z13.PAK", "z13", "BOSS1.OVL", "B1.PAK", boss1_ovl_register},
+        {"Z23.PAK", "z23", "BOSS2.OVL", "B2.PAK", boss2_ovl_register},
+        {"Z33.PAK", "z33", "BOSS3.OVL", "B3.PAK", boss3_ovl_register},
+        {"Z43.PAK", "z43", "BOSS4.OVL", "B4.PAK", boss4_ovl_register},
+        {"Z53.PAK", "z53", "BOSS1.OVL", "B5.PAK", boss1_ovl_register},
+        {"Z63.PAK", "z63", "BOSS6.OVL", "B6.PAK", boss6_ovl_register},
+        {"Z73.PAK", "z73", "BOSS7.OVL", "B7.PAK", boss7_ovl_register},
+        {"ZF3.PAK", "zf3", "BOSSF.OVL", "BF.PAK", bossf_ovl_register},
+    };
+    const BossDiscSpec *bossSpec = nullptr;
+    for (unsigned bi = 0; bi < sizeof(kBossSpecs) / sizeof(kBossSpecs[0]); bi++) {
+        if (sr_ftbFind(kBossSpecs[bi].stgPak, &lba, &sz)) {
+            bossSpec = &kBossSpecs[bi];
+            break;
+        }
+    }
+
+    /* 0. Load overlay into 0x801C0000: BOSS<N>.OVL on boss stages, else ZONES.OVL on normal stages. */
+    if (bossSpec) {
+        if (!sr_ftbFind(bossSpec->ovlFile, &lba, &sz) || sz == 0) {
+            printf("SRUSH core: %s missing\n", bossSpec->ovlFile);
+            return false;
+        }
+        const uint32_t ovlAligned = (sz + 2047u) & ~2047u;
+        uint8_t *ovlDst = g_arena[kArOverlay].alloc(ovlAligned, 64);
+        if (!ovlDst || !sr_cdReadBlocking(lba, ovlAligned >> 11, ovlDst)) {
+            printf("SRUSH core: %s load fail (%u B)\n", bossSpec->ovlFile, (unsigned)sz);
+            return false;
+        }
+        syscall_flushCache();
+        bossSpec->regFn();
+    } else if (sr_ftbFind("ZONES.OVL", &lba, &sz) && sz > 0) {
         const uint32_t ovlAligned = (sz + 2047u) & ~2047u;
         uint8_t *ovlDst = g_arena[kArOverlay].alloc(ovlAligned, 64);
         if (!ovlDst || !sr_cdReadBlocking(lba, ovlAligned >> 11, ovlDst)) {
@@ -393,7 +566,13 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         {"Z91.PAK", "z91"}, {"Z92.PAK", "z92"},
     };
     bool foundStage = false;
-    for (unsigned si = 0; si < sizeof(kStages) / sizeof(kStages[0]); si++) {
+#if SR_MODEL_BENCH
+    if (bossSpec && sr_ftbFind(bossSpec->stgPak, &lba, &sz)) {
+        s_stageName = bossSpec->name;
+        foundStage = true;
+    }
+#endif
+    for (unsigned si = 0; !foundStage && si < sizeof(kStages) / sizeof(kStages[0]); si++) {
         if (sr_ftbFind(kStages[si].pak, &lba, &sz)) {
             s_stageName = kStages[si].name;
             foundStage = true;
@@ -411,12 +590,24 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         printf("SRUSH core: stage read fail\n"); return false;
     }
     const uint32_t stgFullSz = sz;
-    if (stageParse(s_stage, stgTmp, stgFullSz) && stageUpload(s_stage)) s_hasStage = true;
+    if (stageParse(s_stage, stgTmp, stgFullSz)) {
+#if SR_MODEL_BENCH
+        if (bossSpec) s_hasStage = true; /* Bosses are 100% 3D arenas + skyboxes (skip 2D tile VRAM upload) */
+        else
+#endif
+        if (stageUpload(s_stage)) s_hasStage = true;
+    }
 
+    const bool dropChr0 =
+#if SR_MODEL_BENCH
+        (bossSpec != nullptr);
+#else
+        false;
+#endif
     unsigned keptCount = 0;
     uint32_t dataBytes = 0;
     for (unsigned si = 0; si < s_stage.count; si++) {
-        if (isStageTransientTag(s_stage.sections[si].tag)) continue;
+        if (isStageTransientTag(s_stage.sections[si].tag, dropChr0)) continue;
         keptCount++;
         dataBytes += (s_stage.sections[si].size + 3u) & ~3u;
     }
@@ -433,7 +624,7 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     unsigned dstIdx = 0;
     for (unsigned si = 0; si < s_stage.count; si++) {
         StageSection &sec = s_stage.sections[si];
-        if (isStageTransientTag(sec.tag)) {
+        if (isStageTransientTag(sec.tag, dropChr0)) {
             sec.data = nullptr;
             continue;
         }
@@ -456,10 +647,13 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     /* 2. Bind player trig/physics + stage collision in-place (sets g_dcp_world.zone/act!). */
     const s16 *trig = reinterpret_cast<const s16 *>(trigBuf);
     dcp_set_trig(trig, trig + 8192);
-    if (dcp_set_physics(physBuf, physSz) != 2) return false;
-    if (!bindStageFromRpak(hdrBuf, stgBuf, stgSz)) return false;
+    if (dcp_set_physics(physBuf, physSz) != 2) { printf("SRUSH core: phys bind fail\n"); return false; }
+    if (!bindStageFromRpak(hdrBuf, stgBuf, stgSz)) { printf("SRUSH core: stage bind fail\n"); return false; }
 
 #if SR_MODEL_BENCH
+    /* On stage bosses, absorb empty PoolArena into PackArena (828 KiB contiguous) so
+     * stage+M06+B7/BF all coexist with ~200 KiB headroom! */
+    if (bossSpec) arenaExtendPackIntoPool();
 #if SR_AUDIO
     /* 3. Preload SPU CORE/JINGLE/zone SRB FIRST while OverlaySlot has ~146 KiB free for 34 KiB streaming scratch! */
     audio_init();
@@ -473,13 +667,15 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     }
 #endif
 
-    /* 4. Load 3D player model (SON/BLZ) into PoolArena and stream its VRAM tail via temporary OverlaySlot scratch. */
+    /* 4. Load 3D player model (SON/BLZ) into PoolArena (or merged PackArena on bosses) and stream VRAM tail. */
     uint8_t *modBuf = nullptr;
     uint32_t modResSz = 0, modFileSz = 0, modLba = 0;
     const char *modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
     if (!sr_ftbFind(modFile, &lba, &sz)) modFile = "M06.PAK";
+    Arena &modArena = bossSpec ? g_arena[kArPack] : g_arena[kArPool];
     if (sr_ftbFind(modFile, &lba, &sz) && sz >= 2048) {
-        uint8_t *hdrSec = g_arena[kArPool].alloc(2048, 64);
+        uint8_t *probeMark = modArena.mark();
+        uint8_t *hdrSec = modArena.alloc(2048, 64);
         if (hdrSec && sr_cdReadBlocking(lba, 1, hdrSec) &&
             hdrSec[0] == 'R' && hdrSec[1] == 'P' && hdrSec[2] == 'A' && hdrSec[3] == 'K') {
             uint32_t resBytes = sz;
@@ -491,14 +687,16 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
                     if (off < resBytes) resBytes = off;
                 }
             }
-            g_arena[kArPool].reset();
+            modArena.release(probeMark);
             const uint32_t resAligned = (resBytes + 2047u) & ~2047u;
-            modBuf = g_arena[kArPool].alloc(resAligned, 64);
+            modBuf = modArena.alloc(resAligned, 64);
             if (modBuf && sr_cdReadBlocking(lba, resAligned >> 11, modBuf)) {
                 modResSz = resBytes;
                 modFileSz = sz;
                 modLba = lba;
             }
+        } else {
+            modArena.release(probeMark);
         }
     }
     if (modBuf && modResSz && pm1LoadResident(modBuf, modResSz, modFileSz)) {
@@ -512,11 +710,15 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         g_arena[kArOverlay].release(ovlMark);
     }
 
-    /* 5. Stream Z<N>SPR.PAK (or legacy LSSPR.PAK) resident VFS0+STBL into OverlaySlot + VRAM pages via 32 KiB scratch. */
+    /* 5. Stream BSPR.PAK (on bosses) or Z<N>SPR.PAK (on acts) into OverlaySlot + VRAM pages via 32 KiB scratch. */
     bool sprOk = false;
     const int zIdx = zoneAssetIndex(g_dcp_world.zone, g_dcp_world.act);
     char sprName[16] = "Z1SPR.PAK";
-    sprName[1] = (char)('0' + zIdx);
+    if (bossSpec) {
+        strcpy(sprName, "BSPR.PAK");
+    } else {
+        sprName[1] = (char)('0' + zIdx);
+    }
     if (!sr_ftbFind(sprName, &lba, &sz)) sr_ftbFind("LSSPR.PAK", &lba, &sz);
     if (lba != 0 && sz >= 2048) {
         uint8_t *probeMark = g_arena[kArOverlay].mark();
@@ -547,37 +749,69 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         }
     }
 
-    /* 6. Stream optional Z<N>GMK.PAK (per-zone 3D stage gimmicks) into OverlaySlot + VRAM (960,256). */
+    /* 6. On boss stages: load B<N>.PAK into PackArena & upload boss VRAM/CLUTs; else load optional Z<N>GMK.PAK. */
     pm1ClearGmk();
     bool hasGmk = false;
-    char gmkName[16] = "Z1GMK.PAK";
-    gmkName[1] = (char)('0' + zIdx);
-    if (sr_ftbFind(gmkName, &lba, &sz) && sz >= 2048) {
-        uint8_t *probeMark = g_arena[kArOverlay].mark();
-        uint8_t *hdrSec = g_arena[kArOverlay].alloc(2048, 64);
-        uint32_t gmkResAligned = 0;
-        if (hdrSec && sr_cdReadBlocking(lba, 1, hdrSec) &&
-            hdrSec[0] == 'R' && hdrSec[1] == 'P' && hdrSec[2] == 'A' && hdrSec[3] == 'K') {
-            const uint16_t nsec = le16(hdrSec + 6);
-            uint32_t resEnd = 0;
-            for (uint16_t si = 0; si < nsec && 32u + (si + 1u) * 16u <= 2048u; si++) {
-                const uint8_t *e = hdrSec + 32u + si * 16u;
-                if (memcmp(e, "MTPG", 4) != 0 && memcmp(e, "MTPL", 4) != 0) {
-                    const uint32_t end = le32(e + 4) + le32(e + 8);
-                    if (end > resEnd) resEnd = end;
-                }
-            }
-            gmkResAligned = (resEnd + 2047u) & ~2047u;
-        }
-        g_arena[kArOverlay].release(probeMark);
-        if (gmkResAligned > 0) {
-            uint8_t *gmkRes = g_arena[kArOverlay].alloc(gmkResAligned, 64);
+    if (bossSpec) {
+        if (sr_ftbFind(bossSpec->bossPak, &lba, &sz) && sz >= 2048) {
+            bossPakReset();
+            bossPakAllocWork();
             uint8_t *scrMark = g_arena[kArOverlay].mark();
             uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
-            if (gmkRes && scr) {
-                hasGmk = pm1LoadGmkFromCd(lba, sz, gmkRes, gmkResAligned, scr, nullptr);
+            uint8_t *bDst = g_arena[kArPack].mark();
+            uint32_t bCap = g_arena[kArPack].room();
+            if (!scr && bCap > 32768u) {
+                scr = bDst + ((bCap - 32768u) & ~63u);
+                bCap = (uint32_t)(scr - bDst);
+            }
+            uint32_t bResUsed = 0;
+            if (scr && bossPakLoadFromCd(lba, sz, bDst, bCap, scr, &bResUsed)) {
+                g_arena[kArPack].alloc(bResUsed, 64);
+                printf("SRUSH core: %s ok (%uK, room=%uK)\n", bossSpec->bossPak,
+                       (unsigned)(bResUsed >> 10), (unsigned)(g_arena[kArPack].room() >> 10));
+                /* Reuse built-in 58 KiB s_arenaBuf as buf0 + allocate 58 KiB buf1 from PackArena ->
+                 * full 2 x 14,848-word double-buffered OT on ALL stage bosses (including Boss 7 & Final Boss!)
+                 * while leaving 50..216 KiB for boss model palettes & effects! */
+                constexpr uint32_t kBossOtWords = 14848u;
+                if (g_arena[kArPack].room() > 40u * 1024u + kBossOtWords * 4u) {
+                    uint32_t *b1 = reinterpret_cast<uint32_t *>(g_arena[kArPack].alloc(kBossOtWords * 4u, 64));
+                    if (b1) chainEnableBossDoubleBuf(b1, kBossOtWords);
+                }
+            } else {
+                printf("SRUSH core: %s load fail (cap=%u)\n", bossSpec->bossPak, (unsigned)bCap);
             }
             g_arena[kArOverlay].release(scrMark);
+        }
+    } else {
+        char gmkName[16] = "Z1GMK.PAK";
+        gmkName[1] = (char)('0' + zIdx);
+        if (sr_ftbFind(gmkName, &lba, &sz) && sz >= 2048) {
+            uint8_t *probeMark = g_arena[kArOverlay].mark();
+            uint8_t *hdrSec = g_arena[kArOverlay].alloc(2048, 64);
+            uint32_t gmkResAligned = 0;
+            if (hdrSec && sr_cdReadBlocking(lba, 1, hdrSec) &&
+                hdrSec[0] == 'R' && hdrSec[1] == 'P' && hdrSec[2] == 'A' && hdrSec[3] == 'K') {
+                const uint16_t nsec = le16(hdrSec + 6);
+                uint32_t resEnd = 0;
+                for (uint16_t si = 0; si < nsec && 32u + (si + 1u) * 16u <= 2048u; si++) {
+                    const uint8_t *e = hdrSec + 32u + si * 16u;
+                    if (memcmp(e, "MTPG", 4) != 0 && memcmp(e, "MTPL", 4) != 0) {
+                        const uint32_t end = le32(e + 4) + le32(e + 8);
+                        if (end > resEnd) resEnd = end;
+                    }
+                }
+                gmkResAligned = (resEnd + 2047u) & ~2047u;
+            }
+            g_arena[kArOverlay].release(probeMark);
+            if (gmkResAligned > 0) {
+                uint8_t *gmkRes = g_arena[kArOverlay].alloc(gmkResAligned, 64);
+                uint8_t *scrMark = g_arena[kArOverlay].mark();
+                uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
+                if (gmkRes && scr) {
+                    hasGmk = pm1LoadGmkFromCd(lba, sz, gmkRes, gmkResAligned, scr, nullptr);
+                }
+                g_arena[kArOverlay].release(scrMark);
+            }
         }
     }
 
@@ -612,6 +846,33 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
             g_ui_hooks.sfx_stop = bgm_ui_sfx_stop_hook;
 #endif
             ui_stage_start(g_dcp_world.zone, g_dcp_world.act, s_chara);
+        }
+        if (bossSpec) {
+            memset(&g_boss_hooks, 0, sizeof(g_boss_hooks));
+            g_boss_hooks.player_box_flags = bossPlayerBoxFlagsHook;
+            g_boss_hooks.navi = ui_boss_navi;
+            g_boss_hooks.help = bossHelpHook;
+            g_boss_hooks.cleared = bossClearedHook;
+#if SR_AUDIO
+            g_boss_hooks.music = bgm_boss_music_hook;
+            g_boss_hooks.music_stop = bgm_boss_music_stop_hook;
+            g_boss_hooks.music_fade = bgm_boss_music_fade_hook;
+            g_boss_hooks.music_volume = bgm_boss_music_volume_hook;
+            g_boss_hooks.sfx = sound_boss_sfx;
+            g_boss_hooks.voice = sound_boss_voice;
+            g_boss_hooks.sfx_handle = sound_boss_sfx_handle;
+            g_boss_hooks.sfx_stop = sound_boss_sfx_stop;
+            g_boss_hooks.sfx_volume = sound_boss_sfx_volume;
+#endif
+            boss_set_difficulty(1);
+            printf("SRUSH core: calling boss_init(%d)\n", (int)s_hdr->stage);
+            int br = boss_init(s_hdr->stage, reinterpret_cast<const uint8_t *>(s_hdr), &s_player, 1);
+            printf("SRUSH core: boss_init -> %d\n", br);
+            if (br == 0) {
+                s_isBoss = true;
+            } else {
+                printf("SRUSH core: boss_init(%d) FAILED (%d)\n", (int)s_hdr->stage, br);
+            }
         }
 #if SR_AUDIO
         /* Start stage BGM after all CD data loads finished (zero mid-act data seeks!). */
@@ -669,7 +930,7 @@ void coreTick(uint32_t padButtons) {
 #if SR_MODEL_BENCH
     InputState in{};
     in.held = mapPs1ToInputState(padButtons);
-    if (!s_userInputSeen && tick < 600) {
+    if (!s_userInputSeen && !s_isBoss && !s_isExtraBoss && tick < 600) {
         if (keys & DCP_KEY_RIGHT) in.held |= IN_RIGHT;
         if (keys & DCP_KEY_A)     in.held |= IN_JUMP;
         if (keys & DCP_KEY_Y)     in.held |= IN_BOOST;
@@ -678,6 +939,26 @@ void coreTick(uint32_t padButtons) {
     in.released = s_prevInButtons & ~in.held;
     s_prevInButtons = in.held;
 
+    if (s_isExtraBoss) {
+        boss_extra_run_frame(&in);
+#if SR_AUDIO
+        sound_update();
+        audio_update();
+#endif
+        g_srCoreTick = tick + 1;
+        const uint32_t dt = (uint16_t)(lines() - l0);
+        g_srCoreSimLines = dt;
+        if (dt > g_srCoreSimMax) g_srCoreSimMax = dt;
+        return;
+    }
+
+    if (s_isBoss && s_hasUi) {
+        ui_set_boss_health(boss_health());
+        if (!s_bossStarted && ui_titlecard_started()) {
+            boss_start();
+            s_bossStarted = true;
+        }
+    }
     if (s_hasUi) ui_update(&in, &s_player);
     const bool frozen = s_hasUi && (ui_is_paused() || ui_world_frozen());
     if (!frozen) {
@@ -691,7 +972,10 @@ void coreTick(uint32_t padButtons) {
             objects_set_view(2, vx, vy);
             objects_frame_begin();
         }
-        uint16_t pKeys = keys, pPr = pressed, pRl = released;
+        if (s_isBoss) boss_update_pre(&s_player);
+        uint16_t pKeys = (s_isBoss && !s_userInputSeen) ? 0u : keys;
+        uint16_t pPr = (s_isBoss && !s_userInputSeen) ? 0u : pressed;
+        uint16_t pRl = (s_isBoss && !s_userInputSeen) ? 0u : released;
         if (s_goalHeld >= 0 && (s_player.pf & 0x200000u)) {
             pKeys = (uint16_t)s_goalHeld;
             pPr = pRl = 0;
@@ -706,8 +990,9 @@ void coreTick(uint32_t padButtons) {
         }
         if (s_hasObj) {
             objects_update(&s_player);
-            camera_frame_end();
         }
+        if (s_isBoss) boss_update(&s_player);
+        if (s_hasObj) camera_frame_end();
     } else {
         if (s_hasModel) pm1PlayerStep(&s_player, 1);
     }
@@ -783,6 +1068,17 @@ void coreTick(uint32_t padButtons) {
         printf("SRUSH core600: crc %08x pos (%d,%d) vel (%d,%d) simMax %u\n", (unsigned)g_srCoreCrc,
                (int)(s_player.x >> 8), (int)(s_player.y >> 8), (int)s_player.vel_x, (int)s_player.vel_y,
                (unsigned)g_srCoreSimMax);
+#if SR_MODEL_BENCH
+        if (s_isBoss) {
+            int psx = 0, psy = 0, potz = 0;
+            bool pok = bossCamProject24_8(s_player.x, s_player.y, s_player.z, &psx, &psy, &potz, nullptr);
+            printf("SRUSH boss600: started=%d hp=%d pScr=(%d,%d,z=%d,ok=%d) split=(%u,%u,%u,%u) cw=%u co=%u\n",
+                   (int)s_bossStarted, boss_health(),
+                   psx, psy, potz, (int)pok,
+                   (unsigned)g_srDrawSplit[0], (unsigned)g_srDrawSplit[1], (unsigned)g_srDrawSplit[2], (unsigned)g_srDrawSplit[4],
+                   (unsigned)g_srChainLastWords, (unsigned)g_srChainOverflows);
+        }
+#endif
 #if SR_AUDIO
         printf("SRUSH aud600: starts=%u stops=%u peak=%u spu=%uB xaStarts=%u xaSw=%u xaPause=%u xaRes=%u forced=%u underrun=%u\n",
                (unsigned)g_srSndStarts, (unsigned)g_srSndStops, (unsigned)g_srSndVoicePeak,
@@ -793,8 +1089,45 @@ void coreTick(uint32_t padButtons) {
     }
 }
 
+bool coreIsBoss30Hz() {
+#if SR_MODEL_BENCH
+    return s_isExtraBoss || (s_isBoss && s_bossStarted);
+#else
+    return false;
+#endif
+}
+
 bool coreDraw() {
-    if (!s_ready || !s_hasStage) return false;
+    if (!s_ready) return false;
+#if SR_MODEL_BENCH
+    if (s_isExtraBoss) {
+        boss_extra_draw(0);
+        return true;
+    }
+    if (s_isBoss) {
+        /* Emit HUD, rings, and 3D player first (OT bucket sorting guarantees exact depth order,
+         * and prevents peak multi-model explosion frames from ever starving HUD or Sonic!). */
+        uint16_t t0 = lines();
+        if (s_hasUi) ps1UiDraw(s_screenFlash);
+        uint16_t t1 = lines();
+        if (s_hasObj) ps1ObjectsDrawBoss();
+        uint16_t t2 = lines();
+        if (s_hasModel) pm1PlayerDrawBoss(&s_player);
+        uint16_t t3 = lines();
+        bossPs1DrawAll();
+#if SR_DEBUG_OVERLAY || SR_PERF
+        g_srDrawSplit[0] = (uint16_t)(lines() - t3);
+        g_srDrawSplit[1] = (uint16_t)(t2 - t1);
+        g_srDrawSplit[2] = (uint16_t)(t3 - t2);
+        g_srDrawSplit[3] = 0;
+        g_srDrawSplit[4] = (uint16_t)(t1 - t0);
+#else
+        (void)t0; (void)t1; (void)t2; (void)t3;
+#endif
+        return true;
+    }
+#endif
+    if (!s_hasStage) return false;
 #if SR_DEBUG_OVERLAY || SR_PERF
     uint16_t t0 = lines();
     stageDraw(s_stage, s_camX, s_camY, g_srCoreTick);

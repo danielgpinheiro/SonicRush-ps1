@@ -39,5 +39,67 @@ SECTIONS {
             . = ALIGN(4);
             __sru_zonesovl_end = .;
         }
+        .boss1ovl {
+            __sru_boss1ovl_start = .;
+            KEEP(*boss_ovl.o(.boss1ovl.reg .boss1ovl.ro))
+            *boss1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *boss5.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_boss1ovl_end = .;
+        }
+        .boss2ovl {
+            __sru_boss2ovl_start = .;
+            KEEP(*boss_ovl.o(.boss2ovl.reg .boss2ovl.ro))
+            *boss2.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_boss2ovl_end = .;
+        }
+        .boss3ovl {
+            __sru_boss3ovl_start = .;
+            KEEP(*boss_ovl.o(.boss3ovl.reg .boss3ovl.ro))
+            *boss3.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_boss3ovl_end = .;
+        }
+        .boss4ovl {
+            __sru_boss4ovl_start = .;
+            KEEP(*boss_ovl.o(.boss4ovl.reg .boss4ovl.ro))
+            *boss4.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_boss4ovl_end = .;
+        }
+        .boss6ovl {
+            __sru_boss6ovl_start = .;
+            KEEP(*boss_ovl.o(.boss6ovl.reg .boss6ovl.ro))
+            *boss6.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_boss6ovl_end = .;
+        }
+        .boss7ovl {
+            __sru_boss7ovl_start = .;
+            KEEP(*boss_ovl.o(.boss7ovl.reg .boss7ovl.ro))
+            *boss7.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_boss7ovl_end = .;
+        }
+        .bossfovl {
+            __sru_bossfovl_start = .;
+            KEEP(*boss_ovl.o(.bossfovl.reg .bossfovl.ro))
+            *boss_final.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_bossfovl_end = .;
+        }
+        .bossexovl {
+            __sru_bossexovl_start = .;
+            *boss_extra.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *boss_extra_hand.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *boss_extra_obj.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *boss_extra_player.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *boss_extra_stage.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *boss_extra_weapon.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *bossex_ps1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_bossexovl_end = .;
+        }
     }
 }

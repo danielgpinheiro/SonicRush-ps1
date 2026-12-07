@@ -499,8 +499,12 @@ static void mtx_to_fx43(const dcm_mtx_t *m, fx32 *out) {
     int r, c;
     for (r = 0; r < 4; r++)
         for (c = 0; c < 3; c++) {
+#ifdef BOSS_PS1_HW
+            out[r * 3 + c] = boss_mtx_fx(m, r, c);
+#else
             float v = m->m[r][c] * 4096.0f;
             out[r * 3 + c] = (fx32)(v >= 0 ? v + 0.5f : v - 0.5f);
+#endif
         }
 }
 
@@ -1041,7 +1045,11 @@ static void BossF_Draw(void *p_) {
         return;
     Model_Animate(a);
     if (a->anm[4] != NULL && a->anm[4]->res != NULL && a->anm[4]->res->loaded && a->res != NULL && a->res->loaded) {
+#ifdef BOSS_PS1_HW
+        boss_ps1_visibility(a->anm[4], &a->res->mdl, s_base_vis);
+#else
         dca_visibility(&a->anm[4]->res->set, a->anm[4]->idx, (float)(a->anm[4]->frame >> 12), &a->res->mdl, s_base_vis);
+#endif
         Model_Draw_inst(a, s_base_vis, 255);
     } else
         Model_Draw(a);
@@ -3969,6 +3977,9 @@ static BossFPartDA *BossFPartDB_Create(const ObjParam *p, s32 b, s32 c) {
 /* ============================================================ BossFPartDC: laser */
 /* NNS_G3dWorldPosToScrPos (modified: through the boss camera, DS screen x 0..255; 0 = on screen) */
 static s32 NNS_G3dWorldPosToScrPos(const BossVec *v, s32 *sx, s32 *sy) {
+#ifdef BOSS_PS1_HW
+    return boss_camera_ps1_project(v, sx, sy);
+#else
     dcm_camera_t cam;
     float p[3], e[3], o[4];
     int c;
@@ -3987,6 +3998,7 @@ static s32 NNS_G3dWorldPosToScrPos(const BossVec *v, s32 *sx, s32 *sy) {
     if (o[0] < -o[3] || o[0] > o[3] || o[1] < -o[3] || o[1] > o[3])
         return -1;
     return 0;
+#endif
 }
 /* BossFPartDC_FollowBossNode (copied) */
 static void BossFPartDC_FollowBossNode(BossFPartDC *p0) {
@@ -5346,6 +5358,18 @@ void bossf_update(void) {
 void bossf_zone_script(void) { StageZoneScript_ZoneFBoss(); }
 
 int bossf_draw(int list) {
+#ifdef BOSS_PS1_HW
+    int i, n = 0;
+    if (!s_bf.alive)
+        return 0;
+    for (i = 0; i < s_ninst; i++) {
+        const BossModel *m = s_inst[i].m;
+        if (m->res == NULL || !m->res->loaded || (m->flag & 1))
+            continue;
+        n += boss_ps1_model_draw_ex(m, m->palette, &s_inst[i].mtx, s_inst[i].vis, list);
+    }
+    return n;
+#else
     dcm_camera_t cam;
     int i, n = 0;
     if (!s_bf.alive)
@@ -5389,6 +5413,7 @@ int bossf_draw(int list) {
 #endif
     }
     return n;
+#endif
 }
 
 void bossf_blend(s32 *mode, s32 *evy) {

@@ -44,7 +44,9 @@
  *   - display registers (POWCNT swap, BG2 cut-in) -> boss_exc_background() /
  *     boss_brightness() state; the POWCNT screen swap is dropped (single screen)
  */
+#if !defined(SRUSH_PS1) || defined(PS1SIM)
 #include <math.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include "boss_internal.h"
@@ -246,8 +248,12 @@ static void mtx_to_fx43(const dcm_mtx_t *m, fx32 *out) {
     int r, c;
     for (r = 0; r < 4; r++)
         for (c = 0; c < 3; c++) {
+#ifdef BOSS_PS1_HW
+            out[r * 3 + c] = boss_mtx_fx(m, r, c);
+#else
             float v = m->m[r][c] * 4096.0f;
             out[r * 3 + c] = (fx32)(v >= 0 ? v + 0.5f : v - 0.5f);
+#endif
         }
 }
 
@@ -256,6 +262,27 @@ static void mtx_to_fx43(const dcm_mtx_t *m, fx32 *out) {
 static void GetCurrentMtx(int slot, fx32 *pos, fx32 *dir) {
     int r, c;
     mtx_to_fx43(&g_boss_mtx_slot[slot & 31], pos);
+#ifdef BOSS_PS1_HW
+    for (r = 0; r < 3; r++) {
+        fx32 vx = pos[r * 3 + 0], vy = pos[r * 3 + 1], vz = pos[r * 3 + 2];
+        u64 l2 = (u64)((s64)vx * vx + (s64)vy * vy + (s64)vz * vz);
+        u64 res = 0, bit = (u64)1 << 62;
+        while (bit > l2) bit >>= 2;
+        while (bit != 0) {
+            if (l2 >= res + bit) { l2 -= res + bit; res = (res >> 1) + bit; }
+            else res >>= 1;
+            bit >>= 2;
+        }
+        if (res > 0) {
+            dir[r * 3 + 0] = (fx32)(((s64)vx << 12) / (s64)res);
+            dir[r * 3 + 1] = (fx32)(((s64)vy << 12) / (s64)res);
+            dir[r * 3 + 2] = (fx32)(((s64)vz << 12) / (s64)res);
+        } else {
+            dir[r * 3 + 0] = dir[r * 3 + 1] = dir[r * 3 + 2] = 0;
+        }
+    }
+    (void)c;
+#else
     for (r = 0; r < 3; r++) {
         const float *v = g_boss_mtx_slot[slot & 31].m[r];
         float l = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
@@ -263,6 +290,7 @@ static void GetCurrentMtx(int slot, fx32 *pos, fx32 *dir) {
         for (c = 0; c < 3; c++)
             dir[r * 3 + c] = (fx32)(v[c] * inv * 4096.0f);
     }
+#endif
 }
 
 /* MTX_MultVec33 (NitroSDK: row vector, fx64 sum >> 12) */
@@ -315,6 +343,8 @@ static void boss6_set_mdl_alpha(const BossModelRes *res, u32 alpha) {
     if (res == NULL || !res->loaded)
         return;
     mat = (dcm_material_t *)res->mdl.materials;
+    if (mat == NULL)
+        return;
     for (i = 0; i < res->mdl.hdr->num_materials; i++) {
         mat[i].alpha = (u8)(alpha & 31);
         if (mat[i].alpha < 31)

@@ -419,7 +419,16 @@ typedef struct ExDrawItem {
     int has_vis;
 } ExDrawItem;
 void ex_draw_reset(void);
+#ifdef BOSS_PS1_HW
+void ex_draw_model_fx(BossModel *m, int offaxis, const fx32 fr[4]);
+#define ex_draw_model ex_draw_model_fx
+void *ex_ps1_calloc(u32 n, u32 sz);
+void ex_ps1_free(void *p);
+#define calloc(n, sz) ex_ps1_calloc((u32)(n), (u32)(sz))
+#define free(p)       ex_ps1_free(p)
+#else
 void ex_draw_model(BossModel *m, int offaxis, const float fr[4]); /* Model_Draw: pose + queue */
+#endif
 void ex_draw_trail(const ExObj *p);                               /* ExtraBossObj_Draw_PlayerTrail */
 void ex_camera(int slot, dcm_camera_t *out);
 void ex_hud_sprite(const ExSprite *s);                            /* queued 2D sprite (OAM) */

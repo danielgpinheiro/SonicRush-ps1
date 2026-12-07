@@ -87,6 +87,10 @@ static u32 s_njoints;
 static const ExFxRec *s_fx;
 static u32 s_nfx;
 
+#ifdef BOSS_PS1_HW
+const void *ex_ps1_file_lookup(const char *rel, u32 *n);
+void *ex_file_load(const char *rel, u32 *n) { return (void *)ex_ps1_file_lookup(rel, n); }
+#else
 static void *ex_slurp(const char *path, u32 *n) {
     FILE *f;
     void *b;
@@ -122,6 +126,7 @@ void *ex_file_load(const char *rel, u32 *n) {
     snprintf(path, sizeof(path), "%s/%s", g_ex_data_dir, rel);
     return ex_slurp(path, n);
 }
+#endif
 
 static int ex_data_load(void) {
     u32 end, i;
@@ -131,7 +136,9 @@ static int ex_data_load(void) {
     s_bin = (u8 *)ex_file_load("bossex.bin", &s_bin_size);
     if (s_bin == NULL || s_bin_size < 8 || memcmp(s_bin, "BXDT", 4) != 0) {
         printf("bossex: cannot load %s/bossex.bin (run dreamcast/game/boss/tools/bossexdata.py)\n", g_ex_data_dir);
+#ifndef BOSS_PS1_HW
         free(s_bin);
+#endif
         s_bin = NULL;
         return -1;
     }
@@ -156,7 +163,9 @@ static int ex_data_load(void) {
     s_fx = (const ExFxRec *)(p + 4);
     if ((u32)(p + 4 + sizeof(ExFxRec) * s_nfx - s_bin) > s_bin_size) {
         printf("bossex: bossex.bin is truncated\n");
+#ifndef BOSS_PS1_HW
         free(s_bin);
+#endif
         s_bin = NULL;
         return -1;
     }
@@ -230,7 +239,8 @@ static int ExtraBoss_LoadObjResources(void) {
                 continue;
             if (s_fx[k].anim[s][0]) {
                 err |= boss_res_load_anim(&r->anm[s], s_fx[k].anim[s]);
-            } else {
+            }
+            if (!r->anm[s].loaded) {
                 /* material / pattern / SRT animation: timing only (Model_SetAnimation in boss_model.c) */
                 r->anm[s].nframes = r->frames[s];
                 r->anm[s].count = s_fx[k].count[s] > 8 ? 8 : s_fx[k].count[s];
@@ -252,7 +262,9 @@ static int ExtraBoss_LoadBgFiles(void) {
     u32 n;
     u8 *b = (u8 *)ex_file_load("zex.bin", &n);
     if (b == NULL || n < 12 || memcmp(b, "EXBG", 4) != 0) {
+#ifndef BOSS_PS1_HW
         free(b);
+#endif
         printf("bossex: cannot load zex.bin\n");
         return -1;
     }
@@ -265,14 +277,18 @@ static int ExtraBoss_LoadBgFiles(void) {
     g_ex_bg.pals = g_ex_bg.base + 256;
     g_ex_bg.px = (const u8 *)(g_ex_bg.pals + 192 * g_ex_bg.npal);
     if ((u32)(g_ex_bg.px + g_ex_bg.w * g_ex_bg.h - b) > n) {
+#ifndef BOSS_PS1_HW
         free(b);
+#endif
         memset(&g_ex_bg, 0, sizeof(g_ex_bg));
         return -1;
     }
     return 0;
 }
 static void ExtraBoss_ReleaseBgFiles(void) {
+#ifndef BOSS_PS1_HW
     free(g_ex_bg.bytes);
+#endif
     memset(&g_ex_bg, 0, sizeof(g_ex_bg));
 }
 
@@ -548,6 +564,9 @@ void ExtraBoss_UpdateCamera(void) {
 static dcm_lights_t s_lights;
 const dcm_lights_t *ex_lights(void) { return &s_lights; }
 static void ex_set_zone_lights(void) {
+#ifdef BOSS_PS1_HW
+    return;
+#else
     u16 c = EX_DATA(0x02074960 + 0x9c, const u16 *)[0];
     const s16 *v = EX_DATA(0x020748bc + 0x90, const s16 *);
     int i;
@@ -561,6 +580,7 @@ static void ex_set_zone_lights(void) {
         s_lights.col[i][1] = ((c >> 5) & 31) / 31.0f;
         s_lights.col[i][2] = ((c >> 10) & 31) / 31.0f;
     }
+#endif
 }
 static void ExtraBoss_InitDisplay(void) {
     g_ex.bright_main = g_ex.bright_sub = 0x10;

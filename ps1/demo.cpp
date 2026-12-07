@@ -210,9 +210,10 @@ void DemoScene::frame() {
     {
         const uint32_t bd = sr::stageBackdropBgr();
 #if SR_CORE && SR_MODEL_BENCH
-        /* Deferred submission executes on the NEXT frame when parity flips: target (!parity)'s back buffer! */
-        fill(1023, gpu().getParity() ? 0 : 256, (uint8_t)(bd & 0xffu), (uint8_t)((bd >> 8) & 0xffu),
-             (uint8_t)((bd >> 16) & 0xffu));
+        /* Deferred submission executes on the NEXT frame when parity flips: target (!parity)'s back buffer;
+         * single-buffered external OT submits immediately onto current parity's back buffer! */
+        const int fbY = chainIsSingleBuf() ? (gpu().getParity() ? 256 : 0) : (gpu().getParity() ? 0 : 256);
+        fill(1023, fbY, (uint8_t)(bd & 0xffu), (uint8_t)((bd >> 8) & 0xffu), (uint8_t)((bd >> 16) & 0xffu));
 #else
         fill(1023, gpu().getParity() ? 256 : 0, (uint8_t)(bd & 0xffu), (uint8_t)((bd >> 8) & 0xffu),
              (uint8_t)((bd >> 16) & 0xffu));
@@ -220,8 +221,15 @@ void DemoScene::frame() {
     }
 
     bool bench = false;
+    bool boss30 = false;
 #if SR_CORE
+    boss30 = sr::coreIsBoss30Hz();
     sr::coreTick(padWord);
+    if (boss30) {
+        /* Gate G2: locked 30 fps draw / 60 Hz logic pacing on heavy 3D bosses. */
+        sr::coreTick(padWord);
+        g_srLogicTicks = g_srLogicTicks + 1;
+    }
     bench = sr::coreDraw();
 #elif SR_STAGE_BENCH && SR_MODEL_BENCH
     bench = sr::benchBuildFrame();
@@ -259,7 +267,8 @@ void DemoScene::frame() {
     }
 #endif
 #if SR_CORE && SR_MODEL_BENCH
-    chainDefer();
+    if (chainIsSingleBuf()) chainSubmit();
+    else chainDefer();
 #else
     chainSubmit();
 #endif
@@ -292,6 +301,14 @@ void DemoScene::frame() {
 #if SR_DEBUG_OVERLAY
     debugOverlayFrame(gpu(), (unsigned)gpu().getParity());
 #endif
+    /* Gate G2: lock 3D boss frames cleanly to EXACTLY 2 VBlanks (30/60 fps draw, 60/60 Hz logic, zero judder!)
+     * by polling psyqoFrameCounter (the live VBlank ISR counter) until 2 VBlanks have elapsed since frame0. */
+    if (boss30) {
+        const volatile uint32_t *vc = &psyqoFrameCounter;
+        while ((uint32_t)(*vc - frame0) < 2u) {
+            psyqo::Kernel::Internal::pumpCallbacks();
+        }
+    }
     static uint32_t perfCalls;
     if ((perfCalls++ & 31) == 0) perfMemory();
     g_srFrame = g_srFrame + 1;

@@ -16,7 +16,7 @@ volatile uint32_t g_srChainWords, g_srChainPrims, g_srChainOverflows, g_srChainW
 namespace {
 
 #if SR_CORE && SR_MODEL_BENCH
-constexpr unsigned kArenaWords = 6656; /* 26 KiB x 2 double-buffered arenas (peak zone z51 = ~6,016 words) */
+constexpr unsigned kArenaWords = 7424; /* 29 KiB x 2 double-buffered arenas (58 KiB = 14,848 words for bosses!) */
 constexpr unsigned kChainBufs = 2;
 #else
 constexpr unsigned kArenaWords = 8 * 1024;
@@ -25,18 +25,48 @@ constexpr unsigned kChainBufs = 1;
 
 alignas(4) psyqo::Fragments::ChainEntry s_otBuf[kChainBufs][sr::kOtBuckets + 1];
 alignas(4) uint32_t s_arenaBuf[kChainBufs][kArenaWords];
+uint32_t *s_extArena[kChainBufs];
+unsigned s_curCap = kArenaWords;
 unsigned s_curBuf;
 bool s_hasPending;
 unsigned s_used;
 unsigned s_pendingUsed;
 
 inline psyqo::Fragments::ChainEntry *curOt() { return s_otBuf[s_curBuf]; }
-inline uint32_t *curArena() { return s_arenaBuf[s_curBuf]; }
+inline uint32_t *curArena() { return s_extArena[s_curBuf] ? s_extArena[s_curBuf] : s_arenaBuf[s_curBuf]; }
 
 inline bool gpuReady() { return (psyqo::Hardware::GPU::Ctrl & (1u << 26)) != 0; }
 inline bool dmaBusy() { return (DMA_CTRL[DMA_GPU].CHCR & 0x01000000u) != 0; }
 
 }  // namespace
+
+void sr::chainSetExternalArena(uint32_t *buf0, uint32_t *buf1, unsigned words) {
+    chainWait();
+    s_hasPending = false;
+    if (buf0 && words > 0) {
+        s_extArena[0] = buf0;
+        if (kChainBufs > 1) s_extArena[1] = buf1 ? buf1 : buf0;
+        s_curCap = words;
+    } else {
+        for (unsigned i = 0; i < kChainBufs; i++) s_extArena[i] = nullptr;
+        s_curCap = kArenaWords;
+    }
+}
+
+void sr::chainEnableBossDoubleBuf(uint32_t *buf1, unsigned words) {
+    chainWait();
+    s_hasPending = false;
+    const unsigned maxBuiltIn = kChainBufs * kArenaWords;
+    if (buf1 && words > 0 && words <= maxBuiltIn) {
+        s_extArena[0] = &s_arenaBuf[0][0];
+        if (kChainBufs > 1) s_extArena[1] = buf1;
+        s_curCap = words;
+    }
+}
+
+bool sr::chainIsSingleBuf() {
+    return (kChainBufs <= 1) || (s_extArena[0] != nullptr && s_extArena[0] == s_extArena[1]);
+}
 
 void sr::chainBegin() {
     s_used = 0;
@@ -52,7 +82,7 @@ uint32_t *sr::chainPrim(unsigned words, int z) {
     if (z < 0) z = 0;
     if (z > (int)kOtBuckets - 1) z = (int)kOtBuckets - 1;
     if (words == 0) return nullptr;
-    if (s_used + words + 1 > kArenaWords) {
+    if (s_used + words + 1 > s_curCap) {
         g_srChainOverflows = g_srChainOverflows + 1;
         return nullptr;
     }
@@ -70,7 +100,7 @@ sr::ChainSpan sr::chainSpanBegin(unsigned maxWords, int z) {
     if (z < 0) z = 0;
     if (z > (int)kOtBuckets - 1) z = (int)kOtBuckets - 1;
     ChainSpan span{};
-    if (maxWords == 0 || maxWords > 255 || s_used + maxWords + 1 > kArenaWords) {
+    if (maxWords == 0 || maxWords > 255 || s_used + maxWords + 1 > s_curCap) {
         g_srChainOverflows = g_srChainOverflows + 1;
         return span;
     }
@@ -101,7 +131,7 @@ void sr::chainFastBegin(ChainFast &cf) {
     cf.arena = curArena();
     cf.ot = reinterpret_cast<uint32_t *>(curOt() + 1);
     cf.used = s_used;
-    cf.cap = kArenaWords;
+    cf.cap = s_curCap;
     cf.prims = 0;
     cf.words = 0;
 }

@@ -882,8 +882,10 @@ static int load_objdata(int stage) {
     TAKE(d->valve_anim, 48);
 #undef TAKE
 #ifdef SRUSH_PS1
-    /* Per-zone trimmed objdata.bin stores 2 or 3 stages: [act0, act1, (z8x/z9x reuse act)]. */
-    if (nstages <= 3 && (u32)stage >= nstages)
+    /* Per-zone trimmed objdata.bin stores 1 (bosses), 2, or 3 stages: [act0, act1, (z8x/z9x reuse act)]. */
+    if (nstages == 1)
+        stage = 0;
+    else if (nstages <= 3 && (u32)stage >= nstages)
         stage = (stage >= 21) ? (nstages > 2 ? 2 : 0) : (stage % 3);
 #endif
     if (nslots != OBJ_BAC_COUNT || idlen != 48 || (u32)stage >= nstages || size < off + nstages * nslots * idlen) {
@@ -1172,11 +1174,13 @@ void objects_stage_restart(void) {
     destroy_tasks();
     fill_lists(h);
     g_obj.spawn_mask_lo = g_obj.spawn_mask_hi = 0;
-    dec_shared_reset();
-    mirage_reset();
-    carnival_reset();
-    altitude_reset();
-    crisis_reset();
+    if (!h || h->act != 2) {
+        dec_shared_reset();
+        mirage_reset();
+        carnival_reset();
+        altitude_reset();
+        crisis_reset();
+    }
     itembox_reset();
     W.objmgr = 0x1c; /* Stage_Create: gObjManagerFlags = 0, then |= 0x1c */
     rect_check_init();
@@ -1249,11 +1253,13 @@ int objects_init(const rlvl_map_t *map, const uint8_t *level_data) {
     if (g_obj.n_views == 0)
         g_obj.n_views = 1;
     camera_init();
-    dec_shared_reset();
-    mirage_reset();
-    carnival_reset();
-    altitude_reset();
-    crisis_reset();
+    if (!h || h->act != 2) {
+        dec_shared_reset();
+        mirage_reset();
+        carnival_reset();
+        altitude_reset();
+        crisis_reset();
+    }
     itembox_reset();
     for (s = 0; s < OBJ_MAX_VIEWS; s++)
         objects_set_view(s, 0, 0);
@@ -1320,9 +1326,11 @@ void objects_frame_begin(void) {
      * and Player_CheckStartGrind (see OBJECTS.md, player-module changes) */
     for (i = 0; i < g_obj.n_players; i++) {
         DcPlayer *p = g_obj.players[i].p;
-        obj_player_check_gimmick(p);
-        if (!g_obj.no_underwater)
-            Player_UpdateUnderwater(p);
+        if (!g_obj.hdr || g_obj.hdr->act != 2) {
+            obj_player_check_gimmick(p);
+            if (!g_obj.no_underwater)
+                Player_UpdateUnderwater(p);
+        }
         Player_FindHomingTarget(p);
         if (!g_obj.no_grind_check)
             Player_CheckStartGrind(p);

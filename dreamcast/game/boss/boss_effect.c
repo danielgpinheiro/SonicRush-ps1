@@ -14,8 +14,13 @@
 #include <string.h>
 #include "boss_internal.h"
 
+#ifdef BOSS_PS1_HW
+#define BEFF_MAX 20 /* effect task pool (fits cleanly in OverlaySlot alongside BOSSF.OVL) */
+#define BEFF_RES_MAX 16
+#else
 #define BEFF_MAX 48 /* effect task pool */
 #define BEFF_RES_MAX 24
+#endif
 
 /* converted resources of the zone act archive (gZoneActArchive), by name;
  * the table (stage, name, .dcm, .dca) is in bossdata.bin (tools/bossdata.py) */
@@ -25,17 +30,39 @@ struct BossEffRes {
     BossAnimRes anim;
     BossAnimRes mat[3];    /* slots 1 .nsbma, 2 .nsbtp, 3 .nsbta (converted .dcc / .dcp / .dct) */
 };
+#ifdef BOSS_PS1_HW
+static BossEffRes *s_res;
+static int s_nres;
+static BossEffect *s_eff;
+static BossEffect *s_dummy_ptr;
+#define s_dummy (*s_dummy_ptr)
+#else
 static BossEffRes s_res[BEFF_RES_MAX];
 static int s_nres;
 static BossEffect s_eff[BEFF_MAX];
 static BossEffect s_dummy; /* Task_Create failed (OS_GetArenaLo): the DS callers write into it anyway */
+#endif
 
 void boss_effects_init(void) {
     int i;
+#ifdef BOSS_PS1_HW
+    if (!s_res)
+        s_res = (BossEffRes *)boss_ps1_alloc((u32)(sizeof(BossEffRes) * BEFF_RES_MAX));
+    if (!s_eff)
+        s_eff = (BossEffect *)boss_ps1_alloc((u32)(sizeof(BossEffect) * BEFF_MAX));
+    if (!s_dummy_ptr)
+        s_dummy_ptr = (BossEffect *)boss_ps1_alloc((u32)sizeof(BossEffect));
+    if (!s_eff) return;
+    for (i = 0; i < BEFF_MAX; i++)
+        if (s_eff[i].used)
+            boss_model_release(&s_eff[i].unk134);
+    memset(s_eff, 0, sizeof(BossEffect) * BEFF_MAX);
+#else
     for (i = 0; i < BEFF_MAX; i++)
         if (s_eff[i].used)
             boss_model_release(&s_eff[i].unk134);
     memset(s_eff, 0, sizeof(s_eff));
+#endif
 }
 
 /* the DS sets the effect resources up per stage (Boss1_Create: NNS_G3dResDefaultSetup of
@@ -74,6 +101,11 @@ void boss_effects_shutdown(void) {
         boss_res_free_anim(&s_res[i].mat[2]);
     }
     s_nres = 0;
+#ifdef BOSS_PS1_HW
+    s_res = NULL;
+    s_eff = NULL;
+    s_dummy_ptr = NULL;
+#endif
 }
 
 static const BossEffRes *find_res(const char *name) {

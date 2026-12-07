@@ -220,8 +220,12 @@ static void mtx_to_fx43(const dcm_mtx_t *m, fx32 *out) {
     int r, c;
     for (r = 0; r < 4; r++)
         for (c = 0; c < 3; c++) {
+#ifdef BOSS_PS1_HW
+            out[r * 3 + c] = boss_mtx_fx(m, r, c);
+#else
             float v = m->m[r][c] * 4096.0f;
             out[r * 3 + c] = (fx32)(v >= 0 ? v + 0.5f : v - 0.5f);
+#endif
         }
 }
 /* model->unk24 = MtxFx43 (rot + trans) */
@@ -337,10 +341,25 @@ static void Boss4_HandleColliderWrapped(ObjBox *h, ObjBox *out) {
 }
 
 /* Boss4_GetHealthSpinScale (copied; the table holds floats) */
+#ifdef SRUSH_PS1
+static fx32 Boss4_GetHealthSpinScaleFx(void) {
+    const u32 *tbl = BOSS_DATA(0x02363668, const u32 *);
+    u32 bits = tbl[gBossStatus.unk8 - 1];
+    int exp = (int)((bits >> 23) & 0xFF) - 127;
+    u32 mant = (bits & 0x7FFFFFu) | 0x800000u;
+    int sh = 11 - exp;
+    s32 val = (sh >= 0) ? (sh < 32 ? (s32)(mant >> sh) : 0) : (s32)(mant << -sh);
+    return (bits & 0x80000000u) ? -val : val;
+}
+static void Boss4_SetSpinSpeed(Boss4 *s, s32 p) {
+    s->unkBC0 = (s32)(((s64)p * Boss4_GetHealthSpinScaleFx()) >> 12);
+}
+#else
 static float Boss4_GetHealthSpinScale(void) { return data_ov000_02363668[gBossStatus.unk8 - 1]; }
 
 /* Boss4_SetSpinSpeed (copied: _ffix(_fmul(_fflt(p), scale))) */
 static void Boss4_SetSpinSpeed(Boss4 *s, s32 p) { s->unkBC0 = (s32)((float)p * Boss4_GetHealthSpinScale()); }
+#endif
 
 /* Boss4_RandomBitInMask (copied) */
 static dcp_bool Boss4_RandomBitInMask(u32 mask, s32 n) {
@@ -741,7 +760,11 @@ static void Boss4_UpdateAttackTimer(Boss4 *s) {
 /* ============================================================ sub-states */
 /* Boss4_SubState_Spin (copied) */
 static void Boss4_SubState_Spin(Boss4 *s) {
+#ifdef SRUSH_PS1
+    s32 lim = (s32)(((s64)96 * Boss4_GetHealthSpinScaleFx()) >> 12);
+#else
     s32 lim = (s32)(96.0f * Boss4_GetHealthSpinScale());
+#endif
     if (s->unkBC0 > lim) {
         s->unkBC0 -= 8;
         if (s->unkBC0 < lim)
@@ -757,7 +780,11 @@ static void Boss4_SubState_Spin(Boss4 *s) {
 
 /* Boss4_SubState_SpinUp (copied) */
 static void Boss4_SubState_SpinUp(Boss4 *p0) {
+#ifdef SRUSH_PS1
+    s32 t1 = (s32)(((s64)96 * Boss4_GetHealthSpinScaleFx()) >> 12);
+#else
     s32 t1 = (s32)(96.0f * Boss4_GetHealthSpinScale());
+#endif
     p0->unkBC0 = p0->unkBC0 + 8;
     if (p0->unkBC0 < t1) {
         p0->unkBB8 = p0->unkBB8 + p0->unkBC0;
@@ -1250,11 +1277,18 @@ static void Boss4PartD0_StartLaunch(Boss4PartD0 *s) {
 
 /* Boss4PartD0_SubState_Launch (copied) */
 static void Boss4PartD0_SubState_Launch(Boss4PartD0 *s) {
+#ifdef SRUSH_PS1
+    s32 u = (s->unk48C >= 5) ? 65536 : (s->unk48C * 65536) / 5;
+    s32 u2 = (s32)(((s64)u * u) >> 16);
+    s32 u3 = (s32)(((s64)u2 * u) >> 16);
+    s->unk20C.scale[1] = (s32)(((s64)(65536 - u3) * s->unk484) >> 16);
+#else
     float f = s->unk48C / 5.0f;
     if (f >= 1.0f)
         f = 1.0f;
     f = 1.0f - f * (f * f);
     s->unk20C.scale[1] = (s32)(f * s->unk484); /* unk228 */
+#endif
     if (s->unk48C < 5)
         return;
     Boss4PartD0_StartBurst(s);

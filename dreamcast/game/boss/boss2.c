@@ -34,7 +34,9 @@
  */
 #include <stdio.h>
 #include <string.h>
+#if !defined(SRUSH_PS1) || defined(PS1SIM)
 #include <math.h>
+#endif
 #include "boss_internal.h"
 
 /* ------------------------------------------------------------- parts */
@@ -315,8 +317,12 @@ static void mtx_to_fx43(const dcm_mtx_t *m, fx32 *out) {
     int r, c;
     for (r = 0; r < 4; r++)
         for (c = 0; c < 3; c++) {
+#ifdef BOSS_PS1_HW
+            out[r * 3 + c] = boss_mtx_fx(m, r, c);
+#else
             float v = m->m[r][c] * 4096.0f;
             out[r * 3 + c] = (fx32)(v >= 0 ? v + 0.5f : v - 0.5f);
+#endif
         }
 }
 
@@ -620,7 +626,11 @@ static void Boss2Water_Main(void) {
     h = gCamera_unk62;
     if (h <= 0x200) {
         s32 k = (-s->unk134C >> 12) + 0x34;
+#ifdef SRUSH_PS1
+        if (h < k && (s32)h * 1287 > k * 10) {
+#else
         if (h < k && h > k / 128.7) {
+#endif
             if (t->unk16 == 0x18) {
                 BossEffect *o = EffRipple3D_Spawn(&s->h, 0, 1, 2, h, gCamera_unkE0, gCamera_unkE4);
                 if (s->unk20C & 2) {
@@ -665,19 +675,31 @@ static void Boss2Water_Main(void) {
             t->unk12--;
             if (t->unk12 <= 0)
                 s->unk20C &= ~0x10;
+#ifdef SRUSH_PS1
+        } else if (gCamera_unk62 <= 502) {
+#else
         } else if (gCamera_unk62 < 502.1) {
+#endif
             s->unk20C &= ~0x10;
         }
     } else {
         h = gCamera_unk62;
+#ifdef SRUSH_PS1
+        if (h >= 503 && h <= 0x200) {
+#else
         if (h >= 502.1 && h <= 0x200) {
+#endif
             s->unk20C |= 0x10;
             t->unk10 = 0;
             t->unk12 = 0x3c;
         }
     }
     h = gCamera_unk62;
+#ifdef SRUSH_PS1
+    if (!(h >= 460))
+#else
     if (!(h >= 459.2))
+#endif
         return;
     if (h > 0x200)
         return;
@@ -3175,6 +3197,10 @@ void boss2_update(void) {
 
 /* light vectors are world space; NNS sends them through the camera matrix */
 void boss2_build_lights(void) {
+#ifdef BOSS_PS1_HW
+    g_boss_lights = NULL;
+    return;
+#else
     dcm_camera_t cam;
     int i, c;
     if (!s_light_set) {
@@ -3196,6 +3222,7 @@ void boss2_build_lights(void) {
         s_lights.col[i][2] = ((s_light_col[i] >> 10) & 31) / 31.0f;
     }
     g_boss_lights = &s_lights;
+#endif
 }
 
 int boss2_draw(int list) {

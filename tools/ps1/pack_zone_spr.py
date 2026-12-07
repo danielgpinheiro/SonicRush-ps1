@@ -620,11 +620,12 @@ def main():
     if len(args) < 3 or args[1] != "--zone":
         raise SystemExit(__doc__)
     out_path = Path(args[0])
-    zone1 = int(args[2])
-    if zone1 not in ZONE_STAGES:
+    is_boss = (args[2] == "boss")
+    zone1 = 0 if is_boss else int(args[2])
+    if not is_boss and zone1 not in ZONE_STAGES:
         raise SystemExit(f"bad --zone {zone1}")
-    stage_list = ZONE_STAGES[zone1]
-    if len(args) >= 5 and args[3] == "--stage":
+    stage_list = [("z13", 2)] if is_boss else ZONE_STAGES[zone1]
+    if not is_boss and len(args) >= 5 and args[3] == "--stage":
         want = args[4]
         stage_list = [x for x in stage_list if x[0] == want]
         if not stage_list:
@@ -632,15 +633,36 @@ def main():
 
     root = Path(__file__).resolve().parents[2]
     spr_root = root / "build/dreamcast/sprites/bac"
+    extra_spr_root = root / "build/dreamcast/boss/extra/sprites"
     obj_root = root / "build/dreamcast/objects"
     ui_root = root / "build/dreamcast/ui"
     zfx_path = root / "build/dreamcast/zonefx/zonefx.bin"
 
-    full_stage_list = ZONE_STAGES[zone1]
+    full_stage_list = stage_list if is_boss else ZONE_STAGES[zone1]
     trimmed_objdata, ids_off, nslots, idlen = trim_objdata_for_stages(
         (obj_root / "objdata.bin").read_bytes(), [st for _sid, st in full_stage_list]
     )
-    bac_ids = collect_zone_bacs(root, zone1, trimmed_objdata, ids_off, nslots, idlen, stage_list)
+    if is_boss:
+        bac_ids = [
+            # Core objects & 2D player FX
+            "act__ac_itm_ring", "act__ac_itm_ring3d",
+            "act__ac_eff_zako_bomb", "act__ac_eff_hahen_zako",
+            "act__ac_sonic", "act__ac_blaze",
+            "act__ac_eff_found", "act__ac_eff_kemuri_brake",
+            "act__ac_eff_boost", "act__ac_eff_kemuri_spin01", "act__ac_eff_kemuri_spin02", "act__ac_eff_trick",
+            # Boss 3D FX sprites (Boss 1..7 / Final)
+            "act__ac_eff_kemuri_brake3d", "act__ac_eff_kemuri_spin01_3d", "act__ac_eff_kemuri_spin02_3d",
+            "act__eff_b_jet_3d", "act__eff_sb_boost_a_3d", "act__eff_sb_boost_a2_3d", "act__eff_bb_boost_a2_3d",
+            "act__ac_eff_b7_3d", "act__ac_eff_water_3d", "act__ac_fix_moji3d",
+            # Stage UI + Boss Help (kept rendered in boss mode!)
+            "act__ac_fix_moji", "act__ac_fix_pause", "act__ac_fix_pause_frame",
+            "act__ac_fix_gameover", "act__dm_stdm", "act__dm_stdm_eng",
+            "act__dm_cldm", "act__navi_b", "act__ac_fix_bosshelp", "act__ac_eff_enemyroom_fix",
+            # Extra Boss HUD, rings & VS splash
+            "ex_fix_moji", "itm_ring", "ex_vs",
+        ]
+    else:
+        bac_ids = collect_zone_bacs(root, zone1, trimmed_objdata, ids_off, nslots, idlen, stage_list)
 
     vfs_files: dict[str, bytes] = {
         "objects/objdata.bin": trimmed_objdata,
@@ -679,13 +701,19 @@ def main():
         "act__ac_gmk_hand2d",
         "act__ac_gmk_glider",
         "act__ac_gmk_rope_c",
-        "act__ac_fix_bosshelp",
     }
+    if is_boss:
+        # Boss stages always draw 3D Sonic/Blaze models; keep act__ac_sonic/blaze frames.bin + .hbx only!
+        standin_3d_bacs |= {"act__ac_sonic", "act__ac_blaze"}
+    else:
+        standin_3d_bacs.add("act__ac_fix_bosshelp")
 
     loaded_bacs = []
     all_pack_jobs = []
     for bid in bac_ids:
         bdir = spr_root / bid
+        if not (bdir / "frames.bin").exists():
+            bdir = extra_spr_root / bid
         if not (bdir / "frames.bin").exists():
             continue
         fb, imgs, pals_ps1, anim_pal = load_bac_images(bdir)
@@ -711,8 +739,11 @@ def main():
         else:
             placed_map[(ridx, ii)] = packer.add(im["w"], im["h"], im["indices"])
 
-    if len(packer.pages) > MAX_PAGES:
-        raise SystemExit(f"pack_zone_spr(z{zone1}): overflowed {len(packer.pages)} > {MAX_PAGES} 4bpp pages!")
+    max_pages_eff = 8 if is_boss else MAX_PAGES
+    max_cluts_eff = 120 if is_boss else MAX_CLUTS
+    tag_name = "boss" if is_boss else f"z{zone1}"
+    if len(packer.pages) > max_pages_eff:
+        raise SystemExit(f"pack_zone_spr({tag_name}): overflowed {len(packer.pages)} > {max_pages_eff} 4bpp pages!")
 
     res_entries = bytearray()
     img_entries = bytearray()
@@ -747,8 +778,8 @@ def main():
         c16 = [col if c == 0xFFFF else c for c in base_g]
         gauge_cluts.append(intern_clut(c16))
 
-    if len(cluts) > MAX_CLUTS:
-        raise SystemExit(f"pack_zone_spr(z{zone1}): overflowed {len(cluts)} > {MAX_CLUTS} CLUTs!")
+    if len(cluts) > max_cluts_eff:
+        raise SystemExit(f"pack_zone_spr({tag_name}): overflowed {len(cluts)} > {max_cluts_eff} CLUTs!")
 
     stbl = (struct.pack("<III7H", len(loaded_bacs), total_imgs, total_anim_cluts, *gauge_cluts)
             + b"\0\0"
@@ -778,8 +809,8 @@ def main():
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(pak_bytes)
     resident = len(vfs0) + len(stbl)
-    print(f"pack_zone_spr(z{zone1}): {len(loaded_bacs)} BACs, {total_imgs} imgs, {len(packer.pages)}/{MAX_PAGES} pages, "
-          f"{len(cluts)} CLUTs, VFS0={len(vfs0):,} B, STBL={len(stbl):,} B, resident={resident:,} B, total={len(pak_bytes):,} B")
+    print(f"pack_zone_spr({tag_name}): {len(loaded_bacs)} BACs, {total_imgs} imgs, {len(packer.pages)}/{max_pages_eff} pages, "
+          f"{len(cluts)}/{max_cluts_eff} CLUTs, VFS0={len(vfs0):,} B, STBL={len(stbl):,} B, resident={resident:,} B, total={len(pak_bytes):,} B")
 
 
 if __name__ == "__main__":

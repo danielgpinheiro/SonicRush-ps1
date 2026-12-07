@@ -19,6 +19,16 @@ bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint
 /* Draw all active Dreamcast objects, rings, ring sparkles, decorations, water surface, and boost trails. */
 void ps1ObjectsDraw(int32_t camX, int32_t camY);
 
+/* Draw boss-arena rings, ring sparkles, and 3D FX projected through the active 3D boss camera. */
+void ps1ObjectsDrawBoss();
+
+/* Draw a sprite image from the bound BAC pack (used by Extra Boss HUD, rings, and VS splash). */
+void ps1SprDrawByName(const char *bacId, int imgIdx, int scrX, int scrY, int ox, int oy,
+                      int32_t scaleXQ12, int32_t scaleYQ12, int otZ, bool hflip, bool semi, uint32_t bgr);
+
+/* Draw a flat or semi-transparent screen-space tile (used by Extra Boss brightness fades). */
+void ps1SprTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi);
+
 /* Draw all sorted Dreamcast UI quads (+ optional screen flash frames 0..16). */
 void ps1UiDraw(int screenFlash = 0);
 

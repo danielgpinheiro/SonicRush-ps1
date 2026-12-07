@@ -20,6 +20,9 @@ void coreTick(uint32_t padButtons);
 /* Draw the live z11/z12 stage + rings/springs/objects + 3D Sonic + HUD bars. */
 bool coreDraw();
 
+/* True when a 3D boss fight is actively rendering and should lock to 30 fps draw / 60 Hz logic (Gate G2). */
+bool coreIsBoss30Hz();
+
 /* Print HUD text strings (after chainSubmit, before flip). */
 void corePrintHud(psyqo::GPU &gpu, psyqo::FontBase &font);
 

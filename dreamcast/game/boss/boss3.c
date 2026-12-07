@@ -207,8 +207,12 @@ static void mtx_to_fx43(const dcm_mtx_t *m, fx32 *out) {
     int r, c;
     for (r = 0; r < 4; r++)
         for (c = 0; c < 3; c++) {
+#ifdef BOSS_PS1_HW
+            out[r * 3 + c] = boss_mtx_fx(m, r, c);
+#else
             float v = m->m[r][c] * 4096.0f;
             out[r * 3 + c] = (fx32)(v >= 0 ? v + 0.5f : v - 0.5f);
+#endif
         }
 }
 
@@ -2585,6 +2589,7 @@ static void boss3_lights_update(void) {
     int i;
     if (!zonefx_boss3_lights || !zonefx_boss3_lights((gBossStatus.unk0 & 1) != 0, c))
         return;
+#ifndef BOSS_PS1_HW
     dcm_lights_stage(&s_b3_lights, 0);   /* the stage light vectors (Stage_Create) */
     for (i = 0; i < 3; i++) {
         s_b3_lights.col[i][0] = (c[i] & 31) / 31.0f;
@@ -2592,14 +2597,23 @@ static void boss3_lights_update(void) {
         s_b3_lights.col[i][2] = ((c[i] >> 10) & 31) / 31.0f;
     }
     s_b3_light_set = 1;
+#else
+    (void)i;
+    (void)c;
+#endif
 }
 int boss3_zone_script_state(void) { return s_zs3_t; }   /* tests: 0x1f = the ball camera was set */
 int boss3_light_state(uint16_t out[3]) {   /* tests: the colours in use, 0 = stage defaults */
+#ifdef BOSS_PS1_HW
+    (void)out;
+    return 0;
+#else
     int i;
     for (i = 0; i < 3 && s_b3_light_set; i++)
         out[i] = (uint16_t)((int)(s_b3_lights.col[i][0] * 31 + 0.5f) | (int)(s_b3_lights.col[i][1] * 31 + 0.5f) << 5 |
                             (int)(s_b3_lights.col[i][2] * 31 + 0.5f) << 10);
     return s_b3_light_set;
+#endif
 }
 
 void boss3_update(void) {

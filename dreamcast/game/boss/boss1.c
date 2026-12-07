@@ -2343,9 +2343,15 @@ static void Boss1Hammer_Draw(void *p) {
     boss_model_joint_world(m, s_joint_hammer, &s_mtx_slot30); /* MTX_STORE 0x1e at node "hammer" */
     o->unk2D0 = s_mtx_slot30;                                 /* NNS_G3dGetCurrentMtx */
     {
+#ifdef BOSS_PS1_HW
+        s32 tx = boss_mtx_fx(&o->unk2D0, 3, 0);
+        s32 ty = boss_mtx_fx(&o->unk2D0, 3, 1);
+        s32 tz = boss_mtx_fx(&o->unk2D0, 3, 2);
+#else
         s32 tx = (s32)(o->unk2D0.m[3][0] * 4096.0f + (o->unk2D0.m[3][0] >= 0 ? 0.5f : -0.5f));
         s32 ty = (s32)(o->unk2D0.m[3][1] * 4096.0f + (o->unk2D0.m[3][1] >= 0 ? 0.5f : -0.5f));
         s32 tz = (s32)(o->unk2D0.m[3][2] * 4096.0f + (o->unk2D0.m[3][2] >= 0 ? 0.5f : -0.5f));
+#endif
         o->h.x = tx >> 4;       /* unk2F4 >> 4 */
         o->h.y = -ty >> 4;      /* -unk2F8 >> 4 */
         o->h.z = tz >> 4;       /* unk2FC >> 4 */

@@ -6,8 +6,11 @@ volatile uint32_t g_srArena[sr::kArCount][sr::kAsCount];
 namespace sr {
 
 namespace {
-alignas(8) uint8_t s_poolPack[kArenaBytes[kArPack]];
-alignas(8) uint8_t s_poolPool[kArenaBytes[kArPool]];
+struct alignas(8) ContigPools {
+    uint8_t pack[kArenaBytes[kArPack]];
+    uint8_t pool[kArenaBytes[kArPool]];
+};
+ContigPools s_pools;
 }  // namespace
 
 /* the top-of-RAM overlay slot, placed by ps1/overlay.ld */
@@ -17,8 +20,23 @@ Arena g_arena[kArCount];
 
 void arenaInit() {
     g_arena[kArOverlay].setup(kArOverlay, __sru_overlay_slot, kArenaBytes[kArOverlay]);
-    g_arena[kArPack].setup(kArPack, s_poolPack, sizeof(s_poolPack));
-    g_arena[kArPool].setup(kArPool, s_poolPool, sizeof(s_poolPool));
+    g_arena[kArPack].setup(kArPack, s_pools.pack, sizeof(s_pools.pack));
+    g_arena[kArPool].setup(kArPool, s_pools.pool, sizeof(s_pools.pool));
+}
+
+void arenaSetMergedPackPool(bool merged) {
+    if (merged) {
+        g_arena[kArPack].setup(kArPack, s_pools.pack, sizeof(s_pools.pack) + sizeof(s_pools.pool));
+        g_arena[kArPool].setup(kArPool, s_pools.pool + sizeof(s_pools.pool), 0);
+    } else {
+        g_arena[kArPack].setup(kArPack, s_pools.pack, sizeof(s_pools.pack));
+        g_arena[kArPool].setup(kArPool, s_pools.pool, sizeof(s_pools.pool));
+    }
+}
+
+void arenaExtendPackIntoPool() {
+    g_arena[kArPack].extendTo(s_pools.pool + sizeof(s_pools.pool));
+    g_arena[kArPool].setup(kArPool, s_pools.pool + sizeof(s_pools.pool), 0);
 }
 
 void Arena::setup(ArenaKind kind, uint8_t *base, uint32_t bytes) {
@@ -27,6 +45,12 @@ void Arena::setup(ArenaKind kind, uint8_t *base, uint32_t bytes) {
     m_end = base + bytes;
     for (unsigned k = 0; k < kAsCount; k++) g_srArena[kind][k] = 0;
     g_srArena[kind][kAsBytes] = bytes;
+}
+
+void Arena::extendTo(uint8_t *newEnd) {
+    m_end = newEnd;
+    g_srArena[m_kind][kAsBytes] = (uint32_t)(m_end - m_base);
+    note();
 }
 
 void Arena::reset() {

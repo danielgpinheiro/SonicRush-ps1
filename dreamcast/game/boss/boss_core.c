@@ -105,7 +105,30 @@ static u32 s_nmatfiles;
 static const BossEffMatFiles *s_effmats;
 static u32 s_neffmats;
 
+#ifdef BOSS_PS1_HW
+static const u8 *s_ps1_data;
+static u32 s_ps1_data_size;
+static const BossPs1Ops *s_ps1_ops;
+void boss_ps1_set_data(const u8 *buf, u32 sz) {
+    s_ps1_data = buf;
+    s_ps1_data_size = sz;
+    s_data = NULL;
+    s_data_size = 0;
+    s_nchunks = s_njoints = s_neffs = s_nalens = s_nmatfiles = s_neffmats = 0;
+}
+void boss_ps1_register(const BossPs1Ops *ops) { s_ps1_ops = ops; }
+#endif
+
 static int boss_data_load(void) {
+#ifdef BOSS_PS1_HW
+    u32 end;
+    if (s_data)
+        return 0;
+    if (!s_ps1_data || s_ps1_data_size < 16 || memcmp(s_ps1_data, "BOSD", 4) != 0)
+        return -1;
+    s_data = (u8 *)s_ps1_data;
+    s_data_size = s_ps1_data_size;
+#else
     char path[160];
     FILE *f;
     long n;
@@ -130,6 +153,7 @@ static int boss_data_load(void) {
     }
     fclose(f);
     s_data_size = (u32)n;
+#endif
     s_nchunks = *(u16 *)(s_data + 6);
     s_chunks = (const BossChunk *)(s_data + 8);
     end = 0;
@@ -230,6 +254,10 @@ int boss_anim_lengths(const char *name, const u16 **frames, u32 *count) {
  * boss_anim_lengths returned it), loaded once and kept: Model_SetAnimation stores only the timing
  * resource, boss_model_matstates finds the values here.  NULL when not converted / not on the disc. */
 const dca_set_t *boss_matanim_for_frames(const u16 *frames) {
+#ifdef BOSS_PS1_HW
+    (void)frames;
+    return NULL;
+#else
     static struct {
         const u16 *frames;
         BossAnimRes res;
@@ -266,6 +294,7 @@ const dca_set_t *boss_matanim_for_frames(const u16 *frames) {
         p += sizeof(*a) + ((a->count * 2 + 3) & ~3u);
     }
     return NULL;
+#endif
 }
 
 /* the converted material (0), pattern (1), SRT (2) sets of a stage effect ("" when absent) */
@@ -628,6 +657,40 @@ int boss_init(int stage_id, const uint8_t *level, DcPlayer *player, int textures
     ScreenShake_Create();
     BossCamera_Create((stage_id % 3) == 2 ? 2 : 0);
     boss_effects_init();
+#ifdef BOSS_PS1_HW
+    {
+        u16 obj_type = 0;
+        switch (stage_id) {
+        case 2:  obj_type = 0x3f; break;
+        case 5:  obj_type = 0x3e; break;
+        case 8:  obj_type = 0x3d; break;
+        case 11: obj_type = 0x3c; break;
+        case 14: obj_type = 0x3b; break;
+        case 17: obj_type = 0x3a; break;
+        case 20: obj_type = 0x39; break;
+        case 23: obj_type = 0x38; break;
+        default: return -1;
+        }
+        if (!s_ps1_ops)
+            return -1;
+        if (s_ps1_ops->init)
+            s_ps1_ops->init();
+        if (boss_effects_load(stage_id) != 0 || s_ps1_ops->load() != 0)
+            return -3;
+        if (s_ps1_ops->set_map_width && level != NULL)
+            s_ps1_ops->set_map_width(((const rlvl_header_t *)level)->width_blocks);
+        p = find_boss_object(level, obj_type, &prm);
+        if (p == NULL) {
+            memset(&prm, 0, sizeof(prm));
+            prm.type = obj_type;
+            p = &prm;
+        }
+        s_boss_kind = s_ps1_ops->kind;
+        if (s_ps1_ops->create(p, (s32)p->ax << 8, (s32)p->ay << 8) == NULL)
+            return -4;
+        return 0;
+    }
+#else
     switch (stage_id) {
     case 2: /* z13 Leaf Storm act 3: Egg Hammer (map object 0x3f -> Boss1_Create) */
         if (boss_effects_load(stage_id) != 0 || boss1_load() != 0)
@@ -739,9 +802,16 @@ int boss_init(int stage_id, const uint8_t *level, DcPlayer *player, int textures
     default:
         return -1;
     }
+#endif
 }
 
 void boss_shutdown(void) {
+#ifdef BOSS_PS1_HW
+    if (s_boss_kind && s_ps1_ops) {
+        if (s_ps1_ops->destroy) s_ps1_ops->destroy();
+        if (s_ps1_ops->unload)  s_ps1_ops->unload();
+    }
+#else
     if (s_boss_kind == 1) {
         boss1_destroy();
         boss1_unload();
@@ -770,6 +840,7 @@ void boss_shutdown(void) {
         bossf_destroy();
         bossf_unload();
     }
+#endif
     BossHelp_Destroy();
     memset(s_objmdl, 0, sizeof(s_objmdl));
     g_boss_game.draw_player = NULL;
@@ -785,8 +856,13 @@ void boss_start(void) { gBossStatus.unk0 |= 1; }
 
 void boss_update_pre(DcPlayer *player) {
     g_boss_game.player = player;
+#ifdef BOSS_PS1_HW
+    if (s_boss_kind && s_ps1_ops && s_ps1_ops->update_pre)
+        s_ps1_ops->update_pre();
+#else
     if (s_boss_kind == 0xf)
         bossf_update_pre();  /* BossFPartD8 0xf0 */
+#endif
 }
 
 void boss_update(DcPlayer *player) {
@@ -795,6 +871,14 @@ void boss_update(DcPlayer *player) {
      * gPlayers->unk70 (Boss2_Draw_PlayerOnArena) */
     if (g_boss_game.draw_player != NULL && player != NULL)
         g_boss_game.draw_player();
+#ifdef BOSS_PS1_HW
+    if (s_boss_kind && s_ps1_ops && s_ps1_ops->update)
+        s_ps1_ops->update();
+    boss_effects_update();   /* 0xa00 */
+    ScreenShake_Main();      /* 0x3e00 */
+    if (s_boss_kind && s_ps1_ops && s_ps1_ops->zone_script)
+        s_ps1_ops->zone_script();
+#else
     if (s_boss_kind == 1)
         boss1_update();      /* 0x500 / 0x501 / 0x502 */
     if (s_boss_kind == 2)
@@ -816,11 +900,16 @@ void boss_update(DcPlayer *player) {
         boss3_zone_script(); /* StageZoneScript_Zone3Boss 0x3eff */
     if (s_boss_kind == 0xf)
         bossf_zone_script(); /* StageZoneScript_ZoneFBoss 0x3eff */
+#endif
     BossCamera_Main();       /* 0x3f00 */
 }
 
 int boss_draw(int list) {
     int n = 0;
+#ifdef BOSS_PS1_HW
+    if (s_boss_kind && s_ps1_ops && s_ps1_ops->draw)
+        n += s_ps1_ops->draw(list);
+#else
     if (s_boss_kind == 1)
         n += boss1_draw(list);
     if (s_boss_kind == 2)
@@ -835,6 +924,7 @@ int boss_draw(int list) {
         n += boss7_draw(list);
     if (s_boss_kind == 0xf)
         n += bossf_draw(list);
+#endif
     n += boss_effects_draw(list);
     if (data_ov000_0236a444.unk0 & 1)
         n += boss_model_draw(&data_ov000_0236a444.unkE0, list);
@@ -845,6 +935,10 @@ s32 boss_health(void) { return gBossStatus.unk8; }
 s32 boss_health_max(void) { return gBossStatus.unkA; }
 s32 boss_phase(void) { return (s32)gBossStatus.unk4; }
 int boss_defeated(void) {
+#ifdef BOSS_PS1_HW
+    if (s_boss_kind && s_ps1_ops && s_ps1_ops->defeated)
+        return s_ps1_ops->defeated();
+#endif
     switch (s_boss_kind) {
     case 2:
         return gBossStatus.unk4 == BOSS2_PHASE_DEFEAT;
@@ -854,8 +948,10 @@ int boss_defeated(void) {
         return gBossStatus.unk4 == BOSS4_PHASE_DEFEAT;
     case 6:
         return gBossStatus.unk4 == BOSS6_PHASE_DEFEAT;
+#ifndef BOSS_PS1_HW
     case 7:
         return boss7_defeated(); /* Boss7_State_ClashWon ran */
+#endif
     case 0xf:
         return gBossStatus.unk4 == 0x3b; /* BOSSF_PHASE_DEFEAT */
     default:
@@ -871,6 +967,11 @@ s32 boss_brightness(void) { return g_boss_game.bright; }
 s32 boss_exc_background(void) { return g_boss_game.exc_bg; }
 const BossStats *boss_stats(void) { return &g_boss_stats; }
 const char *boss_state_name(int part) {
+#ifdef BOSS_PS1_HW
+    if (s_boss_kind && s_ps1_ops && s_ps1_ops->state_name)
+        return s_ps1_ops->state_name(part);
+    return "-";
+#else
     switch (s_boss_kind) {
     case 1:
         return boss1_state_name(part);
@@ -888,8 +989,15 @@ const char *boss_state_name(int part) {
         return bossf_state_name(part);
     }
     return "-";
+#endif
 }
 void boss_hammer_pos(s32 *x, s32 *y, s32 *z) {
+#ifdef BOSS_PS1_HW
+    if (s_boss_kind && s_ps1_ops && s_ps1_ops->body_pos)
+        s_ps1_ops->body_pos(x, y, z);
+    else
+        *x = *y = *z = 0;
+#else
     if (s_boss_kind == 1)
         boss1_hammer_pos(x, y, z);
     else if (s_boss_kind == 2)
@@ -906,8 +1014,14 @@ void boss_hammer_pos(s32 *x, s32 *y, s32 *z) {
         bossf_body_pos(x, y, z);
     else
         *x = *y = *z = 0;
+#endif
 }
 int boss_hammer_box_armed(int box) {
+#ifdef BOSS_PS1_HW
+    if (s_boss_kind && s_ps1_ops && s_ps1_ops->box_armed)
+        return s_ps1_ops->box_armed(box);
+    return 0;
+#else
     return s_boss_kind == 1   ? boss1_hammer_box_armed(box)
            : s_boss_kind == 2 ? boss2_box_armed(box)
            : s_boss_kind == 3 ? boss3_box_armed(box)
@@ -916,6 +1030,7 @@ int boss_hammer_box_armed(int box) {
            : s_boss_kind == 7 ? boss7_box_armed(box)
            : s_boss_kind == 0xf ? bossf_box_armed(box)
                               : 0;
+#endif
 }
 
 int boss_player_model(s32 trans[3], s32 rot[9]) {
@@ -929,11 +1044,16 @@ int boss_player_model(s32 trans[3], s32 rot[9]) {
     return 1;
 }
 int boss_lights(dcm_lights_t *out) {
+#ifdef BOSS_PS1_HW
+    (void)out;
+    return 0;
+#else
     if (s_boss_kind == 2)
         boss2_build_lights();
     if (g_boss_lights == NULL)
         return 0;
     *out = *g_boss_lights;
     return 1;
+#endif
 }
 s32 boss_water_level(void) { return s_boss_kind == 2 ? (s32)g_obj_camera[0].water : -1; }
