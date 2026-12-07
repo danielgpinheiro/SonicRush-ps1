@@ -413,7 +413,7 @@ void evalDaniLocalPose(int animId, int frameInt) {
     const uint8_t *chBase = nullptr;
     const uint8_t *pool = nullptr;
     unsigned aJoints = 0, s0 = 0, s1 = 0;
-    bool interp = false;
+    int32_t tQ12 = 0;
     if (s_pl.dani && animId >= 0 && (unsigned)animId < s_pl.nAnims) {
         const uint32_t off = le32(s_pl.dani + 4 + animId * 4);
         if (off && off + 8 <= s_pl.daniSz) {
@@ -426,22 +426,42 @@ void evalDaniLocalPose(int animId, int frameInt) {
                 int f = frameInt;
                 if (f < 0) f = 0;
                 if ((unsigned)f >= nf) f = (int)nf - 1;
-                if ((unsigned)f == nf - 1) {
-                    s0 = s1 = ns - 1;
-                } else if (stride == 2) {
+                if ((unsigned)f == nf - 1u || ns == 1u) {
+                    s0 = s1 = ns - 1u;
+                } else if (stride <= 1u) {
+                    s0 = s1 = ((unsigned)f < ns) ? (unsigned)f : (ns - 1u);
+                } else if (stride == 2u) {
                     s0 = (unsigned)(f >> 1);
-                    if (s0 >= ns) s0 = ns - 1;
-                    if ((f & 1) && s0 + 1 < ns) { s1 = s0 + 1; interp = true; }
+                    if (s0 >= ns) s0 = ns - 1u;
+                    if ((f & 1) && s0 + 1u < ns) { s1 = s0 + 1u; tQ12 = 2048; }
                     else s1 = s0;
                 } else {
-                    s0 = (unsigned)f < ns ? (unsigned)f : (ns - 1);
-                    s1 = s0;
+                    s0 = (unsigned)f / stride;
+                    if (s0 >= ns - 1u) {
+                        s0 = s1 = ns - 1u;
+                    } else {
+                        const unsigned f0 = s0 * stride;
+                        const unsigned rem = (unsigned)f - f0;
+                        if (rem != 0u) {
+                            s1 = s0 + 1u;
+                            const unsigned f1 = (s1 == ns - 1u) ? (nf - 1u) : (s1 * stride);
+                            const unsigned span = (f1 > f0) ? (f1 - f0) : 1u;
+                            if (rem >= span) {
+                                s0 = s1;
+                            } else {
+                                tQ12 = (int32_t)((rem << 12) / span);
+                            }
+                        } else {
+                            s1 = s0;
+                        }
+                    }
                 }
                 chBase = ah + 8;
                 pool = chBase + aJoints * 16;
             }
         }
     }
+    const bool interp = (tQ12 != 0);
 
     for (unsigned j = 0; j < nj; j++) {
         const uint8_t *je = mj->data + (s_h.fj + j) * 64;
@@ -463,12 +483,18 @@ void evalDaniLocalPose(int animId, int frameInt) {
             t[0] = (int32_t)p[0] << 1;
             t[1] = (int32_t)p[1] << 1;
             t[2] = (int32_t)p[2] << 1;
-        } else {
+        } else if (tQ12 == 2048) {
             const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6);
             const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6);
             t[0] = (int32_t)p0[0] + (int32_t)p1[0];
             t[1] = (int32_t)p0[1] + (int32_t)p1[1];
             t[2] = (int32_t)p0[2] + (int32_t)p1[2];
+        } else {
+            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6);
+            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6);
+            t[0] = ((int32_t)p0[0] << 1) + ((((int32_t)p1[0] - (int32_t)p0[0]) * tQ12) >> 11);
+            t[1] = ((int32_t)p0[1] << 1) + ((((int32_t)p1[1] - (int32_t)p0[1]) * tQ12) >> 11);
+            t[2] = ((int32_t)p0[2] << 1) + ((((int32_t)p1[2] - (int32_t)p0[2]) * tQ12) >> 11);
         }
         /* Scale (Q12) */
         if (sm == 0) { sc[0] = je32[13]; sc[1] = je32[14]; sc[2] = je32[15]; }
@@ -476,12 +502,18 @@ void evalDaniLocalPose(int animId, int frameInt) {
         else if (sm == 2 || !interp) {
             const int16_t *p = reinterpret_cast<const int16_t *>(pool + so + (sm == 3 ? s0 : 0) * 6);
             sc[0] = p[0]; sc[1] = p[1]; sc[2] = p[2];
-        } else {
+        } else if (tQ12 == 2048) {
             const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6);
             const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6);
             sc[0] = ((int32_t)p0[0] + (int32_t)p1[0]) >> 1;
             sc[1] = ((int32_t)p0[1] + (int32_t)p1[1]) >> 1;
             sc[2] = ((int32_t)p0[2] + (int32_t)p1[2]) >> 1;
+        } else {
+            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6);
+            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6);
+            sc[0] = (int32_t)p0[0] + ((((int32_t)p1[0] - (int32_t)p0[0]) * tQ12) >> 12);
+            sc[1] = (int32_t)p0[1] + ((((int32_t)p1[1] - (int32_t)p0[1]) * tQ12) >> 12);
+            sc[2] = (int32_t)p0[2] + ((((int32_t)p1[2] - (int32_t)p0[2]) * tQ12) >> 12);
         }
         /* Rotation (Q14 unit quaternion (w, x, y, z) -> Q12 3x3 rows) */
         if (rm == 0) { for (int k = 0; k < 9; k++) r[k] = je32[4 + k]; }
@@ -494,9 +526,16 @@ void evalDaniLocalPose(int animId, int frameInt) {
                 int32_t w1 = p1[0], x1 = p1[1], y1 = p1[2], z1 = p1[3];
                 const int32_t dot = (qw * w1 + qx * x1 + qy * y1 + qz * z1) >> 14;
                 if (dot < 0) { w1 = -w1; x1 = -x1; y1 = -y1; z1 = -z1; }
-                qw = (qw + w1) >> 1; qx = (qx + x1) >> 1; qy = (qy + y1) >> 1; qz = (qz + z1) >> 1;
+                if (tQ12 == 2048) {
+                    qw = (qw + w1) >> 1; qx = (qx + x1) >> 1; qy = (qy + y1) >> 1; qz = (qz + z1) >> 1;
+                } else {
+                    qw += ((w1 - qw) * tQ12) >> 12;
+                    qx += ((x1 - qx) * tQ12) >> 12;
+                    qy += ((y1 - qy) * tQ12) >> 12;
+                    qz += ((z1 - qz) * tQ12) >> 12;
+                }
                 const int32_t l2q14 = (qw * qw + qx * qx + qy * qy + qz * qz) >> 14;
-                if (l2q14 > 8192 && l2q14 < 16384) {
+                if (l2q14 > 4096 && l2q14 < 16384) {
                     const int32_t inv = (49152 - l2q14) >> 1;
                     qw = (qw * inv) >> 14;
                     qx = (qx * inv) >> 14;
@@ -509,7 +548,11 @@ void evalDaniLocalPose(int animId, int frameInt) {
             const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + ro + (rm == 5 ? s0 : 0) * 18);
             if (rm == 5 && interp) {
                 const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + ro + s1 * 18);
-                for (int k = 0; k < 9; k++) r[k] = ((int32_t)p0[k] + (int32_t)p1[k]) >> 1;
+                if (tQ12 == 2048) {
+                    for (int k = 0; k < 9; k++) r[k] = ((int32_t)p0[k] + (int32_t)p1[k]) >> 1;
+                } else {
+                    for (int k = 0; k < 9; k++) r[k] = (int32_t)p0[k] + ((((int32_t)p1[k] - (int32_t)p0[k]) * tQ12) >> 12);
+                }
             } else {
                 for (int k = 0; k < 9; k++) r[k] = p0[k];
             }

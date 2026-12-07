@@ -178,7 +178,7 @@ def _mat_to_quat_q14(m_q14: tuple[int, ...]) -> tuple[int, int, int, int] | None
             _clamp16(int(round(y * inv))), _clamp16(int(round(z * inv))))
 
 
-def pack_dani(dca_path: Path, keep_indices: set[int], stride: int) -> bytes:
+def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: int = 0) -> bytes:
     """Pack selected animations from son.dca into compact Q11/Q14/Q12 DANI blob."""
     dca = dca_path.read_bytes()
     magic, ver, kind, fsz, na, maxj, ofs_a = struct.unpack_from("<4sHHIHHI", dca, 0)
@@ -194,7 +194,8 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int) -> bytes:
         if idx not in keep_indices:
             continue
         _name, nf, nj, och, oda, _pad = struct.unpack_from("<16sHHIII", dca, ofs_a + idx * 32)
-        st = stride if nf > 2 else 1
+        eff_st = max(stride, long_stride) if (long_stride > 0 and nf >= 100) else stride
+        st = eff_st if nf > 2 else 1
         # Sample indices: 0, st, 2*st, ... plus (nf-1) if not already last so end frame is exact
         sidx = list(range(0, nf, st))
         if not sidx:
@@ -288,12 +289,15 @@ def main():
     out_path = Path(args[1])
     chara = "son"
     stride = 2
+    all_anims = False
     i = 2
     while i < len(args):
         if args[i] == "--chara":
             chara = args[i + 1]; i += 2
         elif args[i] == "--stride":
             stride = int(args[i + 1]); i += 2
+        elif args[i] == "--all-anims":
+            all_anims = True; i += 1
         else:
             raise SystemExit(f"unknown option: {args[i]}")
 
@@ -308,10 +312,10 @@ def main():
     tab_jnt = list(animtab[0:N])
     if chara == "son":
         models = ["son", "son_ball", "eff_barrier", "eff_magnet"]
-        keep = set(tab_jnt[:0x4B]) | {0x26, 0x27}
+        keep = set(range(81)) if all_anims else (set(tab_jnt[:0x4B]) | {0x26, 0x27})
     elif chara == "blz":
         models = ["blz", "blz_spin", "eff_barrier", "eff_magnet"]
-        keep = set(tab_jnt[:0x30] + tab_jnt[0x4B:0x66]) | {0x48, 0x49}
+        keep = set(range(81)) if all_anims else (set(tab_jnt[:0x30] + tab_jnt[0x4B:0x66]) | {0x48, 0x49})
     else:
         raise SystemExit(f"bad --chara {chara}")
 
@@ -453,7 +457,7 @@ def main():
         h[10:17] = firsts
         headers.append(struct.pack(MODEL_FMT, *h))
 
-    dani = pack_dani(dca_path, keep, stride)
+    dani = pack_dani(dca_path, keep, stride, long_stride=6 if all_anims else 0)
     # Put MTPG/MTPL at tail so runtime can upload to VRAM and reclaim tail RAM if desired!
     items = [
         ("MDLH", b"".join(headers)),

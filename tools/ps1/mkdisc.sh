@@ -159,7 +159,13 @@ if [ "$IS_CORE" = 1 ] && [ "$IS_BOSS" = 1 ]; then
     if [ "$STG_ID" != bex ]; then
         STG_NAME=$(echo "${STG_ID}.PAK" | tr 'a-z' 'A-Z')
         cp "build/ps1/packs/${STG_ID}.PAK" "$ISO/$STG_NAME"
-        python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son --stride 4 >/dev/null
+        if [ "$STG_ID" = z73 ]; then
+            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son --all-anims --stride 4 >/dev/null
+        elif [ "$STG_ID" = zf3 ]; then
+            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son --stride 4 >/dev/null
+        else
+            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son --stride 3 >/dev/null
+        fi
         PAK_LINE="$PAK_LINE
 <file name=\"$STG_NAME\" type=\"data\" source=\"$ROOT/$ISO/$STG_NAME\" date=\"$DATE\"/>
 <file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"

@@ -390,14 +390,16 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
                     "default": default, "flags": 0, "first_vertex": len(raw_verts),
                     "verts": [], "first_face": len(raw_faces), "faces": [], "map": {}}
 
+        is_sky = "_sky" in fname
+        is_heavy_sky = is_sky and "bsf_sky" in fname
         is_arena_or_sky = (
-            "_base" in fname or "_water" in fname or "_sky" in fname or "_passage" in fname
+            "_base" in fname or "_water" in fname or is_sky or "_passage" in fname
         )
         max_dim = max(
             (max(abs(v[0]), abs(v[1]), abs(v[2])) for v in model["vertices"]),
             default=1.0,
         )
-        subdiv_edge = (0.35 if "_sky" in fname else 0.30) * max(max_dim, 1.0)
+        subdiv_edge = (0.35 if is_heavy_sky else (0.25 if is_sky else 0.30)) * max(max_dim, 1.0)
 
         for strip_index, (first, count, _prim) in enumerate(model["strips"]):
             material, vis_node, vis_default = by_strip.get(strip_index, (0, 0xFFFF, 1))
@@ -463,10 +465,11 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
                             ((v2[0] - v0[0]) ** 2 + (v2[1] - v0[1]) ** 2 + (v2[2] - v0[2]) ** 2) ** 0.5,
                             ((v3[0] - v1[0]) ** 2 + (v3[1] - v1[1]) ** 2 + (v3[2] - v1[2]) ** 2) ** 0.5,
                         )
+                        max_div = 3 if (is_sky and not is_heavy_sky) else 2
                         if ex > subdiv_edge:
-                            nx = 2
+                            nx = min(max_div, int(ex / subdiv_edge) + 1)
                         if ey > subdiv_edge:
-                            ny = 2
+                            ny = min(max_div, int(ey / subdiv_edge) + 1)
                     if nx > 1 or ny > 1:
                         for sq in _subdivide_quad_grid(v0, v1, v2, v3, nx, ny):
                             expanded.append((sq, 4))
