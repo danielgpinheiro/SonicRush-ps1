@@ -546,7 +546,7 @@ void evalVisibility(int visAnim, int frameInt) {
 
 /* Emit all visible limbs of currently selected model s_h using s_palette (or baked MPOS / cached s_gtePal). */
 void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t cz, const int32_t *bakedM,
-                      bool useCachedGtePal = false) {
+                      bool useCachedGtePal = false, uint32_t asmZShift = 8u) {
     const Section *pal = sec("MPAL"), *lim = sec("MLIM"), *vtx = sec("MVTX"), *fac = sec("MFAC"),
                   *mat = sec("MMAT"), *tex = sec("MTEX");
     s_cx = screenX; s_cy = screenY; s_cz = cz; s_zShift = zShift;
@@ -572,6 +572,7 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
     da.cap = cf.cap;
     da.prims = 0;
     da.words = 0;
+    da.zShift = asmZShift;
 #endif
     uint32_t lastPi = 0xffffffffu;
     const bool hidePlayerAlts = !s_useVisBits && (s_h.nj == 36 && s_h.np >= 18 && s_h.np <= 24);
@@ -1180,15 +1181,16 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
     mv[10] = (int32_t)(((int64_t)M12[9] * V12[1] + (int64_t)M12[10] * V12[4] + (int64_t)M12[11] * V12[7]) >> 12) + V12[10];
     mv[11] = (int32_t)(((int64_t)M12[9] * V12[2] + (int64_t)M12[10] * V12[5] + (int64_t)M12[11] * V12[8]) >> 12) + V12[11];
 
-    /* Pack every palette joint (s_world[j] * mv) directly into s_gtePal[p] at kBossZScaleBits = 3 */
+    /* Pack every palette joint (s_world[j] * mv) into s_gtePal[p] using highest safe zScale
+     * (typically zScale = 6..7 instead of 3, giving Sonic & son_ball 8x-16x higher GTE rotation precision!). */
     const Section *pal = sec("MPAL");
     const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
     const unsigned np = s_h.np > 64 ? 64 : s_h.np;
-    const int rShift = (int)s_h.shift - 3;
+    int32_t pmvs[64][12];
     for (unsigned pi = 0; pi < np; pi++) {
         const uint8_t *pe = pal->data + (s_h.fp + pi) * 8u;
         const unsigned kind = pe[0], joint = *(const uint16_t *)(pe + 2);
-        int32_t pmv[12];
+        int32_t *pmv = pmvs[pi];
         if (kind == 0 && joint < nj) {
             const int32_t *w = s_world[joint];
             for (int i = 0; i < 3; i++) {
@@ -1200,10 +1202,54 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
             pmv[9]  = (int32_t)(((int64_t)w[9] * mv[0] + (int64_t)w[10] * mv[3] + (int64_t)w[11] * mv[6]) >> 12) + mv[9];
             pmv[10] = (int32_t)(((int64_t)w[9] * mv[1] + (int64_t)w[10] * mv[4] + (int64_t)w[11] * mv[7]) >> 12) + mv[10];
             pmv[11] = (int32_t)(((int64_t)w[9] * mv[2] + (int64_t)w[10] * mv[5] + (int64_t)w[11] * mv[8]) >> 12) + mv[11];
+        } else if ((kind == 2 || kind == 3) && joint < pi) {
+            /* Billboard palette entry (used by son_ball glow!): keep view translation & row lengths, face camera. */
+            const int32_t *src = pmvs[joint];
+            int32_t l[3];
+            for (int r = 0; r < 3; r++) {
+                const int32_t a = src[r * 3 + 0], b = src[r * 3 + 1], c = src[r * 3 + 2];
+                l[r] = (int32_t)isqrt32((uint32_t)((int64_t)a * a + (int64_t)b * b + (int64_t)c * c));
+            }
+            memset(pmv, 0, sizeof(int32_t) * 9);
+            pmv[0] = l[0]; pmv[4] = l[1]; pmv[8] = l[2];
+            if (kind == 3) { pmv[3] = src[3]; pmv[4] = src[4]; pmv[5] = src[5]; }
+            pmv[9] = src[9]; pmv[10] = src[10]; pmv[11] = src[11];
         } else {
-            memcpy(pmv, mv, sizeof(mv));
+            memcpy(pmv, mv, sizeof(int32_t) * 12);
         }
-        auto sh = [rShift](int32_t v) -> int16_t { return (int16_t)(rShift >= 0 ? (v >> rShift) : (v << -rShift)); };
+    }
+
+    int zScale = (s_h.shift > 5) ? (int)(s_h.shift - 2) : 3;
+    if (zScale > 8) zScale = 8;
+    if (zScale < 3) zScale = 3;
+    while (zScale > 3) {
+        const int rShift = (int)s_h.shift - zScale;
+        const int tShift = 12 - zScale;
+        bool fits = true;
+        for (unsigned pi = 0; pi < np; pi++) {
+            const int32_t *pmv = pmvs[pi];
+            for (int k = 0; k < 9; k++) {
+                const int32_t v = rShift >= 0 ? (pmv[k] >> rShift) : (pmv[k] << -rShift);
+                if (v < -30000 || v > 30000) { fits = false; break; }
+            }
+            if (!fits) break;
+            const int32_t tx = tShift >= 0 ? (pmv[9] >> tShift) : (pmv[9] << -tShift);
+            const int32_t ty = -(tShift >= 0 ? (pmv[10] >> tShift) : (pmv[10] << -tShift));
+            const int32_t tz = -(tShift >= 0 ? (pmv[11] >> tShift) : (pmv[11] << -tShift));
+            if (tx < -28000 || tx > 28000 || ty < -28000 || ty > 28000 || tz < -36000 || tz > 36000) {
+                fits = false;
+                break;
+            }
+        }
+        if (fits) break;
+        zScale--;
+    }
+
+    const int rShift = (int)s_h.shift - zScale;
+    const int tShift = 12 - zScale;
+    auto sh = [rShift](int32_t v) -> int16_t { return (int16_t)(rShift >= 0 ? (v >> rShift) : (v << -rShift)); };
+    for (unsigned pi = 0; pi < np; pi++) {
+        const int32_t *pmv = pmvs[pi];
         const int16_t c00 =  sh(pmv[0]), c01 =  sh(pmv[3]), c02 =  sh(pmv[6]);
         const int16_t c10 = -sh(pmv[1]), c11 = -sh(pmv[4]), c12 = -sh(pmv[7]);
         const int16_t c20 = -sh(pmv[2]), c21 = -sh(pmv[5]), c22 = -sh(pmv[8]);
@@ -1212,16 +1258,25 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
         s_gtePal[pi][2] = (uint32_t)(uint16_t)c11 | ((uint32_t)(uint16_t)c12 << 16);
         s_gtePal[pi][3] = (uint32_t)(uint16_t)c20 | ((uint32_t)(uint16_t)c21 << 16);
         s_gtePal[pi][4] = (uint32_t)(uint16_t)c22;
-        s_gtePal[pi][5] = (uint32_t)(pmv[9] >> 9);
-        s_gtePal[pi][6] = (uint32_t)(-(pmv[10] >> 9));
-        s_gtePal[pi][7] = (uint32_t)(-(pmv[11] >> 9));
+        s_gtePal[pi][5] = (uint32_t)(tShift >= 0 ? (pmv[9] >> tShift) : (pmv[9] << -tShift));
+        s_gtePal[pi][6] = (uint32_t)(-(tShift >= 0 ? (pmv[10] >> tShift) : (pmv[10] << -tShift)));
+        s_gtePal[pi][7] = (uint32_t)(-(tShift >= 0 ? (pmv[11] >> tShift) : (pmv[11] << -tShift)));
     }
 
-    /* Emit Sonic/Blaze using emitCurrentModel with useCachedGtePal = true! */
-    emitCurrentModel(camOfx - 160, camOfy - 120, camH, 0, 0, nullptr, true);
+    /* Emit Sonic/Blaze using emitCurrentModel with useCachedGtePal = true and exact zShift! */
+    emitCurrentModel(camOfx - 160, camOfy - 120, camH, 0, 0, nullptr, true, (uint32_t)(8 + (zScale - 3)));
 #else
     (void)p;
 #endif
+}
+
+void pm1GetPlayerDani(const uint8_t **out, uint32_t *outSz) {
+    if (out) *out = s_pl.ok ? s_pl.dani : nullptr;
+    if (outSz) *outSz = s_pl.ok ? s_pl.daniSz : 0u;
+}
+void pm1GetPlayerDvis(const uint8_t **out, uint32_t *outSz) {
+    if (out) *out = s_pl.ok ? s_pl.dvis : nullptr;
+    if (outSz) *outSz = s_pl.ok ? s_pl.dvisSz : 0u;
 }
 
 #if SR_MODEL_BENCH
@@ -1743,6 +1798,9 @@ void pm1PlayerSetSpeed(int32_t) {}
 void pm1PlayerSetSlotSpeed(int32_t) {}
 void pm1PlayerStep(DcPlayer *, int) {}
 void pm1PlayerDraw(const DcPlayer *, int32_t, int32_t) {}
+void pm1PlayerDrawBoss(const DcPlayer *) {}
+void pm1GetPlayerDani(const uint8_t **out, uint32_t *outSz) { if (out) *out = nullptr; if (outSz) *outSz = 0; }
+void pm1GetPlayerDvis(const uint8_t **out, uint32_t *outSz) { if (out) *out = nullptr; if (outSz) *outSz = 0; }
 bool pm1LoadGmkFromCd(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t *) { return false; }
 void pm1ClearGmk() {}
 void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t) {}

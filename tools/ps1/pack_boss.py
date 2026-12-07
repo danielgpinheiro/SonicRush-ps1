@@ -91,7 +91,9 @@ def _pack_textures_boss(textures: list[dict]) -> tuple[list[bytearray], list[dic
     return rcm._pack_textures(textures)
 
 
-def _coalesce_limbs(raw_limbs, raw_verts, raw_faces, m_mats, m_texs, nmat, ntex):
+def _coalesce_limbs(raw_limbs, raw_verts, raw_faces):
+    """Coalesce limbs sharing (mat, vis, visdef, flags, pal) up to 64 verts per limb.
+    Vertex UV byte pairs at MVTX+14 are already normalized per-face before coalescing."""
     groups: dict[tuple, list[tuple[int, list[bytes], list[bytes]]]] = {}
     group_order: list[tuple] = []
     nvtx = len(raw_verts)
@@ -101,17 +103,6 @@ def _coalesce_limbs(raw_limbs, raw_verts, raw_faces, m_mats, m_texs, nmat, ntex)
         l_pi, l_fv, l_nv, l_ff, l_nf, l_mat, l_vis, l_visdef, l_fl, l_pad = struct.unpack_from(rcm.LIMB_FMT, lb, 0)
         if l_nv == 0 or l_nf == 0:
             continue
-        if l_mat < nmat:
-            ti, mflags = struct.unpack_from("<HH", m_mats[l_mat], 0)
-            if ti < ntex:
-                _pg, _fl, _pal, tx, ty, tw, th = struct.unpack_from(rcm.TEX_FMT, m_texs[ti], 0)
-                rep_s, rep_t = bool(mflags & 1), bool(mflags & 2)
-                flp_s, flp_t = bool(mflags & 4), bool(mflags & 8)
-                for vi in range(l_fv, min(l_fv + l_nv, nvtx)):
-                    u_q11, v_q11 = struct.unpack_from("<hh", raw_verts[vi], 16)
-                    u0 = (_wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
-                    v0 = (_wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
-                    struct.pack_into("<H", raw_verts[vi], 14, (v0 << 8) | u0)
         vs = [bytes(raw_verts[vi]) for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
         fs = [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
         mixed = (l_fl & 1) != 0
@@ -226,12 +217,78 @@ def trim_bossdata(raw: bytes, stage_id: int) -> bytes:
 def boss7_used_son_anims(raw: bytes) -> set[int]:
     nchunks = struct.unpack_from("<H", raw, 6)[0]
     for i in range(nchunks):
-        a, o, sz = struct.unpack_from("<III", raw, 8 + i * 12)
+        # BossChunk layout (boss_core.c:86): u32 addr, size, off
+        a, sz, o = struct.unpack_from("<III", raw, 8 + i * 12)
         if a <= 0x02368bdc < a + sz:
             off = o + (0x02368bdc - a)
-            vals = struct.unpack_from("<104H", raw, off)
+            vals = raw[off:off + 104]
             return set(v for v in vals if v < 104) | {0, 1, 2, 3, 4}
     return set(range(104))
+
+
+def _uv_axis_texels(coords: list[float], size: int, repeat: bool, flip: bool) -> list[int]:
+    """Map one face's float UV axis coordinates cleanly into [0, size-1] without ever
+    wrapping u=1.0 back to 0 (which destroyed 710 repeated strips across all 9 bosses!)."""
+    if size <= 1:
+        return [0] * len(coords)
+    if not repeat:
+        out = []
+        for c in coords:
+            t = int(round(c * (size - 1)))
+            out.append(0 if t < 0 else (size - 1 if t >= size else t))
+        return out
+    import math
+    cmin = min(coords)
+    cmax = max(coords)
+    # Shift face uniformly by an integer tile index so [k, k+1] maps cleanly to [0, size-1]
+    base = math.floor(cmin + 1e-4)
+    if cmax - base > 1.02:
+        # Face still spans >1 tile (e.g. cap reached on huge tiled surface): clamp cleanly inside [0, size-1]
+        out = []
+        for c in coords:
+            u = c - base
+            if flip and (base & 1):
+                u = 1.0 - u
+            t = int(round(u * (size - 1)))
+            out.append(0 if t < 0 else (size - 1 if t >= size else t))
+        return out
+    odd_flip = flip and ((base & 1) != 0)
+    out = []
+    for c in coords:
+        u = c - base
+        if odd_flip:
+            u = 1.0 - u
+        t = int(round(u * (size - 1)))
+        out.append(0 if t < 0 else (size - 1 if t >= size else t))
+    return out
+
+
+def _lerp_vert(va: tuple, vb: tuple, t: float) -> tuple:
+    # (vx, vy, vz, u, v, nx, ny, nz, vp, vflags, colour)
+    return (
+        va[0] + (vb[0] - va[0]) * t,
+        va[1] + (vb[1] - va[1]) * t,
+        va[2] + (vb[2] - va[2]) * t,
+        va[3] + (vb[3] - va[3]) * t,
+        va[4] + (vb[4] - va[4]) * t,
+        va[5], va[6], va[7], va[8], va[9], va[10],
+    )
+
+
+def _bilerp_quad(v0: tuple, v1: tuple, v2: tuple, v3: tuple, s: float, t: float) -> tuple:
+    # PVR/PS1 Z-order: v0=(0,0), v1=(1,0), v2=(0,1), v3=(1,1)
+    top = _lerp_vert(v0, v1, s)
+    bot = _lerp_vert(v2, v3, s)
+    return _lerp_vert(top, bot, t)
+
+
+def _subdivide_quad_grid(v0: tuple, v1: tuple, v2: tuple, v3: tuple, nx: int, ny: int) -> list[tuple]:
+    grid = [[_bilerp_quad(v0, v1, v2, v3, ix / nx, iy / ny) for ix in range(nx + 1)] for iy in range(ny + 1)]
+    out = []
+    for iy in range(ny):
+        for ix in range(nx):
+            out.append((grid[iy][ix], grid[iy][ix + 1], grid[iy + 1][ix], grid[iy + 1][ix + 1]))
+    return out
 
 
 def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
@@ -333,90 +390,139 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
                     "default": default, "flags": 0, "first_vertex": len(raw_verts),
                     "verts": [], "first_face": len(raw_faces), "faces": [], "map": {}}
 
+        is_arena_or_sky = (
+            "_base" in fname or "_water" in fname or "_sky" in fname or "_passage" in fname
+        )
+        max_dim = max(
+            (max(abs(v[0]), abs(v[1]), abs(v[2])) for v in model["vertices"]),
+            default=1.0,
+        )
+        subdiv_edge = (0.35 if "_sky" in fname else 0.30) * max(max_dim, 1.0)
+
         for strip_index, (first, count, _prim) in enumerate(model["strips"]):
             material, vis_node, vis_default = by_strip.get(strip_index, (0, 0xFFFF, 1))
-            poly = []
+            mat_ti, mflags = (0xFFFF, 0)
+            tx = ty = 0
+            tw = th = 1
+            if material < len(m_mats):
+                mat_ti, mflags = struct.unpack_from("<HH", m_mats[material], 0)
+                if mat_ti < len(m_texs):
+                    _pg, _fl, _pal, tx, ty, tw, th = struct.unpack_from(rcm.TEX_FMT, m_texs[mat_ti], 0)
+            rep_s, rep_t = bool(mflags & 1), bool(mflags & 2)
+            flp_s, flp_t = bool(mflags & 4), bool(mflags & 8)
+
+            poly_verts: list[tuple] = []  # list of (tuple_of_vert_tuples, kind)
             if _prim == 0 and count >= 3:
                 for i in range(0, count - 2, 3):
-                    poly.append((first + i, first + i + 1, first + i + 2, 3))
+                    vs3 = (model["vertices"][first + i], model["vertices"][first + i + 1], model["vertices"][first + i + 2])
+                    poly_verts.append((vs3, 3))
             elif _prim == 1 and count >= 4:
                 for i in range(0, count - 3, 4):
-                    poly.append((first + i, first + i + 1, first + i + 2, first + i + 3, 4))
+                    vs4 = (model["vertices"][first + i], model["vertices"][first + i + 1],
+                           model["vertices"][first + i + 2], model["vertices"][first + i + 3])
+                    poly_verts.append((vs4, 4))
             elif _prim == 3 and count >= 4 and count % 2 == 0:
                 for i in range(count // 2 - 1):
-                    poly.append((first + 2 * i, first + 2 * i + 1, first + 2 * i + 2, first + 2 * i + 3, 4))
+                    vs4 = (model["vertices"][first + 2 * i], model["vertices"][first + 2 * i + 1],
+                           model["vertices"][first + 2 * i + 2], model["vertices"][first + 2 * i + 3])
+                    poly_verts.append((vs4, 4))
             else:
                 for k in range(count - 2):
                     tri = (first + k, first + k + 1, first + k + 2) if k % 2 == 0 else \
                           (first + k + 1, first + k, first + k + 2)
-                    poly.append((*tri, 3))
-            for face in poly:
-                tri, kind = face[:-1], face[-1]
-                palette = model["vertices"][tri[0]][8]
+                    vs3 = (model["vertices"][tri[0]], model["vertices"][tri[1]], model["vertices"][tri[2]])
+                    poly_verts.append((vs3, 3))
+
+            # Expand multi-tile repeated quads and huge arena/sky quads into crisp PS1 sub-quads
+            expanded: list[tuple] = []
+            for fvs, kind in poly_verts:
+                if kind == 4 and len(set(v[8] for v in fvs)) == 1:
+                    v0, v1, v2, v3 = fvs
+                    nx = 1
+                    ny = 1
+                    if rep_s:
+                        du0 = max(abs(v1[3] - v0[3]), abs(v3[3] - v2[3]))
+                        du1 = max(abs(v2[3] - v0[3]), abs(v3[3] - v1[3]))
+                        if du0 > 1.05:
+                            nx = max(nx, min(4, int(round(du0))))
+                        if du1 > 1.05:
+                            ny = max(ny, min(4, int(round(du1))))
+                    if rep_t:
+                        dv0 = max(abs(v1[4] - v0[4]), abs(v3[4] - v2[4]))
+                        dv1 = max(abs(v2[4] - v0[4]), abs(v3[4] - v1[4]))
+                        if dv0 > 1.05:
+                            nx = max(nx, min(4, int(round(dv0))))
+                        if dv1 > 1.05:
+                            ny = max(ny, min(4, int(round(dv1))))
+                    if is_arena_or_sky and nx == 1 and ny == 1:
+                        ex = max(
+                            ((v1[0] - v0[0]) ** 2 + (v1[1] - v0[1]) ** 2 + (v1[2] - v0[2]) ** 2) ** 0.5,
+                            ((v3[0] - v2[0]) ** 2 + (v3[1] - v2[1]) ** 2 + (v3[2] - v2[2]) ** 2) ** 0.5,
+                        )
+                        ey = max(
+                            ((v2[0] - v0[0]) ** 2 + (v2[1] - v0[1]) ** 2 + (v2[2] - v0[2]) ** 2) ** 0.5,
+                            ((v3[0] - v1[0]) ** 2 + (v3[1] - v1[1]) ** 2 + (v3[2] - v1[2]) ** 2) ** 0.5,
+                        )
+                        if ex > subdiv_edge:
+                            nx = 2
+                        if ey > subdiv_edge:
+                            ny = 2
+                    if nx > 1 or ny > 1:
+                        for sq in _subdivide_quad_grid(v0, v1, v2, v3, nx, ny):
+                            expanded.append((sq, 4))
+                        continue
+                expanded.append((fvs, kind))
+
+            for fvs, kind in expanded:
+                palette = fvs[0][8]
                 key = (palette, material, vis_node, vis_default)
                 if active is None or active["key"] != key:
                     flush()
                     active = start(key, palette, material, vis_node, vis_default)
-                new_count = sum(1 for v in set(tri) if v not in active["map"])
+
+                if mat_ti < len(m_texs):
+                    us_px = _uv_axis_texels([v[3] for v in fvs], tw, rep_s, flp_s)
+                    vs_px = _uv_axis_texels([v[4] for v in fvs], th, rep_t, flp_t)
+                    uv_words = [(((vs_px[k] + ty) & 0xFF) << 8) | ((us_px[k] + tx) & 0xFF) for k in range(len(fvs))]
+                else:
+                    uv_words = [0] * len(fvs)
+
+                vbytes_list = []
+                for k, vt in enumerate(fvs):
+                    vx, vy, vz, u, v, nx_, ny_, nz_, vp, _vflags, _colour = vt
+                    vb = struct.pack(
+                        rcm.VTX_FMT,
+                        max(-32768, min(32767, int(round(vx * scale)))),
+                        max(-32768, min(32767, int(round(vy * scale)))),
+                        max(-32768, min(32767, int(round(vz * scale)))),
+                        vp,
+                        nx_ >> 2, ny_ >> 2, nz_ >> 2, 0,
+                        max(-32768, min(32767, int(round(u * rcm.UV_ONE)))),
+                        max(-32768, min(32767, int(round(v * rcm.UV_ONE)))),
+                    )
+                    vbm = bytearray(vb)
+                    struct.pack_into("<H", vbm, 14, uv_words[k])
+                    vbytes_list.append((bytes(vbm), vp))
+
+                new_count = sum(1 for vb, _ in set(vbytes_list) if vb not in active["map"])
                 if len(active["verts"]) + new_count > rcm.LIMB_VERTS:
                     flush()
                     active = start(key, palette, material, vis_node, vis_default)
                 idx = []
-                for vi in tri:
-                    if vi not in active["map"]:
-                        vx, vy, vz, u, v, nx, ny, nz, vp, _vflags, _colour = model["vertices"][vi]
+                for vb, vp in vbytes_list:
+                    if vb not in active["map"]:
                         if vp != active["palette"]:
                             active["flags"] |= 1
-                        active["map"][vi] = len(active["verts"])
-                        active["verts"].append(vi)
-                        raw_verts.append(bytearray(struct.pack(
-                            rcm.VTX_FMT,
-                            max(-32768, min(32767, int(round(vx * scale)))),
-                            max(-32768, min(32767, int(round(vy * scale)))),
-                            max(-32768, min(32767, int(round(vz * scale)))),
-                            vp,
-                            nx >> 2, ny >> 2, nz >> 2, 0,
-                            max(-32768, min(32767, int(round(u * rcm.UV_ONE)))),
-                            max(-32768, min(32767, int(round(v * rcm.UV_ONE)))),
-                        )))
-                    idx.append(active["map"][vi])
+                        active["map"][vb] = len(active["verts"])
+                        active["verts"].append(vb)
+                        raw_verts.append(bytearray(vb))
+                    idx.append(active["map"][vb])
                 d = idx[3] if kind == 4 else 0
                 raw_faces.append(struct.pack(rcm.FACE_FMT, kind, 0, 0, idx[0], idx[1], idx[2], d))
                 active["faces"].append(1)
         flush()
 
-        m_limbs, m_verts, m_faces = _coalesce_limbs(
-            raw_limbs, raw_verts, raw_faces, m_mats, m_texs, len(m_mats), len(m_texs))
-
-        # Pre-bake wrapped/clamped atlas (u, v) byte pair into MVTX+14 (used by limb_hot.S & boss_ps1.cpp)
-        def _wrap_coord(c: int, size: int, repeat: bool, flip: bool) -> int:
-            if size <= 1:
-                return 0
-            if not repeat:
-                return 0 if c < 0 else (size - 1 if c >= size else c)
-            if flip:
-                p = 2 * size
-                c %= p
-                return (p - 1 - c) if c >= size else c
-            return c % size
-
-        m_verts_mut = [bytearray(v) for v in m_verts]
-        for lb in m_limbs:
-            _pi, l_fv, l_nv, _ff, _nf, l_mat = struct.unpack_from("<HHHHHB", lb, 0)
-            if l_mat >= len(m_mats):
-                continue
-            ti, mflags = struct.unpack_from("<HH", m_mats[l_mat], 0)
-            if ti >= len(m_texs):
-                continue
-            _pg, _fl, _pal, tx, ty, tw, th = struct.unpack_from(rcm.TEX_FMT, m_texs[ti], 0)
-            rep_s, rep_t = bool(mflags & 1), bool(mflags & 2)
-            flp_s, flp_t = bool(mflags & 4), bool(mflags & 8)
-            for vi in range(l_fv, min(l_fv + l_nv, len(m_verts_mut))):
-                u_q11, v_q11 = struct.unpack_from("<hh", m_verts_mut[vi], 16)
-                u0 = (_wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
-                v0 = (_wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
-                struct.pack_into("<H", m_verts_mut[vi], 14, (v0 << 8) | u0)
-        m_verts = [bytes(v) for v in m_verts_mut]
+        m_limbs, m_verts, m_faces = _coalesce_limbs(raw_limbs, raw_verts, raw_faces)
 
         joints += m_joints
         palettes += m_pals
@@ -447,9 +553,9 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
         magic, _ver, kind, _fsz, na, _maxj, _ofsa = struct.unpack_from("<4sHHIHHI", raw, 0)
         if magic != b"DCA1" or kind != 1:
             continue
-        if boss_key == "z73" and (fname.endswith("son.dca") or fname.endswith("blz.dca")):
-            keep = {idx for idx in b7_son_used if idx < na}
-            dani = pack_dani(p, keep, stride=5)
+        if boss_key == "z73" and fname == "narc__player_lz7__son.dca":
+            # Boss 7 shares M06.PAK / BLZ.PAK resident son.dca (ALL 81 anims at stride=2, zero RAM duplication!)
+            continue
         else:
             dani = pack_dani(p, set(range(na)), stride=eff_stride)
         while len(anmb) & 3:
@@ -462,6 +568,9 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
     vist = bytearray()
     visb = bytearray()
     for fname in dcvs:
+        if boss_key == "z73" and fname == "narc__player_lz7__son.dcv":
+            # Boss 7 shares M06.PAK / BLZ.PAK resident son.dcv directly!
+            continue
         p = models_dir / fname
         if not p.exists():
             continue

@@ -31,6 +31,8 @@ void pm1PlayerSetSlotSpeed(int32_t fx12);
 void pm1PlayerStep(DcPlayer *p, int paused);
 void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY);
 void pm1PlayerDrawBoss(const DcPlayer *p);
+void pm1GetPlayerDani(const uint8_t **out, uint32_t *outSz);
+void pm1GetPlayerDvis(const uint8_t **out, uint32_t *outSz);
 bool pm1LoadGmkFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
                       uint8_t *scratch32k, uint32_t *outResEnd);
 void pm1ClearGmk();

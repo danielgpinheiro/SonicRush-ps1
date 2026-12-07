@@ -207,6 +207,38 @@ srLimbDraw:
     lw $a2, 0($t2)              /* sxy2 */
     lbu $t9, 0($s1)             /* n (3 or 4) */
 
+    /* PS1 GPU hardware span guard: keep vertices inside [-350..669] x [-130..369]
+     * so maxX-minX < 1020 (<1024) and maxY-minY < 500 (<512) and GPU never wraps/drops! */
+    sll $v0, $a0, 16
+    sra $v0, $v0, 16
+    addiu $v0, $v0, 350
+    sltiu $v0, $v0, 1020
+    beqz $v0, .Lfnext
+    sra $v0, $a0, 16
+    addiu $v0, $v0, 130
+    sltiu $v0, $v0, 500
+    beqz $v0, .Lfnext
+
+    sll $v0, $a1, 16
+    sra $v0, $v0, 16
+    addiu $v0, $v0, 350
+    sltiu $v0, $v0, 1020
+    beqz $v0, .Lfnext
+    sra $v0, $a1, 16
+    addiu $v0, $v0, 130
+    sltiu $v0, $v0, 500
+    beqz $v0, .Lfnext
+
+    sll $v0, $a2, 16
+    sra $v0, $v0, 16
+    addiu $v0, $v0, 350
+    sltiu $v0, $v0, 1020
+    beqz $v0, .Lfnext
+    sra $v0, $a2, 16
+    addiu $v0, $v0, 130
+    sltiu $v0, $v0, 500
+    beqz $v0, .Lfnext
+
     beqz $s6, .Lnocull
     mtc2 $a0, $12               /* SXY0 */
     mtc2 $a1, $13               /* SXY1 */
@@ -268,9 +300,21 @@ srLimbDraw:
     lhu $t7, 4($t6)             /* sz3 */
     sltiu $v0, $t7, 16
     bnez $v0, .Lfnext
+    lw $t8, 0($t6)              /* sxy3 */
 .Lquad_have_p3:
+    sll $v0, $t8, 16
+    sra $v0, $v0, 16
+    addiu $v0, $v0, 350
+    sltiu $v0, $v0, 1020
+    beqz $v0, .Lfnext
+    sra $v0, $t8, 16
+    addiu $v0, $v0, 130
+    sltiu $v0, $v0, 500
+    beqz $v0, .Lfnext
+
     addu $t3, $t3, $t7          /* sz0 + sz1 + sz2 + sz3 */
-    srl $t3, $t3, 8             /* dz >> 6 (fine depth resolution in 160..860) */
+    lw $v1, 52($s0)             /* zShift (8 for zScale=3; 8+(zScale-3) for high-precision models) */
+    srlv $t3, $t3, $v1          /* fine depth resolution in 160..860 */
     addiu $t3, $t3, 160
     slti $v0, $t3, 861
     bnez $v0, .Lq_b_ok
@@ -279,15 +323,15 @@ srLimbDraw:
     /* Link into ot[b] */
     sll $t3, $t3, 2
     addu $t3, $t3, $s5          /* &ot[b] */
-    lw $t8, 0($t3)              /* oldHead */
+    lw $t7, 0($t3)              /* oldHead */
     lui $v0, 0x00ff
     ori $v0, $v0, 0xffff
-    and $t8, $t8, $v0
+    and $t7, $t7, $v0
     lui $v1, 0x0900             /* 9 words */
-    or $t8, $t8, $v1
-    sw $t8, 0($s3)
-    and $t8, $s3, $v0
-    sw $t8, 0($t3)
+    or $t7, $t7, $v1
+    sw $t7, 0($s3)
+    and $t7, $s3, $v0
+    sw $t7, 0($t3)
 
     /* Emit POLY_FT4 payload (i0, i1, i2, i3 directly — already Z-order!) */
     lui $v0, 0x2c80
@@ -306,9 +350,8 @@ srLimbDraw:
     sw $a2, 24($s3)             /* sxy2 */
     lhu $t7, 6($t2)             /* uv2 */
     sw $t7, 28($s3)
-    lw $t8, 0($t6)              /* sxy3 */
     lhu $t7, 6($t6)             /* uv3 */
-    sw $t8, 32($s3)
+    sw $t8, 32($s3)             /* sxy3 (already in $t8) */
     sw $t7, 36($s3)
     addiu $s3, $s3, 40
     addiu $a3, $a3, 1
@@ -317,7 +360,8 @@ srLimbDraw:
     /* --- Triangle (POLY_FT3, 7 words) --- */
 .Ltri:
     addu $t3, $t3, $t5          /* sz0 + sz1 + sz2 + sz2 */
-    srl $t3, $t3, 8             /* dz >> 6 */
+    lw $v1, 52($s0)             /* zShift */
+    srlv $t3, $t3, $v1
     addiu $t3, $t3, 160
     slti $v0, $t3, 861
     bnez $v0, .Lt_b_ok

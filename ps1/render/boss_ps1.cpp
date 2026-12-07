@@ -11,6 +11,7 @@
 #include "platform/arena.hh"
 #include "platform/cdread.hh"
 #include "render/limb_hot.hh"
+#include "render/pm1.hh"
 
 extern "C" {
 #include "boss/boss_internal.h"
@@ -503,7 +504,7 @@ static bool tryPackGte(uint32_t dst[8], const int32_t mv[12], unsigned shift, in
     const int32_t tx = (tShift >= 0) ? (mv[9] >> tShift) : (mv[9] << -tShift);
     const int32_t ty = -((tShift >= 0) ? (mv[10] >> tShift) : (mv[10] << -tShift));
     const int32_t tz = -((tShift >= 0) ? (mv[11] >> tShift) : (mv[11] << -tShift));
-    if (tz > 48000 || tz < -48000 || tx > 30000 || tx < -30000 || ty > 30000 || ty < -30000)
+    if (tz > 36000 || tz < -36000 || tx > 28000 || tx < -28000 || ty > 28000 || ty < -28000)
         return false;
     dst[0] = (uint32_t)(uint16_t)(int16_t)c00 | ((uint32_t)(uint16_t)(int16_t)c01 << 16);
     dst[1] = (uint32_t)(uint16_t)(int16_t)c02 | ((uint32_t)(uint16_t)(int16_t)c10 << 16);
@@ -546,12 +547,23 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
             if (sz3 < minSz) continue;
             xy3 = s_rec[i3].sxy;
         }
-        /* Reject wild off-screen wraparound from near-plane triangles */
-        auto sane = [](int32_t sxy) {
-            int16_t x = (int16_t)(sxy & 0xFFFF), y = (int16_t)(sxy >> 16);
-            return x > -600 && x < 920 && y > -480 && y < 720;
-        };
-        if (!sane(xy0) || !sane(xy1) || !sane(xy2) || (n == 4 && !sane(xy3))) continue;
+        /* Enforce exact PS1 GPU hardware limits: 11-bit signed coords [-1020..1020] and span < 1020x508. */
+        int16_t x0 = (int16_t)(xy0 & 0xFFFF), y0 = (int16_t)(xy0 >> 16);
+        int16_t x1 = (int16_t)(xy1 & 0xFFFF), y1 = (int16_t)(xy1 >> 16);
+        int16_t x2 = (int16_t)(xy2 & 0xFFFF), y2 = (int16_t)(xy2 >> 16);
+        int16_t minX = x0, maxX = x0, minY = y0, maxY = y0;
+        if (x1 < minX) minX = x1; if (x1 > maxX) maxX = x1;
+        if (y1 < minY) minY = y1; if (y1 > maxY) maxY = y1;
+        if (x2 < minX) minX = x2; if (x2 > maxX) maxX = x2;
+        if (y2 < minY) minY = y2; if (y2 > maxY) maxY = y2;
+        if (n == 4) {
+            int16_t x3 = (int16_t)(xy3 & 0xFFFF), y3 = (int16_t)(xy3 >> 16);
+            if (x3 < minX) minX = x3; if (x3 > maxX) maxX = x3;
+            if (y3 < minY) minY = y3; if (y3 > maxY) maxY = y3;
+        }
+        if (maxX < 0 || minX >= 320 || maxY < 0 || minY >= 240) continue;
+        if (minX < -1020 || maxX > 1020 || minY < -510 || maxY > 510) continue;
+        if ((int)maxX - (int)minX >= 1020 || (int)maxY - (int)minY >= 508) continue;
 
         if (cullMode != 0) {
             int32_t x0 = (int16_t)(xy0 & 0xFFFF), y0 = (int16_t)(xy0 >> 16);
@@ -568,10 +580,13 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
         }
 
         int otz;
+        int32_t avg = (n == 4) ? ((sz0 + sz1 + sz2 + sz3) >> 2) : (((sz0 + sz1 + sz2) * 1365) >> 12);
         if (isSky) {
-            otz = 940;
+            /* Depth-sort multi-layer skyboxes cleanly in OT 900..990 (so skyline/clouds draw in front of sky dome). */
+            otz = 900 + (avg >> 7);
+            if (otz < 900) otz = 900;
+            if (otz > 990) otz = 990;
         } else {
-            int32_t avg = (n == 4) ? ((sz0 + sz1 + sz2 + sz3) >> 2) : (((sz0 + sz1 + sz2) * 1365) >> 12);
             if (zToBaseShift > 0) avg <<= zToBaseShift;
             else if (zToBaseShift < 0) avg >>= -zToBaseShift;
             otz = 160 + (avg >> 6);
@@ -985,6 +1000,27 @@ int boss_res_load_model(BossModelRes *r, const char *file) {
 int boss_res_load_anim(BossAnimRes *r, const char *file) {
     memset(r, 0, sizeof(*r));
     if (!s_pakReady || !file) return -1;
+    /* Boss 7 shares resident M06.PAK / BLZ.PAK son.dca (all 81 anims, stride=2) & son.dcv directly! */
+    if (strcmp(file, "narc__player_lz7__son.dca") == 0) {
+        const uint8_t *p = nullptr; uint32_t sz = 0;
+        sr::pm1GetPlayerDani(&p, &sz);
+        if (p && sz >= 8) {
+            r->bytes = const_cast<uint8_t *>(p);
+            r->loaded = 1;
+            r->count = 1;
+            return 0;
+        }
+    }
+    if (strcmp(file, "narc__player_lz7__son.dcv") == 0) {
+        const uint8_t *p = nullptr; uint32_t sz = 0;
+        sr::pm1GetPlayerDvis(&p, &sz);
+        if (p && sz >= 20) {
+            r->bytes = const_cast<uint8_t *>(p);
+            r->loaded = 1;
+            r->count = 2;
+            return 0;
+        }
+    }
     /* Check packed DANI table (ANMT/ANMB) */
     const Section *at = findSec("ANMT"), *ab = findSec("ANMB");
     if (at && ab) {
@@ -1047,9 +1083,21 @@ void boss_Model_Init(BossModel *s, u32 a) {
 }
 
 void boss_Model_SetResource(BossModel *s, const BossModelRes *res) {
+    const BossModelRes *prev = s->res;
+    const u32 prevNp = (prev && prev->loaded && prev->mdl.hdr && prev->mdl.hdr->num_palette)
+                           ? prev->mdl.hdr->num_palette : 0u;
     s->res = res;
     if (res != NULL && res->loaded && res->mdl.hdr != NULL) {
         const u32 np = res->mdl.hdr->num_palette ? res->mdl.hdr->num_palette : 1u;
+        if (s->palette && prevNp > 0 && prevNp < np) {
+            /* Switching to a model with MORE palette slots (e.g. Boss 7 blz_spin -> blz): recycle old buffer! */
+            if (s_w && s_w->palFreeN < 48u) {
+                s_w->palFree[s_w->palFreeN].ptr = s->palette;
+                s_w->palFree[s_w->palFreeN].cap = (uint16_t)prevNp;
+                s_w->palFreeN++;
+            }
+            s->palette = NULL;
+        }
         if (!s->palette) {
             if (s_w) {
                 for (uint32_t i = 0; i < s_w->palFreeN; i++) {
@@ -1146,14 +1194,14 @@ void boss_Model_SetAnimation(BossModel *o, u32 slot, const BossAnimRes *res, u32
 
 void boss_Model_Animate(BossModel *s) {
     if (s->type != 0) return;
-    fx32 d = 0;
     for (u32 i = 0; i < 5; i++) {
+        fx32 d = 0;
         s->flags[i] &= ~2;
         if ((s->flags[i] & 0x40) && s->anm2[i] != NULL) {
             if (!(s->flags[i] & 0x80)) {
-                d = FX_Mul(s->blendSpeed, s->blendSpeeds[i]);
-                s->anm[i]->ratio += d;
-                s->anm2[i]->ratio -= d;
+                const fx32 bd = FX_Mul(s->blendSpeed, s->blendSpeeds[i]);
+                s->anm[i]->ratio += bd;
+                s->anm2[i]->ratio -= bd;
             }
             if (s->anm2[i]->ratio <= 0) {
                 s->anm[i]->ratio = 0x1000;
@@ -1354,12 +1402,15 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     readDcmMtxFx(mtx ? mtx : &m->mdl_mtx, mdl12);
     mtx43MulQ12(mv12, mdl12, V12);
 
-    const bool isSky = (m == &data_ov000_0236a444.unkE0);
+    const bool isSky = (m == &data_ov000_0236a444.unkE0) ||
+                       (mh.shift == 14 && (m->scale[0] >= 0x40000 || m->scale[1] >= 0x40000));
     const unsigned np = mh.np > 64 ? 64 : (mh.np ? mh.np : 1u);
 
-    /* Compute per-palette final view matrices and pick highest safe zScaleBits <= kBossZScaleBits */
+    /* Compute per-palette final view matrices and pick highest safe zScale so high-shift models
+     * (shift=9..14: bosses, Blaze, Super Sonic, effects) keep full 10-12 bit GTE rotation precision! */
     int32_t (*s_palMv)[12] = s_w->palMv;
-    const int initZScale = isSky ? 1 : kBossZScaleBits;
+    int initZScale = isSky ? 1 : ((mh.shift > 5) ? (int)(mh.shift - 2) : kBossZScaleBits);
+    if (!isSky && initZScale > 8) initZScale = 8;
     int zScale = initZScale;
     for (unsigned p = 0; p < np; p++) {
         if (pal) {
@@ -1386,7 +1437,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     write<Register::ZSF4>(1);
 
     const uint8_t blink = s_hurtBlink[mi];
-    const bool fastAsm = (!isSky && zScale == kBossZScaleBits);
+    const bool fastAsm = (!isSky && zScale >= kBossZScaleBits);
 
     ChainFast cf;
     chainFastBegin(cf);
@@ -1397,6 +1448,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     da.cap   = cf.cap;
     da.prims = 0;
     da.words = 0;
+    da.zShift = (uint32_t)(8 + (zScale - kBossZScaleBits));
 
     uint32_t lastPi = 0xFFFFFFFFu;
     int totalDrawn = 0;

@@ -1105,8 +1105,8 @@ bool coreDraw() {
         return true;
     }
     if (s_isBoss) {
-        /* Emit HUD, rings, and 3D player first (OT bucket sorting guarantees exact depth order,
-         * and prevents peak multi-model explosion frames from ever starving HUD or Sonic!). */
+        /* Update boss 3D camera FIRST so rings, 3D Sonic, and 3D boss share the exact same frame's camera! */
+        bossCamUpdate();
         uint16_t t0 = lines();
         if (s_hasUi) ps1UiDraw(s_screenFlash);
         uint16_t t1 = lines();
