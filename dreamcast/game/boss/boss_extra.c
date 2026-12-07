@@ -341,6 +341,17 @@ void ExtraBoss_LoadModelPalettes(u32 names, u32 idx, u32 slots, s32 n) {
     s_pal_state[1] = idx;
     s_pal_state[2] = (u32)n;
     (void)slots;
+#ifdef BOSS_PS1_HW
+    {
+        const u32 *nm = EX_DATA(names, const u32 *);
+        const u16 *fi = EX_DATA(idx, const u16 *);
+        s32 i;
+        if (nm != NULL && fi != NULL) {
+            for (i = 0; i < n; i++)
+                boss_ps1_set_palette(NULL, ex_rom_str(nm[i]), fi[i]);
+        }
+    }
+#endif
 }
 
 /* ----------------------------------------------------------- brightness */

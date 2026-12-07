@@ -730,6 +730,27 @@ def main():
         for ii, im in enumerate(imgs):
             all_pack_jobs.append((im["h"], im["w"], ridx, ii))
 
+    if is_boss:
+        # Boss NaviB panel background (UI_RES_NAVI image 0: 105x56 gray BOSS box for Tails/Sonic & Cream/Blaze)
+        ui_res_root = ui_root / "res"
+        for nid in ("navi_t_eng", "navi_c_eng"):
+            ndir = ui_res_root / nid
+            if not (ndir / "frames.bin").exists():
+                continue
+            fb, imgs, pals_ps1, anim_pal = load_bac_images(ndir)
+            vfs_files[f"ui/res/{nid}/frames.bin"] = fb
+            # Pack ONLY image 0 (105x56 gray BOSS health box); omit balloon/messages so no empty balloon draws
+            trimmed = []
+            for ii, im in enumerate(imgs):
+                if ii == 0:
+                    trimmed.append(im)
+                else:
+                    trimmed.append({"w": 0, "h": 0, "indices": [], "clut": [0] * 16})
+            ridx = len(loaded_bacs)
+            loaded_bacs.append((nid, trimmed, pals_ps1, anim_pal))
+            for ii, im in enumerate(trimmed):
+                all_pack_jobs.append((im["h"], im["w"], ridx, ii))
+
     all_pack_jobs.sort(key=lambda t: (-t[0], -t[1], t[2], t[3]))
     placed_map: dict[tuple[int, int], tuple[int, int, int]] = {}
     for _h, _w, ridx, ii in all_pack_jobs:

@@ -468,52 +468,62 @@ void evalDaniLocalPose(int animId, int frameInt) {
         const int32_t *je32 = reinterpret_cast<const int32_t *>(je);
         const int parent = *(const int16_t *)je;
         int32_t t[3], r[9], sc[3];
-        unsigned tm = 0, rm = 0, sm = 0;
+        unsigned tm = 0, rm = 0, sm = 0, tShift = 1, sShift = 0;
         uint32_t to = 0, ro = 0, so = 0;
         if (chBase && j < aJoints) {
             const uint8_t *ch = chBase + j * 16;
             tm = ch[0]; rm = ch[1]; sm = ch[2];
+            tShift = (unsigned)(ch[3] & 0x0Fu) + 1u;
+            sShift = (unsigned)((ch[3] >> 4) & 0x0Fu);
             to = le32(ch + 4); ro = le32(ch + 8); so = le32(ch + 12);
         }
-        /* Translation (Q11 -> Q12) */
+        /* Translation (adaptive Q(12-tShift) -> Q12) */
         if (tm == 0) { t[0] = je32[1]; t[1] = je32[2]; t[2] = je32[3]; }
         else if (tm == 1) { t[0] = t[1] = t[2] = 0; }
         else if (tm == 2 || !interp) {
             const int16_t *p = reinterpret_cast<const int16_t *>(pool + to + (tm == 3 ? s0 : 0) * 6);
-            t[0] = (int32_t)p[0] << 1;
-            t[1] = (int32_t)p[1] << 1;
-            t[2] = (int32_t)p[2] << 1;
+            t[0] = (int32_t)p[0] << tShift;
+            t[1] = (int32_t)p[1] << tShift;
+            t[2] = (int32_t)p[2] << tShift;
         } else if (tQ12 == 2048) {
             const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6);
             const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6);
-            t[0] = (int32_t)p0[0] + (int32_t)p1[0];
-            t[1] = (int32_t)p0[1] + (int32_t)p1[1];
-            t[2] = (int32_t)p0[2] + (int32_t)p1[2];
+            t[0] = ((int32_t)p0[0] + (int32_t)p1[0]) << (tShift - 1u);
+            t[1] = ((int32_t)p0[1] + (int32_t)p1[1]) << (tShift - 1u);
+            t[2] = ((int32_t)p0[2] + (int32_t)p1[2]) << (tShift - 1u);
         } else {
             const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6);
             const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6);
-            t[0] = ((int32_t)p0[0] << 1) + ((((int32_t)p1[0] - (int32_t)p0[0]) * tQ12) >> 11);
-            t[1] = ((int32_t)p0[1] << 1) + ((((int32_t)p1[1] - (int32_t)p0[1]) * tQ12) >> 11);
-            t[2] = ((int32_t)p0[2] << 1) + ((((int32_t)p1[2] - (int32_t)p0[2]) * tQ12) >> 11);
+            const int32_t a0 = (int32_t)p0[0] << tShift, b0 = (int32_t)p1[0] << tShift;
+            const int32_t a1 = (int32_t)p0[1] << tShift, b1 = (int32_t)p1[1] << tShift;
+            const int32_t a2 = (int32_t)p0[2] << tShift, b2 = (int32_t)p1[2] << tShift;
+            t[0] = a0 + (int32_t)(((int64_t)(b0 - a0) * tQ12) >> 12);
+            t[1] = a1 + (int32_t)(((int64_t)(b1 - a1) * tQ12) >> 12);
+            t[2] = a2 + (int32_t)(((int64_t)(b2 - a2) * tQ12) >> 12);
         }
-        /* Scale (Q12) */
+        /* Scale (adaptive Q(12-sShift) -> Q12) */
         if (sm == 0) { sc[0] = je32[13]; sc[1] = je32[14]; sc[2] = je32[15]; }
         else if (sm == 1) { sc[0] = sc[1] = sc[2] = 4096; }
         else if (sm == 2 || !interp) {
             const int16_t *p = reinterpret_cast<const int16_t *>(pool + so + (sm == 3 ? s0 : 0) * 6);
-            sc[0] = p[0]; sc[1] = p[1]; sc[2] = p[2];
+            sc[0] = (int32_t)p[0] << sShift;
+            sc[1] = (int32_t)p[1] << sShift;
+            sc[2] = (int32_t)p[2] << sShift;
         } else if (tQ12 == 2048) {
             const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6);
             const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6);
-            sc[0] = ((int32_t)p0[0] + (int32_t)p1[0]) >> 1;
-            sc[1] = ((int32_t)p0[1] + (int32_t)p1[1]) >> 1;
-            sc[2] = ((int32_t)p0[2] + (int32_t)p1[2]) >> 1;
+            sc[0] = (((int32_t)p0[0] + (int32_t)p1[0]) << sShift) >> 1;
+            sc[1] = (((int32_t)p0[1] + (int32_t)p1[1]) << sShift) >> 1;
+            sc[2] = (((int32_t)p0[2] + (int32_t)p1[2]) << sShift) >> 1;
         } else {
             const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6);
             const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6);
-            sc[0] = (int32_t)p0[0] + ((((int32_t)p1[0] - (int32_t)p0[0]) * tQ12) >> 12);
-            sc[1] = (int32_t)p0[1] + ((((int32_t)p1[1] - (int32_t)p0[1]) * tQ12) >> 12);
-            sc[2] = (int32_t)p0[2] + ((((int32_t)p1[2] - (int32_t)p0[2]) * tQ12) >> 12);
+            const int32_t a0 = (int32_t)p0[0] << sShift, b0 = (int32_t)p1[0] << sShift;
+            const int32_t a1 = (int32_t)p0[1] << sShift, b1 = (int32_t)p1[1] << sShift;
+            const int32_t a2 = (int32_t)p0[2] << sShift, b2 = (int32_t)p1[2] << sShift;
+            sc[0] = a0 + (int32_t)(((int64_t)(b0 - a0) * tQ12) >> 12);
+            sc[1] = a1 + (int32_t)(((int64_t)(b1 - a1) * tQ12) >> 12);
+            sc[2] = a2 + (int32_t)(((int64_t)(b2 - a2) * tQ12) >> 12);
         }
         /* Rotation (Q14 unit quaternion (w, x, y, z) -> Q12 3x3 rows) */
         if (rm == 0) { for (int k = 0; k < 9; k++) r[k] = je32[4 + k]; }
@@ -616,6 +626,7 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
     da.prims = 0;
     da.words = 0;
     da.zShift = asmZShift;
+    da.tintRgb = 0x00808080u;
 #endif
     uint32_t lastPi = 0xffffffffu;
     const bool hidePlayerAlts = !s_useVisBits && (s_h.nj == 36 && s_h.np >= 18 && s_h.np <= 24);
@@ -1160,9 +1171,14 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
     int32_t rot[9], trans[3];
     s32 bt[3], br[9];
     if (boss_player_model(bt, br)) {
-        /* Circular arenas (Boss 2/3/4) & BossF HandRide: ry(0x4000) * br, then PM_OFS_Y = -16 along row 1 */
-        int32_t ry[9] = { 0, 0, -4096,  0, 4096, 0,  4096, 0, 0 };
-        mul3x3(rot, ry, br);
+        /* Circular arenas (Boss 2/3/4, arena_len > 0): boss already baked facing (0x4000/0xc000) + ang into br.
+         * BossF HandRide (arena_len == 0): boss_final.c subtracted 0x4000, so pre-multiply ry(0x4000) * br. */
+        if (bossArenaIsCircular()) {
+            memcpy(rot, br, sizeof(rot));
+        } else {
+            int32_t ry[9] = { 0, 0, -4096,  0, 4096, 0,  4096, 0, 0 };
+            mul3x3(rot, ry, br);
+        }
         trans[0] = bt[0] + ((-16 * rot[3]));
         trans[1] = bt[1] + ((-16 * rot[4]));
         trans[2] = bt[2] + ((-16 * rot[5]));

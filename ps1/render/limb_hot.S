@@ -207,38 +207,6 @@ srLimbDraw:
     lw $a2, 0($t2)              /* sxy2 */
     lbu $t9, 0($s1)             /* n (3 or 4) */
 
-    /* PS1 GPU hardware span guard: keep vertices inside [-350..669] x [-130..369]
-     * so maxX-minX < 1020 (<1024) and maxY-minY < 500 (<512) and GPU never wraps/drops! */
-    sll $v0, $a0, 16
-    sra $v0, $v0, 16
-    addiu $v0, $v0, 350
-    sltiu $v0, $v0, 1020
-    beqz $v0, .Lfnext
-    sra $v0, $a0, 16
-    addiu $v0, $v0, 130
-    sltiu $v0, $v0, 500
-    beqz $v0, .Lfnext
-
-    sll $v0, $a1, 16
-    sra $v0, $v0, 16
-    addiu $v0, $v0, 350
-    sltiu $v0, $v0, 1020
-    beqz $v0, .Lfnext
-    sra $v0, $a1, 16
-    addiu $v0, $v0, 130
-    sltiu $v0, $v0, 500
-    beqz $v0, .Lfnext
-
-    sll $v0, $a2, 16
-    sra $v0, $v0, 16
-    addiu $v0, $v0, 350
-    sltiu $v0, $v0, 1020
-    beqz $v0, .Lfnext
-    sra $v0, $a2, 16
-    addiu $v0, $v0, 130
-    sltiu $v0, $v0, 500
-    beqz $v0, .Lfnext
-
     beqz $s6, .Lnocull
     mtc2 $a0, $12               /* SXY0 */
     mtc2 $a1, $13               /* SXY1 */
@@ -302,17 +270,95 @@ srLimbDraw:
     bnez $v0, .Lfnext
     lw $t8, 0($t6)              /* sxy3 */
 .Lquad_have_p3:
-    sll $v0, $t8, 16
-    sra $v0, $v0, 16
-    addiu $v0, $v0, 350
-    sltiu $v0, $v0, 1020
-    beqz $v0, .Lfnext
-    sra $v0, $t8, 16
-    addiu $v0, $v0, 130
-    sltiu $v0, $v0, 500
-    beqz $v0, .Lfnext
+    addu $t3, $t3, $t7          /* sz0 + sz1 + sz2 + sz3 (frees $t4, $t5, $t7, $t9) */
 
-    addu $t3, $t3, $t7          /* sz0 + sz1 + sz2 + sz3 */
+    /* Exact PS1 GPU bounds + screen cull + span guard for quad (a0, a1, a2, t8):
+     * x in [-1020..1020], y in [-510..510], maxX-minX < 1020, maxY-minY < 508,
+     * and overlaps [0..319] x [0..239]. Never drops valid large floor quads! */
+    sll $t4, $a0, 16
+    sra $t4, $t4, 16            /* minX = x0 */
+    move $t5, $t4               /* maxX = x0 */
+    sll $v0, $a1, 16
+    sra $v0, $v0, 16            /* x1 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Lqx1a
+    move $t4, $v0
+.Lqx1a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Lqx1b
+    move $t5, $v0
+.Lqx1b:
+    sll $v0, $a2, 16
+    sra $v0, $v0, 16            /* x2 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Lqx2a
+    move $t4, $v0
+.Lqx2a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Lqx2b
+    move $t5, $v0
+.Lqx2b:
+    sll $v0, $t8, 16
+    sra $v0, $v0, 16            /* x3 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Lqx3a
+    move $t4, $v0
+.Lqx3a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Lqx3b
+    move $t5, $v0
+.Lqx3b:
+    bltz $t5, .Lfnext           /* maxX < 0 */
+    slti $v0, $t4, 320
+    beqz $v0, .Lfnext           /* minX >= 320 */
+    addiu $v0, $t4, 1020
+    bltz $v0, .Lfnext           /* minX < -1020 */
+    slti $v0, $t5, 1021
+    beqz $v0, .Lfnext           /* maxX > 1020 */
+    subu $v0, $t5, $t4
+    sltiu $v0, $v0, 1020
+    beqz $v0, .Lfnext           /* maxX - minX >= 1020 */
+
+    sra $t4, $a0, 16            /* minY = y0 */
+    move $t5, $t4               /* maxY = y0 */
+    sra $v0, $a1, 16            /* y1 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Lqy1a
+    move $t4, $v0
+.Lqy1a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Lqy1b
+    move $t5, $v0
+.Lqy1b:
+    sra $v0, $a2, 16            /* y2 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Lqy2a
+    move $t4, $v0
+.Lqy2a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Lqy2b
+    move $t5, $v0
+.Lqy2b:
+    sra $v0, $t8, 16            /* y3 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Lqy3a
+    move $t4, $v0
+.Lqy3a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Lqy3b
+    move $t5, $v0
+.Lqy3b:
+    bltz $t5, .Lfnext           /* maxY < 0 */
+    slti $v0, $t4, 240
+    beqz $v0, .Lfnext           /* minY >= 240 */
+    addiu $v0, $t4, 510
+    bltz $v0, .Lfnext           /* minY < -510 */
+    slti $v0, $t5, 511
+    beqz $v0, .Lfnext           /* maxY > 510 */
+    subu $v0, $t5, $t4
+    sltiu $v0, $v0, 508
+    beqz $v0, .Lfnext           /* maxY - minY >= 508 */
+
     lw $v1, 52($s0)             /* zShift (8 for zScale=3; 8+(zScale-3) for high-precision models) */
     srlv $t3, $t3, $v1          /* fine depth resolution in 160..860 */
     addiu $t3, $t3, 160
@@ -334,8 +380,9 @@ srLimbDraw:
     sw $t7, 0($t3)
 
     /* Emit POLY_FT4 payload (i0, i1, i2, i3 directly — already Z-order!) */
-    lui $v0, 0x2c80
-    ori $v0, $v0, 0x8080
+    lw $v0, 56($s0)             /* tintRgb (0x00BBGGRR, default 0x00808080) */
+    lui $v1, 0x2c00
+    or $v0, $v0, $v1
     sw $v0, 4($s3)
     sw $a0, 8($s3)              /* sxy0 */
     lhu $t7, 6($t0)             /* uv0 */
@@ -359,7 +406,74 @@ srLimbDraw:
 
     /* --- Triangle (POLY_FT3, 7 words) --- */
 .Ltri:
-    addu $t3, $t3, $t5          /* sz0 + sz1 + sz2 + sz2 */
+    addu $t3, $t3, $t5          /* sz0 + sz1 + sz2 + sz2 (frees $t4, $t5, $t6, $t7, $t8) */
+
+    /* Exact PS1 GPU bounds + screen cull + span guard for triangle (a0, a1, a2) */
+    sll $t4, $a0, 16
+    sra $t4, $t4, 16            /* minX = x0 */
+    move $t5, $t4               /* maxX = x0 */
+    sll $v0, $a1, 16
+    sra $v0, $v0, 16            /* x1 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Ltx1a
+    move $t4, $v0
+.Ltx1a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Ltx1b
+    move $t5, $v0
+.Ltx1b:
+    sll $v0, $a2, 16
+    sra $v0, $v0, 16            /* x2 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Ltx2a
+    move $t4, $v0
+.Ltx2a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Ltx2b
+    move $t5, $v0
+.Ltx2b:
+    bltz $t5, .Lfnext
+    slti $v0, $t4, 320
+    beqz $v0, .Lfnext
+    addiu $v0, $t4, 1020
+    bltz $v0, .Lfnext
+    slti $v0, $t5, 1021
+    beqz $v0, .Lfnext
+    subu $v0, $t5, $t4
+    sltiu $v0, $v0, 1020
+    beqz $v0, .Lfnext
+
+    sra $t4, $a0, 16            /* minY = y0 */
+    move $t5, $t4               /* maxY = y0 */
+    sra $v0, $a1, 16            /* y1 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Lty1a
+    move $t4, $v0
+.Lty1a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Lty1b
+    move $t5, $v0
+.Lty1b:
+    sra $v0, $a2, 16            /* y2 */
+    slt $v1, $v0, $t4
+    beqz $v1, .Lty2a
+    move $t4, $v0
+.Lty2a:
+    slt $v1, $t5, $v0
+    beqz $v1, .Lty2b
+    move $t5, $v0
+.Lty2b:
+    bltz $t5, .Lfnext
+    slti $v0, $t4, 240
+    beqz $v0, .Lfnext
+    addiu $v0, $t4, 510
+    bltz $v0, .Lfnext
+    slti $v0, $t5, 511
+    beqz $v0, .Lfnext
+    subu $v0, $t5, $t4
+    sltiu $v0, $v0, 508
+    beqz $v0, .Lfnext
+
     lw $v1, 52($s0)             /* zShift */
     srlv $t3, $t3, $v1
     addiu $t3, $t3, 160
@@ -379,8 +493,9 @@ srLimbDraw:
     and $t8, $s3, $v0
     sw $t8, 0($t3)
 
-    lui $v0, 0x2480
-    ori $v0, $v0, 0x8080
+    lw $v0, 56($s0)             /* tintRgb (0x00BBGGRR) */
+    lui $v1, 0x2400
+    or $v0, $v0, $v1
     sw $v0, 4($s3)
     sw $a0, 8($s3)
     lhu $t7, 6($t0)

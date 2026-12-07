@@ -18,6 +18,7 @@ struct SrLimbDrawArgs {
     uint32_t prims;       /* +44 (in/out) */
     uint32_t words;       /* +48 (in/out) */
     uint32_t zShift;      /* +52: right-shift on sum-of-4 SZ (8 for zScale=3; 8+(zScale-3) for higher precision) */
+    uint32_t tintRgb;     /* +56: 0x00BBGGRR modulation color (0x00808080 = neutral 1.0x) */
 };
 
 extern "C" {

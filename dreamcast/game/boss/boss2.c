@@ -263,11 +263,20 @@ static void Boss2WaterLight_Main_RestoreColors(void);
  * boss02_0x_pl palettes into the model's texture palette slots.  The .dcm
  * textures are pre-decoded, so only the selection is kept (BOSSES.md). */
 static void Boss_LoadModelPalettes(int model, const u32 *names, const u16 *idx, const u16 *slots, u16 n) {
-    (void)names;
     (void)slots;
-    (void)n;
-    if (model >= 0 && model < 11 && idx != NULL)
+    if (model >= 0 && model < 11 && idx != NULL) {
         s_pal[model] = idx[0];
+#ifdef BOSS_PS1_HW
+        if (names != NULL) {
+            u16 i;
+            for (i = 0; i < n; i++)
+                boss_ps1_set_palette(&gBossStage2Models[model], BOSS_DATA(names[i], const char *), idx[i]);
+        }
+#else
+        (void)names;
+        (void)n;
+#endif
+    }
 }
 
 /* NNS_G3dGlbLightColor / NNS_G3dGlbLightVector for lights 0..2 */

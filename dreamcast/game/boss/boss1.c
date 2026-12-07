@@ -276,10 +276,26 @@ static void Boss1_SetPartAnimation(BossModel *a, const BossAnimRes *b, s32 c, s3
 static void Boss1_SetPalettes(s32 idx, s32 flag) {
     (void)idx;
     s_pal_hurt = flag;
+#ifdef BOSS_PS1_HW
+    {
+        static const char *const hamNames[4]  = { "boss01_00_pl", "boss01_01_pl", "boss01_05_pl", "boss01_06_pl" };
+        static const char *const neckNames[4] = { "boss01_01_pl", "boss01_02_pl", "boss01_03_pl", "boss01_04_pl" };
+        const u16 base = (g_dcp_world.zone == 4) ? 18u : 17u; /* z53_act vs z13_act NARC 1pd start index */
+        int i;
+        for (i = 0; i < 4; i++) {
+            boss_ps1_set_palette(&data_ov000_02369ad0[2], hamNames[i], flag ? (u16)(base + i) : 0u);
+            boss_ps1_set_palette(&data_ov000_02369ad0[1], neckNames[i], flag ? (u16)(base + 4u + i) : 0u);
+        }
+    }
+#endif
 }
 static void Boss1_SetFlashPalette(s32 idx, s32 flag) {
     (void)idx;
     s_pal_flash = flag;
+#ifdef BOSS_PS1_HW
+    boss_ps1_set_palette(&data_ov000_02369ad0[2], "boss01_06_pl",
+                         flag ? (u16)((g_dcp_world.zone == 4) ? 26u : 25u) : 0u);
+#endif
 }
 
 /* Boss1_UpdateCameraShake (copied) */

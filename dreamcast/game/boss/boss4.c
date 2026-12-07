@@ -268,11 +268,20 @@ static void Player_Action_AttackBounceVel(DcPlayer *w, s32 v) {
 
 /* Boss_LoadModelPalettes: selection state only (pre-decoded textures) */
 static void Boss_LoadModelPalettes(int model, const u32 *names, const u16 *idx, const u16 *slots, u16 n) {
-    (void)names;
     (void)slots;
-    (void)n;
-    if (model >= 0 && model < 7 && idx != NULL)
+    if (model >= 0 && model < 7 && idx != NULL) {
         s_pal[model] = idx[0];
+#ifdef BOSS_PS1_HW
+        if (names != NULL) {
+            u16 i;
+            for (i = 0; i < n; i++)
+                boss_ps1_set_palette(&data_ov000_02369b30[model], BOSS_DATA(names[i], const char *), idx[i]);
+        }
+#else
+        (void)names;
+        (void)n;
+#endif
+    }
 }
 
 #define DECL(f) static void f(void *p);

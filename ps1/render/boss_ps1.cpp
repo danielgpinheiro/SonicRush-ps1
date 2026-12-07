@@ -27,6 +27,7 @@ using namespace psyqo::GTE;
 constexpr uint32_t kPageBytes = 32768;
 constexpr uint32_t kClutBytes = 32;
 constexpr unsigned kMaxBossModels = 48;
+constexpr unsigned kMaxMatOvr = 40;
 constexpr unsigned kMaxBossPages = 12;
 constexpr unsigned kMaxBossCluts = 138;
 constexpr uint16_t kMfCullBack = 0x100u, kMfCullFront = 0x200u, kMfTrans = 0x10u;
@@ -43,12 +44,15 @@ struct LocalJnt { int32_t t[3]; int32_t r[9]; int32_t s[3]; };
 
 struct PalFree { dcm_mtx_t *ptr; uint16_t cap; };
 
-/* Boss-lifetime work scratch (~24 KiB), allocated in OverlaySlot/PackArena only during boss fights
+/* Boss-lifetime work scratch (~28 KiB), allocated in OverlaySlot/PackArena only during boss fights
  * (zero .bss penalty on normal acts!). */
 struct BossPs1Work {
     MdlHeader mdls[kMaxBossModels];
     dcm_header_t fakeHdr[kMaxBossModels];
     uint8_t hurtBlink[kMaxBossModels];
+    uint32_t modelTint[kMaxBossModels];
+    uint16_t matClutOvr[kMaxBossModels][kMaxMatOvr];
+    const BossModel *worldOwner;
     PalFree palFree[48];
     uint32_t palFreeN;
     LocalJnt locA[64], locB[64];
@@ -269,40 +273,42 @@ static void sampleDani(const uint8_t *dani, int animIdx, int frameInt, unsigned 
     for (unsigned j = 0; j < lim; j++) {
         const uint8_t *ch = chBase + j * 16u;
         const unsigned tm = ch[0], rm = ch[1], sm = ch[2];
+        const unsigned tShift = (unsigned)(ch[3] & 0x0Fu) + 1u;
+        const unsigned sShift = (unsigned)((ch[3] >> 4) & 0x0Fu);
         const uint32_t to = le32(ch + 4);
         const uint32_t ro = le32(ch + 8);
         const uint32_t so = le32(ch + 12);
 
-        /* Translation: Q11 int16[3] -> Q12 int32[3] */
+        /* Translation: adaptive Q(12-tShift) int16[3] -> Q12 int32[3] */
         if (tm == 1u) {
             dst[j].t[0] = dst[j].t[1] = dst[j].t[2] = 0;
         } else if (tm == 2u || (tm == 3u && !interp)) {
             const int16_t *p = reinterpret_cast<const int16_t *>(pool + to + (tm == 3u ? s0 : 0u) * 6u);
-            dst[j].t[0] = (int32_t)p[0] << 1;
-            dst[j].t[1] = (int32_t)p[1] << 1;
-            dst[j].t[2] = (int32_t)p[2] << 1;
+            dst[j].t[0] = (int32_t)p[0] << tShift;
+            dst[j].t[1] = (int32_t)p[1] << tShift;
+            dst[j].t[2] = (int32_t)p[2] << tShift;
         } else if (tm == 3u) {
             const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6u);
             const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6u);
-            dst[j].t[0] = (((int32_t)p0[0] * wa + (int32_t)p1[0] * wb) << 1) / sp;
-            dst[j].t[1] = (((int32_t)p0[1] * wa + (int32_t)p1[1] * wb) << 1) / sp;
-            dst[j].t[2] = (((int32_t)p0[2] * wa + (int32_t)p1[2] * wb) << 1) / sp;
+            dst[j].t[0] = (((int32_t)p0[0] * wa + (int32_t)p1[0] * wb) << tShift) / sp;
+            dst[j].t[1] = (((int32_t)p0[1] * wa + (int32_t)p1[1] * wb) << tShift) / sp;
+            dst[j].t[2] = (((int32_t)p0[2] * wa + (int32_t)p1[2] * wb) << tShift) / sp;
         }
 
-        /* Scale: Q12 int16[3] */
+        /* Scale: adaptive Q(12-sShift) int16[3] -> Q12 int32[3] */
         if (sm == 1u) {
             dst[j].s[0] = dst[j].s[1] = dst[j].s[2] = 4096;
         } else if (sm == 2u || (sm == 3u && !interp)) {
             const int16_t *p = reinterpret_cast<const int16_t *>(pool + so + (sm == 3u ? s0 : 0u) * 6u);
-            dst[j].s[0] = p[0];
-            dst[j].s[1] = p[1];
-            dst[j].s[2] = p[2];
+            dst[j].s[0] = (int32_t)p[0] << sShift;
+            dst[j].s[1] = (int32_t)p[1] << sShift;
+            dst[j].s[2] = (int32_t)p[2] << sShift;
         } else if (sm == 3u) {
             const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6u);
             const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6u);
-            dst[j].s[0] = ((int32_t)p0[0] * wa + (int32_t)p1[0] * wb) / sp;
-            dst[j].s[1] = ((int32_t)p0[1] * wa + (int32_t)p1[1] * wb) / sp;
-            dst[j].s[2] = ((int32_t)p0[2] * wa + (int32_t)p1[2] * wb) / sp;
+            dst[j].s[0] = (((int32_t)p0[0] * wa + (int32_t)p1[0] * wb) << sShift) / sp;
+            dst[j].s[1] = (((int32_t)p0[1] * wa + (int32_t)p1[1] * wb) << sShift) / sp;
+            dst[j].s[2] = (((int32_t)p0[2] * wa + (int32_t)p1[2] * wb) << sShift) / sp;
         }
 
         /* Rotation: rm=1 identity, rm=2/3 Q14 unit quat (w,x,y,z), rm=4/5 Q12 3x3 row matrix */
@@ -367,10 +373,9 @@ static void blendLocalsQ12(LocalJnt *a, const LocalJnt *b, unsigned nj, fx32 ra,
     }
 }
 
-/* Build s_world[0..nj-1] (Si3d scaling rule) and write palette matrices into outPal[0..np-1] (integer Q12 fx32). */
+/* Build s_world[0..nj-1] (Si3d scaling rule) and optionally write palette matrices into outPal[0..np-1]. */
 __attribute__((optimize("O2")))
 static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
-    if (!outPal) return;
     const Section *jnt = findSec("MJNT");
     const Section *pal = findSec("MPAL");
     const MdlHeader &mh = s_mdls[mi];
@@ -521,15 +526,16 @@ static bool tryPackGte(uint32_t dst[8], const int32_t mv[12], unsigned shift, in
 __attribute__((optimize("O2")))
 static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigned nv, unsigned nf,
                              uint32_t pageHi, uint32_t clutHi, unsigned cullMode,
-                             bool isTrans, bool untextured, uint32_t flatBgr,
+                             bool isTrans, bool untextured, uint32_t flatBgr, uint32_t tintRgb,
                              int zScaleBits, bool isSky, bool preTransformed = false) {
     if (nv > 64) nv = 64;
     if (!preTransformed)
         srLimbTransform(s_rec, verts, nv);
     int drawn = 0;
     const int zToBaseShift = kBossZScaleBits - zScaleBits;
-    const uint32_t cmdTri = untextured ? (isTrans ? 0x22000000u : 0x20000000u) : (isTrans ? 0x26808080u : 0x24808080u);
-    const uint32_t cmdQud = untextured ? (isTrans ? 0x2A000000u : 0x28000000u) : (isTrans ? 0x2E808080u : 0x2C808080u);
+    const uint32_t rgb = tintRgb & 0x00FFFFFFu;
+    const uint32_t cmdTri = untextured ? (isTrans ? 0x22000000u : 0x20000000u) : ((isTrans ? 0x26000000u : 0x24000000u) | rgb);
+    const uint32_t cmdQud = untextured ? (isTrans ? 0x2A000000u : 0x28000000u) : ((isTrans ? 0x2E000000u : 0x2C000000u) | rgb);
     const uint32_t colWord = untextured ? (cmdTri | (flatBgr & 0xFFFFFFu)) : cmdTri;
     const uint32_t colWordQ = untextured ? (cmdQud | (flatBgr & 0xFFFFFFu)) : cmdQud;
 
@@ -670,6 +676,11 @@ bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint3
     if (!g_ps1GPU || !resBuf || !scratch32k || pakSize < 2048) return false;
     if (!s_w && !bossPakAllocWork()) return false;
     memset(s_w, 0, sizeof(BossPs1Work));
+    for (unsigned mi = 0; mi < kMaxBossModels; mi++) {
+        s_w->modelTint[mi] = 0x00808080u;
+        for (unsigned k = 0; k < kMaxMatOvr; k++)
+            s_w->matClutOvr[mi][k] = 0xFFFFu;
+    }
     if (!sr_cdReadBlocking(pakLba, 1, scratch32k)) return false;
     if (scratch32k[0] != 'R' || scratch32k[1] != 'P' || scratch32k[2] != 'A' || scratch32k[3] != 'K')
         return false;
@@ -862,6 +873,10 @@ void bossCamGet(int32_t viewRot[9], int32_t eyeFx[3], int *outH, int *outOfx, in
     if (outH)    *outH = s_camH;
     if (outOfx)  *outOfx = s_camOfx;
     if (outOfy)  *outOfy = s_camOfy;
+}
+
+bool bossArenaIsCircular() {
+    return g_boss_game.arena_len > 0;
 }
 
 int bossDepthToOt(int32_t viewZDs, bool isSky) {
@@ -1240,17 +1255,71 @@ void boss_model_set_joint_rot(BossModel *m, int slot, int joint, const MtxFx33 *
     if (slot + 1 > m->jr_n) m->jr_n = slot + 1;
 }
 
-/* DS hurt-blink / flash color override -> universal PS1 white / red-white CLUT rows! */
+/* DS material color tint (Egg Turtle underwater blue <-> dry neutral) + hurt-blink emissive flash! */
 void boss_model_set_colors(const BossModelRes *res, u16 diff, u16 amb, u16 emi) {
-    (void)diff; (void)amb;
-    if (!res || !res->loaded || !res->bytes) return;
+    if (!s_w || !res || !res->loaded || !res->bytes) return;
     const unsigned mi = (unsigned)((uintptr_t)res->bytes - 1u);
     if (mi >= kMaxBossModels) return;
-    const int er = emi & 31, eg = (emi >> 5) & 31, eb = (emi >> 10) & 31;
+    const int sr = (int)(diff & 31u) + (int)(amb & 31u);
+    const int sg = (int)((diff >> 5) & 31u) + (int)((amb >> 5) & 31u);
+    const int sb = (int)((diff >> 10) & 31u) + (int)((amb >> 10) & 31u);
+    const int sm = (sr > sg ? (sr > sb ? sr : sb) : (sg > sb ? sg : sb));
+    if (sm > 0) {
+        /* Neutral lighting (R==G==B) -> exact 0x808080; chromatic lighting (e.g. Egg Turtle underwater blue)
+         * preserves the DS channel ratio with dominant channel boosted to 0x94 for crisp visibility! */
+        const int scale = (sr == sg && sg == sb) ? 128 : 148;
+        int mr = (sr * scale) / sm; if (mr > 255) mr = 255;
+        int mg = (sg * scale) / sm; if (mg > 255) mg = 255;
+        int mb = (sb * scale) / sm; if (mb > 255) mb = 255;
+        s_w->modelTint[mi] = ((uint32_t)mb << 16) | ((uint32_t)mg << 8) | (uint32_t)mr;
+    } else {
+        s_w->modelTint[mi] = 0x00808080u;
+    }
+    const int er = (int)(emi & 31u), eg = (int)((emi >> 5) & 31u), eb = (int)((emi >> 10) & 31u);
     if (er + eg + eb >= 24) {
         s_hurtBlink[mi] = (er > eg + 8 && er > eb + 8) ? 2 : 1;
     } else {
         s_hurtBlink[mi] = 0;
+    }
+}
+
+/* Native PS1 per-material CLUT swap driven directly by Boss_LoadModelPalettes / ExtraBoss_LoadModelPalettes.
+ * res == NULL applies to all models matching palName (used by BossF and Extra Boss). */
+void boss_ps1_set_palette(const BossModelRes *res, const char *palName, u16 fileIdx) {
+    if (!s_pakReady || !s_w || !palName || !palName[0]) return;
+    const Section *mpls = findSec("MPLS");
+    if (!mpls || mpls->size < 12) return;
+    int targetMi = -1;
+    if (res) {
+        if (!res->loaded || !res->bytes) return;
+        targetMi = (int)((uintptr_t)res->bytes - 1u);
+        if (targetMi < 0 || (unsigned)targetMi >= s_nmdls) return;
+    }
+    uint32_t h = 2166136261u;
+    for (const char *s = palName; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+
+    const unsigned n = mpls->size / 12u;
+    /* Pass 1: reset matching (model, material) overrides to default CLUT (handles normal *_1p.nbfp calls). */
+    for (unsigned i = 0; i < n; i++) {
+        const uint8_t *e = mpls->data + i * 12u;
+        if (le32(e) != h) continue;
+        const unsigned mi = le16(e + 4);
+        if (targetMi >= 0 && (int)mi != targetMi) continue;
+        const unsigned matIdx = e[6];
+        if (mi < kMaxBossModels && matIdx < kMaxMatOvr)
+            s_w->matClutOvr[mi][matIdx] = 0xFFFFu;
+    }
+    /* Pass 2: apply alternate CLUT for any entry matching (palHash, model, fileIdx). */
+    for (unsigned i = 0; i < n; i++) {
+        const uint8_t *e = mpls->data + i * 12u;
+        if (le32(e) != h) continue;
+        const unsigned mi = le16(e + 4);
+        if (targetMi >= 0 && (int)mi != targetMi) continue;
+        if (le16(e + 8) != fileIdx) continue;
+        const unsigned matIdx = e[6];
+        const uint16_t clutIdx = le16(e + 10);
+        if (mi < kMaxBossModels && matIdx < kMaxMatOvr && clutIdx < s_nclut)
+            s_w->matClutOvr[mi][matIdx] = clutIdx;
     }
 }
 
@@ -1348,13 +1417,46 @@ void boss_model_pose(BossModel *m, const dcm_mtx_t *restored) {
     }
 
     poseHierarchy(mi, s_locA, m->palette);
+    s_w->worldOwner = m;
     m->posed = 1;
 }
 
 void boss_model_joint_world(const BossModel *m, int joint, dcm_mtx_t *out) {
-    if (!m || !m->res || !m->res->loaded || joint < 0 || joint >= (int)m->res->mdl.hdr->num_joints) {
+    if (!m || !m->res || !m->res->loaded || !m->res->bytes ||
+        joint < 0 || joint >= (int)m->res->mdl.hdr->num_joints) {
         if (m && out) *out = m->mdl_mtx;
         return;
+    }
+    const unsigned mi = (unsigned)((uintptr_t)m->res->bytes - 1u);
+    if (s_w && mi < s_nmdls && s_w->worldOwner != m) {
+        /* Re-evaluate s_world[] for `m` when another model overwrote the shared s_world[] scratch!
+         * Critical for Egg Libra (bs4_rod) where boss_model_pose returned early on static posed models. */
+        const unsigned nj = s_mdls[mi].nj > 64 ? 64 : s_mdls[mi].nj;
+        const bool hasAnim = (m->anm[0] && m->anm[0]->res && m->anm[0]->res->loaded && m->anm[0]->res->count == 1);
+        loadBindLocals(mi, s_locA);
+        if (hasAnim) {
+            sampleDani(static_cast<const uint8_t *>(m->anm[0]->res->bytes), m->anm[0]->idx,
+                       (int)(m->anm[0]->frame >> 12), mi, s_locA);
+            if (m->anm2[0] && m->anm2[0]->res && m->anm2[0]->res->loaded && m->anm2[0]->res->count == 1) {
+                loadBindLocals(mi, s_locB);
+                sampleDani(static_cast<const uint8_t *>(m->anm2[0]->res->bytes), m->anm2[0]->idx,
+                           (int)(m->anm2[0]->frame >> 12), mi, s_locB);
+                blendLocalsQ12(s_locA, s_locB, nj, m->anm[0]->ratio, m->anm2[0]->ratio);
+            }
+        }
+        for (int i = 0; i < m->jr_n && i < 2; i++) {
+            const int j = m->jr_joint[i];
+            if (j < 0 || (unsigned)j >= nj) continue;
+            int32_t o[9];
+            for (int a = 0; a < 3; a++)
+                for (int b = 0; b < 3; b++)
+                    o[a * 3 + b] = (int32_t)(((int64_t)m->jr_rot[i].m[a * 3 + 0] * s_locA[j].r[0 * 3 + b] +
+                                              (int64_t)m->jr_rot[i].m[a * 3 + 1] * s_locA[j].r[1 * 3 + b] +
+                                              (int64_t)m->jr_rot[i].m[a * 3 + 2] * s_locA[j].r[2 * 3 + b]) >> 12);
+            memcpy(s_locA[j].r, o, sizeof(o));
+        }
+        poseHierarchy(mi, s_locA, nullptr);
+        s_w->worldOwner = m;
     }
     int32_t mdl12[12], res12[12];
     readDcmMtxFx(&m->mdl_mtx, mdl12);
@@ -1437,6 +1539,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     write<Register::ZSF4>(1);
 
     const uint8_t blink = s_hurtBlink[mi];
+    const uint32_t tintRgb = s_w->modelTint[mi];
     const bool fastAsm = (!isSky && zScale >= kBossZScaleBits);
 
     ChainFast cf;
@@ -1449,6 +1552,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     da.prims = 0;
     da.words = 0;
     da.zShift = (uint32_t)(8 + (zScale - kBossZScaleBits));
+    da.tintRgb = tintRgb;
 
     uint32_t lastPi = 0xFFFFFFFFu;
     int totalDrawn = 0;
@@ -1480,15 +1584,20 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
         const bool untex = (texIdx == 0xFFFFu || texIdx >= mh.nt);
 
         uint32_t pageHi = 0, clutHi = 0;
+        const uint16_t ovrClut = (matIdx < kMaxMatOvr) ? s_w->matClutOvr[mi][matIdx] : 0xFFFFu;
         if (!untex) {
             const uint8_t *te = texS->data + (mh.ft + texIdx) * 12u;
             const unsigned pg = te[0];
             const unsigned palIdx = le16(te + 2);
             pageHi = texpageAttr(pg) << 16;
-            if (blink == 1)      clutHi = s_whiteClutHi;
-            else if (blink == 2) clutHi = s_redClutHi;
-            else                 clutHi = clutAttr(palIdx) << 16;
+            if (ovrClut != 0xFFFFu) clutHi = clutAttr(ovrClut) << 16;
+            else if (blink == 1)    clutHi = s_whiteClutHi;
+            else if (blink == 2)    clutHi = s_redClutHi;
+            else                    clutHi = clutAttr(palIdx) << 16;
         }
+        /* Keep weak-point / damage CLUT overrides full brightness (neutral 0x808080) even underwater! */
+        const uint32_t effTint = (ovrClut != 0xFFFFu) ? 0x00808080u : tintRgb;
+        da.tintRgb = effTint;
         const uint32_t flatBgr = (blink == 1) ? 0xFFFFFFu : ((blink == 2) ? 0x6060FFu :
             (((diffRgba & 0xFFu) << 16) | (diffRgba & 0xFF00u) | ((diffRgba >> 16) & 0xFFu)));
 
@@ -1538,10 +1647,10 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
                     srLimbTransform(&s_rec[vi], vp, 1);
                 }
                 totalDrawn += emitFacesFallback(baseV, baseF, countV, nf, pageHi, clutHi, cullMode,
-                                                isTrans, untex, flatBgr, zScale, isSky, true);
+                                                isTrans, untex, flatBgr, effTint, zScale, isSky, true);
             } else {
                 totalDrawn += emitFacesFallback(baseV, baseF, countV, nf, pageHi, clutHi, cullMode,
-                                                isTrans, untex, flatBgr, zScale, isSky, false);
+                                                isTrans, untex, flatBgr, effTint, zScale, isSky, false);
             }
             chainFastBegin(cf);
             da.used = cf.used;

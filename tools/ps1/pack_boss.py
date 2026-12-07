@@ -51,8 +51,226 @@ BOSS_OUT_NAMES = {
     "bex": "BEX.PAK",
 }
 
-MAX_BOSS_PAGES = 16
-MAX_BOSS_CLUTS = 140
+MAX_BOSS_PAGES = 12
+MAX_BOSS_CLUTS = 138
+
+
+def _fnv1a(s: str) -> int:
+    h = 2166136261
+    for b in s.encode("latin-1"):
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+# Exact ROM palette swap map per boss: boss_key -> { nsbmd_pal_name: [(alt_nbfp_name, optional_norm_nbfp), ...] }
+# For z13..zf3, any matching *_2p{d,w,e}.nbfp file index is also aliased automatically (0 extra CLUTs).
+BOSS_PAL_SWAPS: dict[str, dict[str, list[tuple[str, str | None]]]] = {
+    "z13": {
+        "boss01_00_pl": [("bs1_ham_00_1pd.nbfp", None)],
+        "boss01_01_pl": [("bs1_ham_01_1pd.nbfp", None), ("bs1_neck_00_1pd.nbfp", None)],
+        "boss01_02_pl": [("bs1_neck_01_1pd.nbfp", None)],
+        "boss01_03_pl": [("bs1_neck_02_1pd.nbfp", None)],
+        "boss01_04_pl": [("bs1_neck_03_1pd.nbfp", None)],
+        "boss01_05_pl": [("bs1_ham_02_1pd.nbfp", None)],
+        "boss01_06_pl": [("bs1_ham_03_1pd.nbfp", None), ("bs1_ham_03_1pw.nbfp", None)],
+    },
+    "z53": {
+        "boss01_00_pl": [("bs5_ham_00_1pd.nbfp", "bs5_ham_00_1p.nbfp")],
+        "boss01_01_pl": [("bs5_ham_01_1pd.nbfp", "bs5_ham_01_1p.nbfp"), ("bs5_neck_00_1pd.nbfp", "bs5_neck_00_1p.nbfp")],
+        "boss01_02_pl": [("bs5_neck_01_1pd.nbfp", "bs5_neck_01_1p.nbfp")],
+        "boss01_03_pl": [("bs5_neck_02_1pd.nbfp", "bs5_neck_02_1p.nbfp")],
+        "boss01_04_pl": [("bs5_neck_03_1pd.nbfp", "bs5_neck_03_1p.nbfp")],
+        "boss01_05_pl": [("bs5_ham_02_1pd.nbfp", "bs5_ham_02_1p.nbfp")],
+        "boss01_06_pl": [("bs5_ham_03_1pd.nbfp", "bs5_ham_03_1p.nbfp"), ("bs5_ham_03_1pw.nbfp", "bs5_ham_03_1p.nbfp")],
+    },
+    "z23": {
+        "boss02_00_pl": [("bs2_bod_00_1pd.nbfp", None), ("bs2_hed_00_1pd.nbfp", None)],
+        "boss02_01_pl": [("bs2_bod_01_1pd.nbfp", None), ("bs2_hed_01_1pd.nbfp", None)],
+        "boss02_02_pl": [("bs2_bod_02_1pd.nbfp", None)],
+        "boss02_03_pl": [("bs2_nec_00_1pd.nbfp", None)],
+        "boss02_04_pl": [("bs2_hed_02_1pd.nbfp", None)],
+        "boss02_06_pl": [("bs2_pro_00_1pd.nbfp", None)],
+        "boss02_07_pl": [("bs2_hed_03_1pd.nbfp", None), ("bs2_hed_03_1pw.nbfp", None)],
+    },
+    "z33": {
+        "boss03_00_pl": [("bs3_ball_01_1pd.nbfp", None), ("bs3_ball_01_1pw.nbfp", None)],
+        "boss03_01_pl": [("bs3_01_1pd.nbfp", None)],
+        "boss03_02_pl": [("bs3_02_1pd.nbfp", None)],
+        "boss03_03_pl": [("bs3_03_1pd.nbfp", None)],
+        "boss03_04_pl": [("bs3_04_1pd.nbfp", None)],
+        "boss03_05_pl": [("bs3_05_1pd.nbfp", None)],
+        "boss03_06_pl": [("bs3_06_1pd.nbfp", None)],
+    },
+    "z43": {
+        "boss04_00_pl": [("bs4_ene_00_1pd.nbfp", None)],
+        "boss04_01_pl": [("bs4_arm_00_1pd.nbfp", None), ("bs4_arm_00_1pe.nbfp", None), ("bs4_rod_00_1pd.nbfp", None)],
+        "boss04_02_pl": [("bs4_arm_01_1pd.nbfp", None), ("bs4_arm_01_1pe.nbfp", None), ("bs4_bod_00_1pd.nbfp", None), ("bs4_rod_01_1pd.nbfp", None)],
+        "boss04_03_pl": [("bs4_arm_02_1pd.nbfp", None), ("bs4_arm_02_1pe.nbfp", None)],
+        "boss04_04_pl": [("bs4_bod_01_1pd.nbfp", None)],
+        "boss04_05_pl": [("bs4_arm_03_1pd.nbfp", None), ("bs4_arm_03_1pe.nbfp", None), ("bs4_bod_02_1pd.nbfp", None)],
+        "boss04_06_pl": [("bs4_ele_00_1pd.nbfp", None)],
+        "boss04_07_pl": [("bs4_bod_03_1pd.nbfp", None)],
+        "boss04_08_pl": [("bs4_bod_04_1pd.nbfp", None)],
+        "boss04_09_pl": [("bs4_bod_05_1pd.nbfp", None), ("bs4_bod_05_1pw.nbfp", None)],
+        "boss04_10_pl": [("bs4_ele_01_1pd.nbfp", None)],
+    },
+    "z63": {
+        "boss06_00_pl": [("bs6_bod_00_1pd.nbfp", None)],
+        "boss06_01_pl": [("bs6_bod_01_1pd.nbfp", None)],
+        "boss06_02_pl": [("bs6_bod_02_1pd.nbfp", None)],
+        "boss06_03_pl": [("bs6_bod_03_1pd.nbfp", None), ("bs6_pl1_00_1pd.nbfp", None)],
+        "boss06_04_pl": [("bs6_bod_04_1pd.nbfp", None)],
+        "boss06_05_pl": [("bs6_bod_05_1pd.nbfp", None)],
+        "boss06_06_pl": [("bs6_pl2_00_1pd.nbfp", None)],
+        "boss06_07_pl": [("bs6_bod_06_1pd.nbfp", None)],
+        "boss06_08_pl": [("bs6_bod_07_1pd.nbfp", None), ("bs6_bod_07_1pw.nbfp", None)],
+    },
+    "zf3": {
+        "f_00_1p_pl": [("bsf_body_01_1pd.nbfp", None)],
+        "f_01_1p_pl": [("bsf_body_02_1pd.nbfp", None)],
+        "f_02_1p_pl": [("bsf_body_03_1pd.nbfp", None)],
+        "f_03_1p_pl": [("bsf_body_04_1pd.nbfp", None)],
+        "f_04_1p_pl": [("bsf_body_05_1pd.nbfp", None), ("bsf_body_05_1pw.nbfp", None)],
+        "f_05_1p_pl": [("bsf_body_06_1pd.nbfp", None), ("bsf_body_06_1pw.nbfp", None)],
+        "f_06_1p_pl": [("bsf_body_07_1pd.nbfp", None), ("bsf_body_07_1pw.nbfp", None)],
+        "f_07_1p_pl": [("bsf_body_08_1pd.nbfp", None), ("bsf_body_08_1pw.nbfp", None)],
+        "f_08_1p_pl": [("bsf_body_09_1pd.nbfp", None)],
+        "f_09_1p_pl": [("bsf_body_10_1pd.nbfp", None), ("bsf_body_10_1pw.nbfp", None)],
+        "f_10_1p_pl": [("bsf_body_11_1pd.nbfp", None), ("bsf_body_11_1pw.nbfp", None)],
+        "f_11_1p_pl": [("bsf_body_12_1pd.nbfp", None)],
+        "f_12_1p_pl": [("bsf_body_13_1pd.nbfp", None), ("bsf_body_13_1pw.nbfp", None)],
+    },
+    "bex": {
+        "ex_arm_0_pl": [("ex_arm_0d.nbfp", None)],
+        "ex_body_0_pl": [("ex_body_0d.nbfp", None)],
+        "ex_eye_0_pl": [("ex_eye_0d.nbfp", None)],
+        "ex_head_0_pl": [("ex_head_0d.nbfp", None)],
+        "ex_head_1_pl": [("ex_head_1d.nbfp", None), ("ex_head_1w.nbfp", None)],
+        "ex_head_2_pl": [("ex_head_2d.nbfp", None), ("ex_head_2w.nbfp", None)],
+    },
+}
+
+
+def _remap_clut_nbfp(base_clut: bytes, orig_pal_raw: bytes, alt_pal_raw: bytes) -> bytes:
+    """Remap each of the 16 PS1 BGR555 entries in base_clut via nearest RGB5 match in orig_pal -> alt_pal."""
+    base_cols = struct.unpack("<16H", base_clut)
+    n_orig = len(orig_pal_raw) // 2
+    n_alt = len(alt_pal_raw) // 2
+    n_pal = min(n_orig, n_alt)
+    if n_pal == 0:
+        return base_clut
+    orig_cols = struct.unpack(f"<{n_pal}H", orig_pal_raw[:n_pal * 2])
+    alt_cols = struct.unpack(f"<{n_pal}H", alt_pal_raw[:n_pal * 2])
+    out = []
+    for c in base_cols:
+        if c == 0:
+            out.append(0)
+            continue
+        r = c & 31
+        g = (c >> 5) & 31
+        b = (c >> 10) & 31
+        best_j = 0
+        best_d = 10**9
+        for j, oc in enumerate(orig_cols):
+            dr = (oc & 31) - r
+            dg = ((oc >> 5) & 31) - g
+            db = ((oc >> 10) & 31) - b
+            d = dr * dr + dg * dg + db * db
+            if d < best_d:
+                best_d = d
+                best_j = j
+                if d == 0:
+                    break
+        ac = alt_cols[best_j] & 0x7FFF
+        if ac == 0:
+            ac = 0x0421  # avoid turning opaque black into PS1 transparent 0x0000
+        out.append(ac | (c & 0x8000))
+    return struct.pack("<16H", *out)
+
+
+def _build_mpls(boss_key: str, dcm_names: list[str], parsed: list[dict],
+                model_mat_cluts: list[list[int]], cluts: list[bytearray]) -> bytes:
+    """Build MPLS (12 B/entry: palHash, modelIdx, matIdx, 0, fileIdx, clutIdx) from ROM NSBMD + NARC .nbfp."""
+    swap_spec = BOSS_PAL_SWAPS.get(boss_key)
+    if not swap_spec:
+        return b""
+    narc_name = "extra_act_lz7.narc" if boss_key == "bex" else f"{boss_key}_act_lz7.narc"
+    narc_path = ROOT / "extract/eur/files/narc" / narc_name
+    if not narc_path.exists():
+        return b""
+    sys.path.insert(0, str(ROOT / "tools/dreamcast/sprites"))
+    sys.path.insert(0, str(ROOT / "tools/dreamcast/models"))
+    from nds_archive import open_narc, maybe_decompress  # noqa: E402
+    import g3d  # noqa: E402
+
+    arc = open_narc(str(narc_path))
+    narc_idx = {name: i for i, (name, _d) in enumerate(arc.files)}
+    narc_data = {name: maybe_decompress(d) for name, d in arc.files}
+
+    clut_dedup: dict[bytes, int] = {bytes(c): i for i, c in enumerate(cluts)}
+
+    def intern_clut(raw32: bytes) -> int:
+        idx = clut_dedup.get(raw32)
+        if idx is None:
+            idx = len(cluts)
+            cluts.append(bytearray(raw32))
+            clut_dedup[raw32] = idx
+        return idx
+
+    bmd_cache: dict[str, dict] = {}
+    mpls = bytearray()
+    for mi, fname in enumerate(dcm_names):
+        if not (fname.startswith("mod__") and fname.endswith(".dcm")):
+            continue
+        parts = fname[:-4].split("__")
+        if len(parts) != 3:
+            continue
+        src_name, dst_name = parts[1], parts[2]
+        bmd_path = ROOT / "extract/eur/files/mod" / f"{src_name}.nsbmd"
+        if not bmd_path.exists():
+            continue
+        if src_name not in bmd_cache:
+            bmd_cache[src_name] = g3d.parse_bmd(bmd_path.read_bytes())
+        bmd = bmd_cache[src_name]
+        bm = next((m for m in bmd["models"] if m["name"] == dst_name), bmd["models"][0])
+        texblk = bmd["tex"]
+        mat_cluts = model_mat_cluts[mi]
+        for mat_idx, bmat in enumerate(bm["materials"]):
+            if mat_idx >= len(mat_cluts) or mat_cluts[mat_idx] < 0:
+                continue
+            pal_name = bmat.get("palette")
+            if not pal_name or pal_name not in swap_spec:
+                continue
+            p_info = texblk["palettes"].get(pal_name)
+            if p_info is None:
+                continue
+            base_clut_idx = mat_cluts[mat_idx]
+            base_clut = bytes(cluts[base_clut_idx])
+            p_off = p_info["offset"]
+            p_hash = _fnv1a(pal_name)
+            for alt_name, opt_norm in swap_spec[pal_name]:
+                if alt_name not in narc_idx:
+                    continue
+                alt_raw = narc_data[alt_name]
+                if opt_norm and opt_norm in narc_data:
+                    orig_raw = narc_data[opt_norm]
+                else:
+                    orig_raw = texblk["palette_data"][p_off:p_off + len(alt_raw)]
+                remapped = _remap_clut_nbfp(base_clut, orig_raw, alt_raw)
+                if alt_name == "bs3_ball_01_1pw.nbfp":
+                    # DS Boss3_LoadBallPalette also sets NNS_G3dGlbMaterialColorSpecEmi(0x2108) -> bright cyan-blue glow
+                    cols = list(struct.unpack("<16H", remapped))
+                    cols = [0 if c == 0 else ((c & 0x8000) | (min(31, ((c >> 10) & 31) + 12) << 10) |
+                                              (min(31, ((c >> 5) & 31) + 8) << 5) | min(31, (c & 31) + 2)) for c in cols]
+                    remapped = struct.pack("<16H", *cols)
+                alt_cidx = intern_clut(remapped)
+                mpls += struct.pack("<IHBBHH", p_hash, mi, mat_idx, 0, narc_idx[alt_name], alt_cidx)
+                # Alias 2P (Blaze) NARC file index to the same CLUT (0 extra CLUTs!)
+                if "_1p" in alt_name:
+                    alt2 = alt_name.replace("_1p", "_2p")
+                    if alt2 in narc_idx:
+                        mpls += struct.pack("<IHBBHH", p_hash, mi, mat_idx, 0, narc_idx[alt2], alt_cidx)
+    return bytes(mpls)
 
 
 def parse_assets(boss_key: str) -> tuple[list[str], list[str], list[str]]:
@@ -323,6 +541,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
     faces: list[bytes] = []
 
     tex_cursor = 0
+    model_mat_cluts: list[list[int]] = []
     for model, fname in zip(parsed, dcm_names):
         peak = max((max(abs(v[0]), abs(v[1]), abs(v[2])) for v in model["vertices"]), default=0.0)
         shift = 0
@@ -353,6 +572,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
             if (flags & 0x10) and texture < len(model["textures"]):
                 trans_tex_idxs.add(texture)
         m_texs = []
+        m_tex_pals = []
         for ti, _tex in enumerate(model["textures"]):
             rec = texture_records[tex_cursor]
             tex_cursor += 1
@@ -361,8 +581,13 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
                 cols = list(struct.unpack("<16H", cluts[rec["pal"]]))
                 cols = [(c | 0x8000) if c != 0 else 0 for c in cols]
                 cluts[rec["pal"]] = bytearray(struct.pack("<16H", *cols))
+            m_tex_pals.append(rec["pal"])
             m_texs.append(struct.pack(rcm.TEX_FMT, rec["page"], rec["flags"] & 0x3, rec["pal"],
                                       rec["x"], rec["y"], rec["w"], rec["h"]))
+        model_mat_cluts.append([
+            m_tex_pals[mat[0]] if (mat[0] < len(m_tex_pals)) else -1
+            for mat in model["materials"]
+        ])
 
         # Build limbs using exact rushconv single-swap quad-first logic
         by_strip = {}
@@ -392,6 +617,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
 
         is_sky = "_sky" in fname
         is_heavy_sky = is_sky and "bsf_sky" in fname
+        is_floor_base = ("bs6_base" in fname)
         is_arena_or_sky = (
             "_base" in fname or "_water" in fname or is_sky or "_passage" in fname
         )
@@ -399,7 +625,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
             (max(abs(v[0]), abs(v[1]), abs(v[2])) for v in model["vertices"]),
             default=1.0,
         )
-        subdiv_edge = (0.35 if is_heavy_sky else (0.25 if is_sky else 0.30)) * max(max_dim, 1.0)
+        subdiv_edge = (0.35 if is_heavy_sky else (0.20 if is_floor_base else (0.25 if is_sky else 0.30))) * max(max_dim, 1.0)
 
         for strip_index, (first, count, _prim) in enumerate(model["strips"]):
             material, vis_node, vis_default = by_strip.get(strip_index, (0, 0xFFFF, 1))
@@ -465,7 +691,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
                             ((v2[0] - v0[0]) ** 2 + (v2[1] - v0[1]) ** 2 + (v2[2] - v0[2]) ** 2) ** 0.5,
                             ((v3[0] - v1[0]) ** 2 + (v3[1] - v1[1]) ** 2 + (v3[2] - v1[2]) ** 2) ** 0.5,
                         )
-                        max_div = 3 if (is_sky and not is_heavy_sky) else 2
+                        max_div = 3 if ((is_sky and not is_heavy_sky) or is_floor_base) else 2
                         if ex > subdiv_edge:
                             nx = min(max_div, int(ex / subdiv_edge) + 1)
                         if ey > subdiv_edge:
@@ -584,6 +810,8 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
         visb += raw
         vist += struct.pack("<64sII", fname.encode("latin-1")[:63].ljust(64, b"\0"), off, len(raw))
 
+    mpls = _build_mpls(boss_key, dcm_names, parsed, model_mat_cluts, cluts)
+
     if len(pages) > MAX_BOSS_PAGES:
         raise SystemExit(f"pack_boss({boss_key}): {len(pages)} > {MAX_BOSS_PAGES} VRAM pages!")
     if len(cluts) > MAX_BOSS_CLUTS:
@@ -604,6 +832,8 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
         ("VIST", bytes(vist)),
         ("VISB", bytes(visb)),
     ]
+    if mpls:
+        sections.append(("MPLS", mpls))
 
     if boss_key == "bex":
         exdir = ROOT / "build/dreamcast/boss/extra"

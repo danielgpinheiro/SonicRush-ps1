@@ -17,6 +17,8 @@ void bossCamUpdate();
 
 /* Query active boss 3D camera (row-vector view basis in Q12, eye in Q12 DS px, focal length H in PS1 px). */
 void bossCamGet(int32_t viewRot[9], int32_t eyeFx[3], int *outH, int *outOfx, int *outOfy);
+/* Returns true on circular boss arenas (Boss 2/3/4) where player_rot already includes facing offset. */
+bool bossArenaIsCircular();
 
 /* Project a 3D boss world point (Q12 DS px) to 320x240 PS1 screen coords + OT bucket (120..920) + perspective scale.
  * Returns true if in front of the camera. */

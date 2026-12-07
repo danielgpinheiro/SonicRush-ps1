@@ -354,7 +354,6 @@ static void boss6_set_mdl_alpha(const BossModelRes *res, u32 alpha) {
 
 /* Boss_LoadModelPalettes: selection state only (pre-decoded textures) */
 static void Boss_LoadModelPalettes(int model, const u32 *names, const u16 *idx, const u16 *slots, u16 n) {
-    (void)names;
     (void)slots;
     if (idx == NULL || model < 0 || model >= 10)
         return;
@@ -362,6 +361,15 @@ static void Boss_LoadModelPalettes(int model, const u32 *names, const u16 *idx, 
         s_pal_core = idx[0];
     else
         s_pal[model] = idx[0];
+#ifdef BOSS_PS1_HW
+    if (names != NULL) {
+        u16 i;
+        for (i = 0; i < n; i++)
+            boss_ps1_set_palette(&data_ov000_02369b50[model], BOSS_DATA(names[i], const char *), idx[i]);
+    }
+#else
+    (void)names;
+#endif
 }
 
 /* Player_State_Blank / Player_Action_Blank (player module lacks them; copied) */

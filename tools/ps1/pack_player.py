@@ -215,18 +215,24 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: 
             tm, rm, sm, fl, to, ro, so = struct.unpack_from("<BBBBIII", dca, och + j * 16)
             new_to = new_ro = new_so = 0
             out_rm = rm
+            t_shift = 1  # default Q11 (left-shift 1 to reach Q12); ch[3] low nibble = t_shift - 1
+            s_shift = 0  # default Q12 (left-shift 0 to reach Q12); ch[3] high nibble = s_shift
 
             if tm in (2, 3):
                 while len(pool) & 1:
                     pool.append(0)
                 new_to = len(pool)
                 frames = [0] if tm == 2 else sidx
-                for f in frames:
-                    tx, ty, tz = struct.unpack_from("<3f", dca, oda + to + f * 12)
+                t_vals = [struct.unpack_from("<3f", dca, oda + to + f * 12) for f in frames]
+                max_t = max((max(abs(tx), abs(ty), abs(tz)) for tx, ty, tz in t_vals), default=0.0)
+                while t_shift < 12 and max_t * (4096 >> t_shift) > 32700.0:
+                    t_shift += 1
+                t_mul = float(4096 >> t_shift)
+                for tx, ty, tz in t_vals:
                     pool += struct.pack("<3h",
-                                        _clamp16(int(round(tx * 2048.0))),
-                                        _clamp16(int(round(ty * 2048.0))),
-                                        _clamp16(int(round(tz * 2048.0))))
+                                        _clamp16(int(round(tx * t_mul))),
+                                        _clamp16(int(round(ty * t_mul))),
+                                        _clamp16(int(round(tz * t_mul))))
 
             if rm in (2, 3):
                 while len(pool) & 1:
@@ -260,14 +266,19 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: 
                     pool.append(0)
                 new_so = len(pool)
                 frames = [0] if sm == 2 else sidx
-                for f in frames:
-                    sx, sy, sz = struct.unpack_from("<3f", dca, oda + so + f * 12)
+                s_vals = [struct.unpack_from("<3f", dca, oda + so + f * 12) for f in frames]
+                max_s = max((max(abs(sx), abs(sy), abs(sz)) for sx, sy, sz in s_vals), default=0.0)
+                while s_shift < 12 and max_s * (4096 >> s_shift) > 32700.0:
+                    s_shift += 1
+                s_mul = float(4096 >> s_shift)
+                for sx, sy, sz in s_vals:
                     pool += struct.pack("<3h",
-                                        _clamp16(int(round(sx * 4096.0))),
-                                        _clamp16(int(round(sy * 4096.0))),
-                                        _clamp16(int(round(sz * 4096.0))))
+                                        _clamp16(int(round(sx * s_mul))),
+                                        _clamp16(int(round(sy * s_mul))),
+                                        _clamp16(int(round(sz * s_mul))))
 
-            chan_hdr += struct.pack("<BBBBIII", tm, out_rm, sm, 0, new_to, new_ro, new_so)
+            shift_byte = ((s_shift & 0xF) << 4) | ((t_shift - 1) & 0xF)
+            chan_hdr += struct.pack("<BBBBIII", tm, out_rm, sm, shift_byte, new_to, new_ro, new_so)
 
         body += struct.pack("<HHHH", nf, nj, st, ns)
         body += chan_hdr

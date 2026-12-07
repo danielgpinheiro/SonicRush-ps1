@@ -583,6 +583,23 @@ static void RingManager_SetFlags1(void) {
 static void Boss_LoadModelPalettes(int set, const u16 *idx, int flash) {
     s_pal[set][0] = idx != NULL ? idx[0] : -1;
     s_pal[set][1] = flash;
+#ifdef BOSS_PS1_HW
+    if (idx != NULL) {
+        static const char *const kAll[13] = {
+            "f_00_1p_pl", "f_01_1p_pl", "f_02_1p_pl", "f_03_1p_pl", "f_04_1p_pl",
+            "f_05_1p_pl", "f_06_1p_pl", "f_07_1p_pl", "f_08_1p_pl", "f_09_1p_pl",
+            "f_10_1p_pl", "f_11_1p_pl", "f_12_1p_pl"
+        };
+        static const char *const kFistL[3] = { "f_04_1p_pl", "f_09_1p_pl", "f_05_1p_pl" };
+        static const char *const kFistR[3] = { "f_07_1p_pl", "f_10_1p_pl", "f_06_1p_pl" };
+        static const char *const kCore[1]  = { "f_12_1p_pl" };
+        const char *const *names = (set == 0) ? kAll : (set == 1) ? kFistL : (set == 2) ? kFistR : kCore;
+        const int n = (set == 0) ? 13 : (set == 3) ? 1 : 3;
+        int i;
+        for (i = 0; i < n; i++)
+            boss_ps1_set_palette(NULL, names[i], idx[i]);
+    }
+#endif
 }
 
 /* ============================================================ palettes */

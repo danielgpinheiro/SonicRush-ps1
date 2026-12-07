@@ -150,6 +150,9 @@ extern dcm_mtx_t g_boss_mtx_slot[32];
 extern const dcm_lights_t *g_boss_lights;
 /* NNS_G3dMdlSetMdlDiffAll / AmbAll / EmiAll on a loaded model (GXRgb colours) */
 void boss_model_set_colors(const BossModelRes *r, u16 diff, u16 amb, u16 emi);
+#if defined(SRUSH_PS1) && !defined(PS1SIM)
+void boss_ps1_set_palette(const BossModelRes *res, const char *palName, u16 fileIdx);
+#endif
 
 void Model_Init(BossModel *s, u32 a);
 void Model_SetResource(BossModel *s, const BossModelRes *res);

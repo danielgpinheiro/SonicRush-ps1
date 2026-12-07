@@ -40,6 +40,8 @@ extern "C" {
 #include "boss/boss_extra.h"
 #include "engine/input.h"
 extern s32 g_cam_x_px, g_cam_y_px;
+void ui_extra_pause_open(void);
+int ui_extra_pause_frame(const InputState *in);
 void boss1_ovl_register(void);
 void boss2_ovl_register(void);
 void boss3_ovl_register(void);
@@ -127,6 +129,7 @@ rlvl_map_t s_map;
 DcPlayer s_player;
 StagePack s_stage;
 bool s_ready, s_hasStage, s_hasModel, s_hasObj, s_hasUi, s_hasAudio;
+bool s_exPauseOpen;
 int32_t s_camX, s_camY;
 uint32_t s_crc;
 uint16_t s_prevButtons;
@@ -443,27 +446,26 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
             g_arena[kArOverlay].release(pm);
             if (sprResAligned > 0) {
                 uint8_t *sprRes = g_arena[kArOverlay].alloc(sprResAligned, 64);
-                uint8_t *sm = g_arena[kArOverlay].mark();
-                uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
+                uint8_t *sm = g_arena[kArPack].mark();
+                uint8_t *scr = g_arena[kArPack].alloc(32768, 64);
                 if (sprRes && scr) ps1SprUploadFromCd(lba, sz, sprRes, sprResAligned, scr, nullptr);
-                g_arena[kArOverlay].release(sm);
+                g_arena[kArPack].release(sm);
             }
         }
 
-        /* Load BEX.PAK into merged Pack+Pool arena (844 KiB) using 32 KiB scratch in OverlaySlot */
+        /* Load BEX.PAK into merged Pack+Pool arena (844 KiB), using top 32 KiB of PackArena as transient CD scratch */
         bossPakReset();
         if (!bossPakAllocWork()) { printf("SRUSH core: BEX work alloc fail\n"); return false; }
-        uint8_t *sm = g_arena[kArOverlay].mark();
-        uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
         uint32_t resUsed = 0;
         uint8_t *bexDst = g_arena[kArPack].mark();
-        const uint32_t bexCap = g_arena[kArPack].room();
+        const uint32_t bexRoom = g_arena[kArPack].room();
+        const uint32_t bexCap = (bexRoom > 32768u) ? ((bexRoom - 32768u) & ~63u) : 0u;
+        uint8_t *scr = bexCap ? (bexDst + bexCap) : nullptr;
         if (!scr || !bossPakLoadFromCd(bLba, bSz, bexDst, bexCap, scr, &resUsed)) {
             printf("SRUSH core: BEX.PAK load fail (cap=%u)\n", (unsigned)bexCap);
             return false;
         }
         g_arena[kArPack].alloc(resUsed, 64);
-        g_arena[kArOverlay].release(sm);
 
         /* Reuse built-in 58 KiB s_arenaBuf as buf0 + allocate 58 KiB buf1 from PackArena ->
          * full 2 x 14,848-word double-buffered OT while leaving >= 158 KiB for ZEXD + ExHeap + palettes! */
@@ -484,6 +486,16 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         g_boss_hooks.sfx_stop = sound_boss_sfx_stop;
         g_boss_hooks.sfx_volume = sound_boss_sfx_volume;
 #endif
+        ui_set_paths("/cd/ui", "/cd/sprites");
+        s_hasUi = (ui_init() == 0);
+        if (s_hasUi) {
+            ui_hud_layout(1, 16, 12, 304, 228);
+#if SR_AUDIO
+            g_ui_hooks.sfx = bgm_ui_sfx_hook;
+            g_ui_hooks.music_pause = bgm_ui_music_pause_hook;
+#endif
+        }
+        s_exPauseOpen = false;
         boss_extra_set_lives(3, 3);
         boss_extra_set_difficulty(1);
         if (boss_extra_init(0) != 0) {
@@ -494,8 +506,8 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         s_isExtraBoss = true;
         s_ready = true;
         g_srCoreOk = 1;
-        printf("SRUSH core: Extra Boss (Egg Salamander) ready! res=%uK aud=%d\n",
-               (unsigned)(resUsed >> 10), (int)s_hasAudio);
+        printf("SRUSH core: Extra Boss (Egg Salamander) ready! res=%uK ui=%d aud=%d\n",
+               (unsigned)(resUsed >> 10), (int)s_hasUi, (int)s_hasAudio);
         return true;
     }
 
@@ -940,7 +952,23 @@ void coreTick(uint32_t padButtons) {
     s_prevInButtons = in.held;
 
     if (s_isExtraBoss) {
-        boss_extra_run_frame(&in);
+        if (s_exPauseOpen) {
+            const int pr = ui_extra_pause_frame(&in);
+            if (pr == 1 || pr == 2) {
+                boss_extra_resume();
+                s_exPauseOpen = false;
+            }
+        } else {
+            boss_extra_run_frame(&in);
+            if (boss_extra_paused()) {
+                if (s_hasUi) {
+                    ui_extra_pause_open();
+                    s_exPauseOpen = true;
+                } else {
+                    boss_extra_resume();
+                }
+            }
+        }
 #if SR_AUDIO
         sound_update();
         audio_update();
@@ -1102,6 +1130,7 @@ bool coreDraw() {
 #if SR_MODEL_BENCH
     if (s_isExtraBoss) {
         boss_extra_draw(0);
+        if (s_exPauseOpen && s_hasUi) ps1UiDraw(0);
         return true;
     }
     if (s_isBoss) {
