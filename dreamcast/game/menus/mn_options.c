@@ -796,9 +796,9 @@ static const char *const s_opt_lang[6] = { "act/mnu_opti_jpn.bac", "act/mnu_opti
  * other screen, without its zigzag BG) is on the left at 1.5x. */
 static void Options_Compose(void) {
     mn_comp_reset(1);
-    mn_comp_add(0, 0, 0, 256, 192, 0, 0, 2.5f, 1 << 2, 1);
-    mn_comp_add(0, 130, 4, 248, 188, 392, 56, 2.0f, 1 << 3, 1);
-    mn_comp_add(1, 0, 0, 256, 192, 4, 96, 1.5f, 1 << 3, 0);
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(0), MNI(0), MNF(2.5f), 1 << 2, 1);
+    mn_comp_add(0, MNI(130), MNI(4), MNI(248), MNI(188), MNI(392), MNI(56), MNF(2.0f), 1 << 3, 1);
+    mn_comp_add(1, MNI(0), MNI(0), MNI(256), MNI(192), MNI(4), MNI(96), MNF(1.5f), 1 << 3, 0);
 }
 
 static OptionsWork *Options_Create(void);

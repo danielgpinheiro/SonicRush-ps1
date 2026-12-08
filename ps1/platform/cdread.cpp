@@ -128,7 +128,7 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
 SrReadAction s_read;
 void (*s_preReadHook)() = nullptr;
 
-constexpr uint32_t kMaxFtbFiles = 96;
+constexpr uint32_t kMaxFtbFiles = 192;
 struct FtbEntry {
     uint32_t hash, lba, size;
 };
@@ -139,8 +139,7 @@ inline uint32_t ftbLe32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-uint32_t ftbHash(const char *s) {
-    uint32_t h = 2166136261u;
+uint32_t ftbHashCont(uint32_t h, const char *s) {
     for (; *s; ++s) {
         char c = *s;
         if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
@@ -148,6 +147,7 @@ uint32_t ftbHash(const char *s) {
     }
     return h;
 }
+uint32_t ftbHash(const char *s) { return ftbHashCont(2166136261u, s); }
 
 }  // namespace
 
@@ -171,6 +171,14 @@ bool sr_ftbFind(const char *name, uint32_t *lba, uint32_t *size) {
     const uint32_t want = ftbHash(name);
     for (uint32_t i = 0; i < s_ftbCount; ++i) {
         if (s_ftb[i].hash != want) continue;
+        if (lba) *lba = s_ftb[i].lba;
+        if (size) *size = s_ftb[i].size;
+        return true;
+    }
+    /* Full all-zones discs place secondary assets in DATA/ so root stays <= 1 ISO sector for retail SCPH-101 BIOS! */
+    const uint32_t wantData = ftbHashCont(ftbHash("DATA/"), name);
+    for (uint32_t i = 0; i < s_ftbCount; ++i) {
+        if (s_ftb[i].hash != wantData) continue;
         if (lba) *lba = s_ftb[i].lba;
         if (size) *size = s_ftb[i].size;
         return true;

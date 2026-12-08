@@ -25,6 +25,9 @@ void menus_set_language(int lang) { gGameLanguage = (u8)lang; }
  * scene changes, the requests, the stage exits and the navigator state */
 static int s_mn_trace = -1;
 static int mn_trace_on(void) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    return 0;
+#else
     if (s_mn_trace < 0) {
         char p[160];
         const char *slash = strrchr(g_mn_dir, '/');
@@ -36,6 +39,7 @@ static int mn_trace_on(void) {
             fclose(f);
     }
     return s_mn_trace > 0;
+#endif
 }
 
 int menus_init(void) {
@@ -56,6 +60,7 @@ int menus_init(void) {
     }
     /* Game_StartupSaveDataOnBoot */
     save_load();
+#if !defined(SRUSH_PS1) || !defined(__mips__)
     {
         /* test builds: <menus dir>/../debug/menusave.txt "flags sonic_progress blaze_progress [sonic_emeralds]"
          * ORs gSaveData.unk8 and raises the story progress (unlocks for Flycast runs) */
@@ -81,6 +86,7 @@ int menus_init(void) {
             fclose(f);
         }
     }
+#endif
     if (mn_trace_on())
         printf("menus trace boot save: error %d, progress %u/%u, lives %u/%u, emeralds %#x, flags %#x, counter %u\n",
                save_last_error(), (unsigned)gSaveData.unkC, (unsigned)gSaveData.unk64, (unsigned)gSaveData.unkE,

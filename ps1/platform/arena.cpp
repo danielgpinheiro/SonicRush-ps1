@@ -39,6 +39,11 @@ void arenaExtendPackIntoPool() {
     g_arena[kArPool].setup(kArPool, s_pools.pool + sizeof(s_pools.pool), 0);
 }
 
+void arenaRestorePackPoolSplit() {
+    g_arena[kArPack].extendTo(s_pools.pack + sizeof(s_pools.pack));
+    g_arena[kArPool].setup(kArPool, s_pools.pool, sizeof(s_pools.pool));
+}
+
 void Arena::setup(ArenaKind kind, uint8_t *base, uint32_t bytes) {
     m_kind = kind;
     m_base = m_low = base;

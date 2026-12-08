@@ -504,8 +504,8 @@ static void TimeAttackMenu_DrawBg1(TaWork *w) {
             n = img->h - y;
         h &= 0x1ff;
         if (h < 256)
-            mn_emit_bg_part(0, g_mn_layer[0][1].prio, img, (float)h, (float)y, 0, (float)y, (float)(256 - h),
-                            (float)n);
+            mn_emit_bg_part(0, g_mn_layer[0][1].prio, img, MNI(h), MNI(y), MNI(0), MNI(y), MNI(256 - h),
+                            MNI(n));
         y += n;
     }
 }
@@ -983,7 +983,7 @@ static void TimeAttackMenu_InitSprites(TaWork *p) {
 static void TimeAttackMenu_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(1);
-    mn_comp_add(0, 0, 0, 256, 192, 8, 8, 1.5f, 1 << 3, 0);
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(8), MNI(8), MNF(1.5f), 1 << 3, 0);
 }
 
 void TimeAttackMenu_Create(s32 mode) {

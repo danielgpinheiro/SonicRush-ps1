@@ -41,6 +41,7 @@ extern Arena g_arena[kArCount];
 void arenaInit();
 void arenaSetMergedPackPool(bool merged);
 void arenaExtendPackIntoPool();
+void arenaRestorePackPoolSplit();
 
 }  // namespace sr
 

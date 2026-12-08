@@ -140,9 +140,10 @@ bool streamCdToSpu(uint32_t lba, uint32_t fileOff, uint32_t size, uint32_t spuDs
 
     sr::Arena &ovl = sr::g_arena[sr::kArOverlay];
     uint8_t *mark = ovl.mark();
-    /* Need 16 KiB raw CD sector buffer + 16 KiB 16-byte-aligned SPU staging buffer (32 KiB total). */
-    uint8_t *cdBuf = ovl.alloc(kStreamChunk + 2048u, 64);
-    uint8_t *spuBuf = ovl.alloc(kStreamChunk, 64);
+    /* Use 16 KiB chunks normally, or 8 KiB chunks when MENUS.OVL (~218 KiB) leaves ~38 KiB in OverlaySlot. */
+    const uint32_t chunk = (ovl.room() >= kStreamChunk * 2u + 2048u) ? kStreamChunk : (8u * 1024u);
+    uint8_t *cdBuf = ovl.alloc(chunk + 2048u, 64);
+    uint8_t *spuBuf = ovl.alloc(chunk, 64);
     if (!cdBuf || !spuBuf) {
         ovl.release(mark);
         return false;
@@ -153,7 +154,7 @@ bool streamCdToSpu(uint32_t lba, uint32_t fileOff, uint32_t size, uint32_t spuDs
     uint32_t curSpu = spuDst;
     bool ok = true;
     while (rem > 0) {
-        uint32_t take = rem < kStreamChunk ? rem : kStreamChunk;
+        uint32_t take = rem < chunk ? rem : chunk;
         /* Keep every SPU write 16-byte aligned; round final tail up to 16 bytes (zero-padded). */
         const uint32_t startSec = curOff >> 11;
         const uint32_t skip = curOff & 2047u;
@@ -369,10 +370,13 @@ int snd_out_upload(SndBank *b, const void *blob, uint32_t size) {
 
 int snd_out_upload_stream(SndBank *b, const char *path, uint32_t off, uint32_t size) {
     if (!b || !path) return -1;
+    char ftbName[32];
     uint32_t lba = 0, fsz = 0;
-    if (!ps1AudioResolvePath(path, &lba, &fsz) || off + size > fsz) return -1;
+    if (!mapPathToFtb(path, ftbName) || !sr_ftbFind(ftbName, &lba, &fsz) || off + size > fsz) return -1;
 
-    const bool isCore = b->hdr && memcmp(b->hdr->sdat, "sys", 3) == 0;
+    /* Only CORE.SRB (gameplay sys_a05 subset) shares the resident 192 KiB core slot;
+     * full menu SYS.SRB / SYS_A06.SRB / SYS_A07.SRB load into the 272 KiB zone slot! */
+    const bool isCore = (strcmp(ftbName, "CORE.SRB") == 0);
     if (isCore) {
         if (size > PS1_SPU_CORE_CAP) return -1;
         /* CORE.SRB already streamed at boot — reuse resident SPU RAM with 0 extra DMA/seeks! */

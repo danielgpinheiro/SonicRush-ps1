@@ -348,7 +348,11 @@ static void TitleMenu_DrawBackButton(s32 x, s32 y, s32 mode, u32 t) {
  * Every language shows the English words (other languages load mnu_titl_eng.bac for these two buttons);
  * if a letter is missing the original label is drawn. */
 #define TM_LBL_MAXP 48
+#if defined(SRUSH_PS1) && defined(__mips__)
+#define TM_LBL_CACHE 4
+#else
 #define TM_LBL_CACHE 12
+#endif
 typedef struct {
     const MnRes *res;
     int lbl, anim, frame, n;
@@ -1197,7 +1201,7 @@ static void TitleMenu_LoadAssets(TitleMenuWork *p) {
 static void TitleMenu_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(0);
-    mn_comp_add(1, 8, 0x18, 0xc8, 0xa8, 336, 110, 1.5f, 0xf, 0);
+    mn_comp_add(1, MNI(8), MNI(0x18), MNI(0xc8), MNI(0xa8), MNI(336), MNI(110), MNF(1.5f), 0xf, 0);
 }
 
 static void TitleMenu_InitDisplay(void) {

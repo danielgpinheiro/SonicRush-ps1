@@ -116,23 +116,23 @@ static void td_model(TitleDemoWork *w, int chara, s32 x, s32 y) {
     d.set = 2;                         /* menu_ex.narc */
     d.jidx = d.vidx = chara ? 3 : 1;
     d.frame = w->model_frame << 12;
-    d.t = 95.0f;
-    d.b = -96.0f;
-    d.l = -128.0f;
-    d.r = 127.0f;
-    d.n = 1.0f;
-    d.f = 200.0f;
-    d.at[2] = -50.0f;                  /* LookAt (0, 0, 0) -> (0, 0, -50) */
-    d.pos[0] = (float)x;
-    d.pos[1] = (float)y;
-    d.pos[2] = chara ? -80.0f : -120.0f;
+    d.t = MNF(95.0f);
+    d.b = MNF(-96.0f);
+    d.l = MNF(-128.0f);
+    d.r = MNF(127.0f);
+    d.n = MNF(1.0f);
+    d.f = MNF(200.0f);
+    d.at[2] = MNF(-50.0f);                  /* LookAt (0, 0, 0) -> (0, 0, -50) */
+    d.pos[0] = MNI(x);
+    d.pos[1] = MNI(y);
+    d.pos[2] = chara ? MNF(-80.0f) : MNF(-120.0f);
     if (chara) {
-        d.scale[0] = d.scale[1] = d.scale[2] = 0xd200 / 4096.0f;
+        d.scale[0] = d.scale[1] = d.scale[2] = MN_FX12_NUM(0xd200);
         d.cull = 2;
         d.lvec[0][0] = -1672; d.lvec[0][1] = -1672; d.lvec[0][2] = -3344;   /* VEC_Fx16Normalize(-1, -1, -2) */
     } else {
-        d.scale[0] = -0xe000 / 4096.0f;   /* mirrored */
-        d.scale[1] = d.scale[2] = 0xe000 / 4096.0f;
+        d.scale[0] = MN_FX12_NUM(-0xe000);   /* mirrored */
+        d.scale[1] = d.scale[2] = MN_FX12_NUM(0xe000);
         d.cull = 1;
         d.lvec[0][0] = 1672; d.lvec[0][1] = -1672; d.lvec[0][2] = -3344;
     }
@@ -251,7 +251,7 @@ static void td_scene(TitleDemoWork *w) {
         td_purple(w, 0);
         td_blue(w, 0);
         t = w->timer;
-        mn_emit_bg_affine(1, 0, w->spin, 0xa8, 0x68, TitleDemo_Interpolate(0x800, 0x1000, 0x20, t, 0x2000),
+        mn_emit_bg_affine(1, 0, w->spin, MNI(0xa8), MNI(0x68), TitleDemo_Interpolate(0x800, 0x1000, 0x20, t, 0x2000),
                           TitleDemo_Interpolate(0x28000, 0, 0x20, t, 0x2000));
         if (t == 0)
             Sound_PlaySeqArc(0, 3);   /* TitleDemo_PlaySeq3 */
@@ -336,8 +336,8 @@ static void TitleDemo_Compose(void) {
     mn_comp_reset(1);
     g_mn_comp.fill = 0xffffffff;
     g_mn_comp.split_bright = 1;
-    mn_comp_add(0, 0, 0, 256, 192, 80, 0, 1.875f, 1 << 1, 0);
-    mn_comp_add(1, 8, 24, 248, 128, 320 - 120 * 1.15f, 360, 1.15f, (1 << 0) | (1 << 1) | (1 << 2), 0);
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(80), MNI(0), MNF(1.875f), 1 << 1, 0);
+    mn_comp_add(1, MNI(8), MNI(24), MNI(248), MNI(128), MNF(320.0f - 120.0f * 1.15f), MNI(360), MNF(1.15f), (1 << 0) | (1 << 1) | (1 << 2), 0);
 }
 
 void TitleDemo_Start(void) {

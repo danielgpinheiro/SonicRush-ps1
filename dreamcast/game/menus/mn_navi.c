@@ -945,24 +945,24 @@ void mn_navi_compose_ex(int actsel) {
     if (gNaviMTask) {
         /* the NaviM panel: its piece of the frame BG with the counters and emerald slots */
         if (actsel)
-            mn_comp_add(1, 16, 72, 128, 128, 20, 406, 1.25f, (1 << 0) | (1 << 1) | (1 << 3), 0);
+            mn_comp_add(1, MNI(16), MNI(72), MNI(128), MNI(128), MNI(20), MNI(406), MNF(1.25f), (1 << 0) | (1 << 1) | (1 << 3), 0);
         else
-            mn_comp_add(1, 16, 72, 128, 128, 640 - 16 - 112 * NV_SCALE, 16, NV_SCALE, (1 << 0) | (1 << 1) | (1 << 3), 0);
+            mn_comp_add(1, MNI(16), MNI(72), MNI(128), MNI(128), MNF(640 - 16 - 112 * NV_SCALE), MNI(16), MNF(NV_SCALE), (1 << 0) | (1 << 1) | (1 << 3), 0);
     }
     if (!w)
         return;
     if (g_mn_layer[1][1].visible) {   /* the face, without the frame behind it */
         if (actsel)
-            mn_comp_add(1, 128, 48, 256, 176, 640 - 128, 196, 1.0f, (1 << 0) | (1 << 2) | (1 << 3), 1);
+            mn_comp_add(1, MNI(128), MNI(48), MNI(256), MNI(176), MNI(640 - 128), MNI(196), MNF(1.0f), (1 << 0) | (1 << 2) | (1 << 3), 1);
         else
-            mn_comp_add(1, 128, 48, 256, 176, 640 - 128 * NV_SCALE, 480 - 128 * NV_SCALE, NV_SCALE,
+            mn_comp_add(1, MNI(128), MNI(48), MNI(256), MNI(176), MNF(640 - 128 * NV_SCALE), MNF(480 - 128 * NV_SCALE), MNF(NV_SCALE),
                         (1 << 0) | (1 << 2) | (1 << 3), 1);
     }
     if (g_mn_layer[1][0].visible) {   /* the balloon and the message panel */
         if (actsel)
-            mn_comp_add(1, 0, 0, 176, 88, 168, 394, 1.0f, (1 << 1) | (1 << 2), 1);
+            mn_comp_add(1, MNI(0), MNI(0), MNI(176), MNI(88), MNI(168), MNI(394), MNF(1.0f), (1 << 1) | (1 << 2), 1);
         else
-            mn_comp_add(1, 0, 0, 176, 88, 8, 8, NV_SCALE, (1 << 1) | (1 << 2), 1);
+            mn_comp_add(1, MNI(0), MNI(0), MNI(176), MNI(88), MNI(8), MNI(8), MNF(NV_SCALE), (1 << 1) | (1 << 2), 1);
     }
 }
 

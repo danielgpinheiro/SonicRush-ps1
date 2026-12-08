@@ -333,7 +333,7 @@ static void Records_DrawName(RecordsWork *p, s32 x, s32 y, s32 which) {
     s32 prio = which == 0 ? 1 : 2, i;
     for (i = 0; i < 7; i++, x += 8)
         if (x >= -8 && x < 0x100 && y >= -8 && y < 0xc0)
-            mn_emit_bg_part(0, prio, p->names, (float)x, (float)y, (float)(i * 8), (float)(which * 8), 8, 8);
+            mn_emit_bg_part(0, prio, p->names, MNI(x), MNI(y), MNI(i * 8), MNI(which * 8), MNI(8), MNI(8));
 }
 static void Records_DrawHeaderName(RecordsWork *p) { Records_DrawName(p, 0x18, 0x2b, 0); }
 static void Records_DrawRecordNames(RecordsWork *p) {
@@ -707,7 +707,7 @@ static void Records_InitBackgrounds(RecordsWork *p) {
 static void Records_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(1);
-    mn_comp_add(0, 0, 0, 256, 192, 8, 8, 1.5f, 1 << 3, 0);
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(8), MNI(8), MNF(1.5f), 1 << 3, 0);
 }
 
 void Records_Start(void) {

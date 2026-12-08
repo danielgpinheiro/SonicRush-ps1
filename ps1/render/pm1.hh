@@ -38,4 +38,22 @@ bool pm1LoadGmkFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32
 void pm1ClearGmk();
 void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY);
 
+/* P14: Front-end orthographic 3D menu models (MN3D.PAK: 0=son, 1=blz, sets 0/1/2). */
+struct Pm1MenuDesc {
+    int mdl, set, jidx, vidx;
+    int32_t frameFx12;
+    int loop, alpha, cull;
+    int32_t l, r, b, t, n, f;       /* Q8 */
+    int32_t eye[3], at[3];          /* Q8 */
+    int32_t pos[3], scale[3];       /* Q8 */
+    uint16_t rotY;
+    uint16_t diff, amb, lcol;
+    int16_t lvec[3];                /* Q12 */
+    int32_t vpX, vpY, vpW, vpH;     /* PS1 320x240 viewport in Q8 */
+    int otNear, otFar;              /* OT buckets [otNear..otFar], otNear < otFar */
+};
+bool pm1MenuAttach();
+int pm1MenuAnimFrames(int set, int idx);
+void pm1MenuDrawOrtho(const Pm1MenuDesc &d);
+
 }  // namespace sr

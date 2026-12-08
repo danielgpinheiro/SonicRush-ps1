@@ -308,7 +308,7 @@ static void TimeSelectMenu_DrawPlayerName(TsWork *w, s32 x0, s32 y0, s32 row) {
         return;
     for (i = 0; i < 8; i++, x += 8)   /* 7 glyphs (an unnamed player's identifier: 8) */
         if (x >= -8 && x < 0x100 && y >= -8 && y < 0xc0)
-            mn_emit_bg_part(0, 0, w->names, (float)x, (float)y, (float)(i * 8), (float)(row * 16), 8, 8);
+            mn_emit_bg_part(0, 0, w->names, MNI(x), MNI(y), MNI(i * 8), MNI(row * 16), MNI(8), MNI(8));
 }
 static void TimeSelectMenu_DrawSpriteGroup(TsWork *w, s32 first, s32 x, s32 y, s32 scale) {
     s32 i;
@@ -331,22 +331,22 @@ static void TimeSelectMenu_DrawModel(TsWork *w, s32 chara, s32 x, s32 y, BOOL fl
     d.frame = w->model_frame[chara];
     d.loop = 1;
     d.alpha = 31;
-    d.t = 95.0f;   /* G3i_OrthoW_(0x5f000, -0x60000, -0x80000, 0x7f000, 0x1000, 0xc8000) */
-    d.b = -96.0f;
-    d.l = -128.0f;
-    d.r = 127.0f;
-    d.n = 1.0f;
-    d.f = 200.0f;
-    d.at[2] = -1.0f;   /* G3i_LookAt_((0, 0, 0), up (0, 1, 0), (0, 0, -1)) */
-    d.pos[0] = (float)(x - 0x80);
-    d.pos[1] = (float)-(y - 0x60);
-    d.pos[2] = -100.0f;
+    d.t = MNF(95.0f);   /* G3i_OrthoW_(0x5f000, -0x60000, -0x80000, 0x7f000, 0x1000, 0xc8000) */
+    d.b = MNF(-96.0f);
+    d.l = MNF(-128.0f);
+    d.r = MNF(127.0f);
+    d.n = MNF(1.0f);
+    d.f = MNF(200.0f);
+    d.at[2] = MNF(-1.0f);   /* G3i_LookAt_((0, 0, 0), up (0, 1, 0), (0, 0, -1)) */
+    d.pos[0] = MNI(x - 0x80);
+    d.pos[1] = MNI(-(y - 0x60));
+    d.pos[2] = MNF(-100.0f);
     if (chara) {
-        d.scale[0] = (flip ? -0xc800 : 0xc800) / 4096.0f;
-        d.scale[1] = d.scale[2] = 0xc000 / 4096.0f;
+        d.scale[0] = MN_FX12_NUM(flip ? -0xc800 : 0xc800);
+        d.scale[1] = d.scale[2] = MN_FX12_NUM(0xc000);
     } else {
-        d.scale[0] = (flip ? -0xd000 : 0xd000) / 4096.0f;
-        d.scale[1] = d.scale[2] = 0xd000 / 4096.0f;
+        d.scale[0] = MN_FX12_NUM(flip ? -0xd000 : 0xd000);
+        d.scale[1] = d.scale[2] = MN_FX12_NUM(0xd000);
     }
     d.cull = 0;   /* NNS_G3dGlbPolygonAttr(1, 0, 3 = no culling, 0, 0x1f, 0) */
     d.diff = 0x7fff;
@@ -786,10 +786,10 @@ static void init_spr(MnSpr *s, const MnRes *r, s32 anim, s32 prio, s32 oam, int 
  * the touch screen's message box (BG0, (0x10, 0x10)-(0xf0, 0x80)) at 1.25x between the characters. */
 static void TimeSelectMenu_Compose(void) {
     mn_comp_reset(0);
-    mn_comp_add(0, 0, 0, 256, 192, 0, 0, 2.5f, 1 << 0, 1);
-    mn_comp_add(0, 0, 0, 256, 192, 64, 0, 2.0f, (1 << 1) | (1 << 2) | (1 << 3), 0);
-    mn_comp_add(1, 0, 0x86, 256, 0xb8, 96, 384, 1.75f, 1 << 2, 0);
-    mn_comp_add(1, 0x10, 0x10, 0xf0, 0x80, 180, 214, 1.25f, (1 << 1) | (1 << 2) | (1 << 3), 0);
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(0), MNI(0), MNF(2.5f), 1 << 0, 1);
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(64), MNI(0), MNF(2.0f), (1 << 1) | (1 << 2) | (1 << 3), 0);
+    mn_comp_add(1, MNI(0), MNI(0x86), MNI(256), MNI(0xb8), MNI(96), MNI(384), MNF(1.75f), 1 << 2, 0);
+    mn_comp_add(1, MNI(0x10), MNI(0x10), MNI(0xf0), MNI(0x80), MNI(180), MNI(214), MNF(1.25f), (1 << 1) | (1 << 2) | (1 << 3), 0);
 }
 
 static void TimeSelectMenu_Create(s32 a, s32 b) {

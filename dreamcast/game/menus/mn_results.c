@@ -142,8 +142,8 @@ static void ResultsScreen_EmitWindow(RsWork *w) {
         if (h <= 0)
             continue;
         for (k = -1; k <= 1; k++)
-            mn_emit_bg_part(1, g_mn_layer[1][2].prio, img, (float)(shift + k * 256), (float)y0, 0, (float)y0,
-                            img->w < 256 ? img->w : 256, (float)h);
+            mn_emit_bg_part(1, g_mn_layer[1][2].prio, img, MNI(shift + k * 256), MNI(y0), MNI(0), MNI(y0),
+                            MNI(img->w < 256 ? img->w : 256), MNI(h));
     }
 }
 
@@ -166,7 +166,7 @@ static void ResultsScreen_DrawPlayerName(RsWork *w, s32 x, s32 y, s32 row) {
         return;
     for (i = 0; i < 8; i++, x += 8)   /* 7 glyphs (an unnamed player's identifier: 8) */
         if (x >= -8 && x < 0x100 && y >= -8 && y < 0xc0)
-            mn_emit_bg_part(0, 0, w->names, (float)x, (float)y, (float)(i * 8), (float)(row * 16), 8, 8);
+            mn_emit_bg_part(0, 0, w->names, MNI(x), MNI(y), MNI(i * 8), MNI(row * 16), MNI(8), MNI(8));
 }
 static void ResultsScreen_DrawHeader(RsWork *w) {
     MnSpr *spr = &w->spr[0];
@@ -315,22 +315,22 @@ static void ResultsScreen_DrawModel(RsWork *w, s32 chara, s32 x, s32 y, BOOL fli
     d.frame = m->frame;
     d.loop = m->loop;
     d.alpha = 31;
-    d.t = 95.0f;
-    d.b = -96.0f;
-    d.l = -128.0f;
-    d.r = 127.0f;
-    d.n = 1.0f;
-    d.f = 200.0f;
-    d.at[2] = -1.0f;
-    d.pos[0] = (float)(x - 0x80);
-    d.pos[1] = (float)-(y - 0x60);
-    d.pos[2] = -100.0f;
+    d.t = MNF(95.0f);
+    d.b = MNF(-96.0f);
+    d.l = MNF(-128.0f);
+    d.r = MNF(127.0f);
+    d.n = MNF(1.0f);
+    d.f = MNF(200.0f);
+    d.at[2] = MNF(-1.0f);
+    d.pos[0] = MNI(x - 0x80);
+    d.pos[1] = MNI(-(y - 0x60));
+    d.pos[2] = MNF(-100.0f);
     if (chara) {
-        d.scale[0] = (flip ? -0xc800 : 0xc800) / 4096.0f;
-        d.scale[1] = d.scale[2] = 0xc000 / 4096.0f;
+        d.scale[0] = MN_FX12_NUM(flip ? -0xc800 : 0xc800);
+        d.scale[1] = d.scale[2] = MN_FX12_NUM(0xc000);
     } else {
-        d.scale[0] = (flip ? -0xd000 : 0xd000) / 4096.0f;
-        d.scale[1] = d.scale[2] = 0xd000 / 4096.0f;
+        d.scale[0] = MN_FX12_NUM(flip ? -0xd000 : 0xd000);
+        d.scale[1] = d.scale[2] = MN_FX12_NUM(0xd000);
     }
     d.cull = 0;
     d.diff = 0x7fff;
@@ -672,7 +672,7 @@ static void init_spr(MnSpr *s, const MnRes *r, s32 anim, s32 prio, s32 oam, int 
 static void ResultsScreen_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(0);
-    mn_comp_add(1, 0x10, 0x10, 0xf0, 0x98, 152, 138, 1.5f, 1 << 3, 0);
+    mn_comp_add(1, MNI(0x10), MNI(0x10), MNI(0xf0), MNI(0x98), MNI(152), MNI(138), MNF(1.5f), 1 << 3, 0);
 }
 
 /* ResultsScreen_Create: CreateTask(the host's character, the guest's, the result kind), InitDisplay,

@@ -13,8 +13,8 @@
 #define PS1_SPU_CORE_CAP     (192u * 1024u)
 #define PS1_SPU_JINGLE_BASE  0x31000u /*  32 KiB: JINGLE.SRB (1-UP/Invinc/Drowning, 30 KiB) */
 #define PS1_SPU_JINGLE_CAP   (32u * 1024u)
-#define PS1_SPU_ZONE_BASE    0x39000u /* 192 KiB: active Z_*.SRB (<= 146 KiB) */
-#define PS1_SPU_ZONE_CAP     (192u * 1024u)
+#define PS1_SPU_ZONE_BASE    0x39000u /* 272 KiB: active Z_*.SRB (<= 146 KiB) or SYS.SRB (<= 256 KiB) */
+#define PS1_SPU_ZONE_CAP     (272u * 1024u)
 #define PS1_SPU_ZONE2_BASE   0x5E000u /* Battle Play optional 2nd bank when zone1 <= 148 KiB */
 #define PS1_SPU_PSG_BASE     0x7F800u /* 256 B: 8 x 32 B (56-sample = 7x8 DS PSG loops) */
 #define PS1_SPU_DUMMY_ADDR   0x7FFE0u /*  16 B: silent looping ADPCM block */

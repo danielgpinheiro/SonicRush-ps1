@@ -215,8 +215,8 @@ static void mb_bg(MsgBoxWork *w, s32 cur) {
     s32 ys = a < 0 ? -a : 0, ye = 192 - b;
     if (!w->bg)
         return;
-    mn_emit_bg_part(w->engine, w->prio, w->bg, 0, (float)ys, 0, (float)(ys + a), 256, (float)(split - ys));
-    mn_emit_bg_part(w->engine, w->prio, w->bg, 0, (float)split, 0, (float)(split + b), 256, (float)(ye - split));
+    mn_emit_bg_part(w->engine, w->prio, w->bg, MNI(0), MNI(ys), MNI(0), MNI(ys + a), MNI(256), MNI(split - ys));
+    mn_emit_bg_part(w->engine, w->prio, w->bg, MNI(0), MNI(split), MNI(0), MNI(split + b), MNI(256), MNI(ye - split));
 }
 
 static void mb_cursor_pos(MsgBoxWork *w) {

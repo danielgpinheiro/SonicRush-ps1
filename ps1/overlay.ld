@@ -101,5 +101,30 @@ SECTIONS {
             . = ALIGN(4);
             __sru_bossexovl_end = .;
         }
+        .menusovl {
+            __sru_menusovl_start = .;
+            *pm1.o(.text.menusovl)
+            *mn_ps1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_core.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_main.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_story.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_title.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_titlemenu.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_zonemap.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_actsel.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_psel.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_options.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_timeattack.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_tryagain.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_records.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_navi.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_msgbox.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_titledemo.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_vs.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_timeselect.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *mn_results.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_menusovl_end = .;
+        }
     }
 }

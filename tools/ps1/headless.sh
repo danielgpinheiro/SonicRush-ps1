@@ -85,7 +85,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-case "$KIND" in release | test | perf | testperf | dbg | testdbg | perfdbg | pakt | bench | benchc | model | modeltest | boss1 | bossf | z11m | z11mlod | core | playz11) ;; *) echo "headless.sh: unknown kind $KIND" >&2; exit 4 ;; esac
+case "$KIND" in release | test | perf | testperf | dbg | testdbg | perfdbg | pakt | bench | benchc | model | modeltest | boss1 | bossf | z11m | z11mlod | core | playz11 | playz11dbg | playmenu | playmenudbg | menusoak) ;; *) echo "headless.sh: unknown kind $KIND" >&2; exit 4 ;; esac
 RAM_ARGS=(-2mb)
 EMU=/Applications/PCSX-Redux.app/Contents/MacOS/PCSX-Redux
 EMUNAME=$(basename "$EMU")

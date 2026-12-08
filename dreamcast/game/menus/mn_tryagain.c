@@ -150,12 +150,12 @@ static void TryAgain_DrawSplit(TryAgainWork *p) {
         return;
     /* lines 0..0x5f: row (y + r - 0x60) & 0xff */
     if (160 + r < 192)
-        mn_emit_bg_part(1, 0, img, 0, 0, 0, (float)(160 + r), 256, (float)(192 - 160 - r));
-    mn_emit_bg_part(1, 0, img, 0, (float)(0x60 - r), 0, 0, 256, (float)r);
+        mn_emit_bg_part(1, 0, img, MNI(0), MNI(0), MNI(0), MNI(160 + r), MNI(256), MNI(192 - 160 - r));
+    mn_emit_bg_part(1, 0, img, MNI(0), MNI(0x60 - r), MNI(0), MNI(0), MNI(256), MNI(r));
     /* lines 0x60..0xbf: row (y + 0x60 - r) & 0xff */
-    mn_emit_bg_part(1, 0, img, 0, 0x60, 0, (float)(192 - r), 256, (float)r);
+    mn_emit_bg_part(1, 0, img, MNI(0), MNI(0x60), MNI(0), MNI(192 - r), MNI(256), MNI(r));
     if (r < 32)
-        mn_emit_bg_part(1, 0, img, 0, (float)(160 + r), 0, 0, 256, (float)(32 - r));
+        mn_emit_bg_part(1, 0, img, MNI(0), MNI(160 + r), MNI(0), MNI(0), MNI(256), MNI(32 - r));
 }
 
 static void spr_set(TryAgainWork *w, s32 i, s32 id) {
@@ -372,7 +372,7 @@ static void TryAgain_InitBackgrounds(TryAgainWork *p) {
 static void TryAgain_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(0);
-    mn_comp_add(1, 8, 10, 252, 182, 10, 70, 1.4f, 1 << 1, 0);
+    mn_comp_add(1, MNI(8), MNI(10), MNI(252), MNI(182), MNI(10), MNI(70), MNF(1.4f), 1 << 1, 0);
 }
 
 void TryAgain_Start(void) {

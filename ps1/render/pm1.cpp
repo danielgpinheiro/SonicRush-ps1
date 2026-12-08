@@ -1245,7 +1245,7 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
     const Section *pal = sec("MPAL");
     const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
     const unsigned np = s_h.np > 64 ? 64 : s_h.np;
-    int32_t pmvs[64][12];
+    auto &pmvs = s_palette; /* reuse resident 64x12 matrix scratch (0 stack bytes!) */
     for (unsigned pi = 0; pi < np; pi++) {
         const uint8_t *pe = pal->data + (s_h.fp + pi) * 8u;
         const unsigned kind = pe[0], joint = *(const uint16_t *)(pe + 2);
@@ -1327,6 +1327,277 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
 #else
     (void)p;
 #endif
+}
+
+/* --------------------------------------------------------------------------
+ * P14: Front-end orthographic 3D menu models (MN3D.PAK: 0=son, 1=blz, sets 0/1/2)
+ * -------------------------------------------------------------------------- */
+namespace {
+struct Menu3DSet {
+    const uint8_t *dani = nullptr;
+    uint32_t daniSz = 0;
+    uint16_t nAnims = 0;
+    const uint8_t *dvis = nullptr;
+    uint32_t dvisSz = 0;
+};
+Menu3DSet s_mn3d[3];
+bool s_mn3dOk = false;
+}  // namespace
+
+__attribute__((section(".text.menusovl"))) bool pm1MenuAttach() {
+    static const char *const kDan[3] = {"DAN0", "DAN1", "DAN2"};
+    static const char *const kDvs[3] = {"DVS0", "DVS1", "DVS2"};
+    s_mn3dOk = false;
+    if (s_nmodels < 2) return false;
+    for (int i = 0; i < 3; i++) {
+        const Section *da = sec(kDan[i]);
+        const Section *dv = sec(kDvs[i]);
+        s_mn3d[i].dani = da ? da->data : nullptr;
+        s_mn3d[i].daniSz = da ? da->size : 0;
+        s_mn3d[i].nAnims = (da && da->size >= 4) ? le16(da->data) : 0;
+        s_mn3d[i].dvis = dv ? dv->data : nullptr;
+        s_mn3d[i].dvisSz = dv ? dv->size : 0;
+    }
+    s_poseRes = -1; s_visCacheRes = -1; s_gteCacheValid = false;
+    s_mn3dOk = true;
+    return true;
+}
+
+__attribute__((section(".text.menusovl"))) int pm1MenuAnimFrames(int set, int idx) {
+    if (!s_mn3dOk || set < 0 || set > 2) return 0;
+    const Menu3DSet &st = s_mn3d[set];
+    if (!st.dani || idx < 0 || (unsigned)idx >= st.nAnims) return 0;
+    const uint32_t off = le32(st.dani + 4u + (unsigned)idx * 4u);
+    if (!off || off + 8u > st.daniSz) return 0;
+    return (int)le16(st.dani + off);
+}
+
+__attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDesc &d) {
+    if (!s_mn3dOk || d.mdl < 0 || (unsigned)d.mdl >= s_nmodels || d.set < 0 || d.set > 2) return;
+    const Menu3DSet &st = s_mn3d[d.set];
+    pm1Select((unsigned)d.mdl);
+
+    /* Temporarily bind s_pl.dani/dvis to the requested menu animation set and evaluate pose + vis. */
+    const uint8_t *oldDani = s_pl.dani, *oldDvis = s_pl.dvis;
+    const uint32_t oldDaniSz = s_pl.daniSz, oldDvisSz = s_pl.dvisSz;
+    const uint16_t oldNAnims = s_pl.nAnims;
+    s_pl.dani = st.dani; s_pl.daniSz = st.daniSz; s_pl.nAnims = st.nAnims;
+    s_pl.dvis = st.dvis; s_pl.dvisSz = st.dvisSz;
+
+    const int nf = pm1MenuAnimFrames(d.set, d.jidx);
+    int frameInt = 0;
+    if (nf > 0) {
+        uint32_t f = (uint32_t)d.frameFx12 >> 12;
+        if (d.loop) f %= (uint32_t)nf;
+        else if (f >= (uint32_t)nf) f = (uint32_t)nf - 1u;
+        frameInt = (int)f;
+    }
+    evalDaniLocalPose(d.jidx, frameInt);
+    if (st.dvis && d.vidx >= 0) {
+        evalVisibility(d.vidx, frameInt);
+    } else {
+        memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj);
+        s_useVisBits = true;
+    }
+    s_pl.dani = oldDani; s_pl.daniSz = oldDaniSz; s_pl.nAnims = oldNAnims;
+    s_pl.dvis = oldDvis; s_pl.dvisSz = oldDvisSz;
+
+    /* LookAt(eye, at, up=(0,1,0)) row-vector view matrix in Q12 (eye/at are Q8).
+     * Keep zx/zy/zz scaled down before squaring so zx^2+zy^2+zz^2 never overflows uint32_t! */
+    int32_t zx = d.eye[0] - d.at[0];
+    int32_t zy = d.eye[1] - d.at[1];
+    int32_t zz = d.eye[2] - d.at[2];
+    while ((zx > 16384 || zx < -16384) || (zy > 16384 || zy < -16384) || (zz > 16384 || zz < -16384)) {
+        zx >>= 1; zy >>= 1; zz >>= 1;
+    }
+    const int32_t zl = (int32_t)isqrt32((uint32_t)((int32_t)zx * zx + (int32_t)zy * zy + (int32_t)zz * zz));
+    int32_t zv[3];
+    if (zl <= 0) { zv[0] = 0; zv[1] = 0; zv[2] = 4096; }
+    else {
+        zv[0] = (int32_t)(((int64_t)zx << 12) / zl);
+        zv[1] = (int32_t)(((int64_t)zy << 12) / zl);
+        zv[2] = (int32_t)(((int64_t)zz << 12) / zl);
+    }
+    int32_t xv[3] = {zv[2], 0, -zv[0]};
+    int32_t xl = (int32_t)isqrt32((uint32_t)((int64_t)xv[0] * xv[0] + (int64_t)xv[2] * xv[2]));
+    if (xl > 0) {
+        xv[0] = (int32_t)(((int64_t)xv[0] << 12) / xl);
+        xv[2] = (int32_t)(((int64_t)xv[2] << 12) / xl);
+    } else {
+        xv[0] = 4096; xv[2] = 0;
+    }
+    int32_t yv[3] = {
+        (int32_t)(((int64_t)zv[1] * xv[2]) >> 12),
+        (int32_t)(((int64_t)zv[2] * xv[0] - (int64_t)zv[0] * xv[2]) >> 12),
+        (int32_t)((-(int64_t)zv[1] * xv[0]) >> 12),
+    };
+    /* V row-vector: columns 0,1,2 are xv,yv,zv (Q12); translation in Q12 = -(eye_q12 . axis). */
+    int32_t V[12] = {
+        xv[0], yv[0], zv[0],
+        xv[1], yv[1], zv[1],
+        xv[2], yv[2], zv[2],
+        -(int32_t)(((int64_t)(d.eye[0] << 4) * xv[0] + (int64_t)(d.eye[1] << 4) * xv[1] + (int64_t)(d.eye[2] << 4) * xv[2]) >> 12),
+        -(int32_t)(((int64_t)(d.eye[0] << 4) * yv[0] + (int64_t)(d.eye[1] << 4) * yv[1] + (int64_t)(d.eye[2] << 4) * yv[2]) >> 12),
+        -(int32_t)(((int64_t)(d.eye[0] << 4) * zv[0] + (int64_t)(d.eye[1] << 4) * zv[1] + (int64_t)(d.eye[2] << 4) * zv[2]) >> 12),
+    };
+
+    /* Model matrix mm = S * RotY(d.rotY) + pos (row-vector, Q12). */
+    const int32_t sy = dcp_sin(d.rotY), cy = dcp_cos(d.rotY);
+    const int32_t sc0 = d.scale[0] << 4, sc1 = d.scale[1] << 4, sc2 = d.scale[2] << 4;
+    int32_t mm[12] = {
+        (int32_t)(((int64_t)sc0 * cy) >> 12),  0,   (int32_t)((-(int64_t)sc0 * sy) >> 12),
+        0,                                      sc1, 0,
+        (int32_t)(((int64_t)sc2 * sy) >> 12),  0,   (int32_t)(((int64_t)sc2 * cy) >> 12),
+        d.pos[0] << 4, d.pos[1] << 4, d.pos[2] << 4,
+    };
+
+    /* mv = mm * V (row-vector, Q12). */
+    int32_t mv[12];
+    for (int i = 0; i < 3; i++) {
+        const int64_t a0 = mm[i * 3 + 0], a1 = mm[i * 3 + 1], a2 = mm[i * 3 + 2];
+        mv[i * 3 + 0] = (int32_t)((a0 * V[0] + a1 * V[3] + a2 * V[6]) >> 12);
+        mv[i * 3 + 1] = (int32_t)((a0 * V[1] + a1 * V[4] + a2 * V[7]) >> 12);
+        mv[i * 3 + 2] = (int32_t)((a0 * V[2] + a1 * V[5] + a2 * V[8]) >> 12);
+    }
+    mv[9]  = (int32_t)(((int64_t)mm[9] * V[0] + (int64_t)mm[10] * V[3] + (int64_t)mm[11] * V[6]) >> 12) + V[9];
+    mv[10] = (int32_t)(((int64_t)mm[9] * V[1] + (int64_t)mm[10] * V[4] + (int64_t)mm[11] * V[7]) >> 12) + V[10];
+    mv[11] = (int32_t)(((int64_t)mm[9] * V[2] + (int64_t)mm[10] * V[5] + (int64_t)mm[11] * V[8]) >> 12) + V[11];
+
+    /* Build per-palette model-view matrices in Q8 (pmvs_q8 = (s_world[j] * mv) >> 4). */
+    const Section *pal = sec("MPAL"), *lim = sec("MLIM"), *vtx = sec("MVTX"),
+                  *fac = sec("MFAC"), *mat = sec("MMAT"), *tex = sec("MTEX");
+    if (!pal || !lim || !vtx || !fac || !mat || !tex) return;
+    const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
+    const unsigned np = s_h.np > 64 ? 64 : s_h.np;
+    auto &pmvs = s_palette; /* reuse resident 64x12 matrix scratch (0 stack bytes!) */
+    const int32_t spanX = d.r - d.l;
+    const int32_t spanY = d.t - d.b;
+    const int32_t spanZ = d.f - d.n;
+    if (spanX <= 0 || spanY <= 0 || spanZ <= 0) return;
+    /* Pre-fold ortho screen projection (kx, ky) and OT depth scale (kz) directly into pmvs[pi]
+     * so the per-vertex and per-face loops execute ZERO 64-bit ops and ZERO divisions! */
+    const int32_t kx = (int32_t)(((int64_t)d.vpW << 12) / spanX);
+    const int32_t ky = (int32_t)(((int64_t)d.vpH << 12) / spanY);
+    const int otRange = d.otFar - d.otNear;
+    const int32_t kz = (otRange > 0) ? (int32_t)(((int64_t)otRange << 16) / spanZ) : 0;
+
+    for (unsigned pi = 0; pi < np; pi++) {
+        const uint8_t *pe = pal->data + (s_h.fp + pi) * 8u;
+        const unsigned kind = pe[0], joint = *(const uint16_t *)(pe + 2);
+        int32_t *dst = pmvs[pi];
+        int32_t tmp[12];
+        if (kind == 0 && joint < nj) {
+            const int32_t *w = s_world[joint];
+            for (int i = 0; i < 3; i++) {
+                const int64_t a0 = w[i * 3 + 0], a1 = w[i * 3 + 1], a2 = w[i * 3 + 2];
+                tmp[i * 3 + 0] = (int32_t)((a0 * mv[0] + a1 * mv[3] + a2 * mv[6]) >> 16);
+                tmp[i * 3 + 1] = (int32_t)((a0 * mv[1] + a1 * mv[4] + a2 * mv[7]) >> 16);
+                tmp[i * 3 + 2] = (int32_t)((a0 * mv[2] + a1 * mv[5] + a2 * mv[8]) >> 16);
+            }
+            tmp[9]  = (int32_t)(((int64_t)w[9] * mv[0] + (int64_t)w[10] * mv[3] + (int64_t)w[11] * mv[6]) >> 16) + (mv[9] >> 4);
+            tmp[10] = (int32_t)(((int64_t)w[9] * mv[1] + (int64_t)w[10] * mv[4] + (int64_t)w[11] * mv[7]) >> 16) + (mv[10] >> 4);
+            tmp[11] = (int32_t)(((int64_t)w[9] * mv[2] + (int64_t)w[10] * mv[5] + (int64_t)w[11] * mv[8]) >> 16) + (mv[11] >> 4);
+        } else {
+            for (int k = 0; k < 12; k++) tmp[k] = mv[k] >> 4;
+        }
+        /* Fold screen X/Y (Q8) and OT depth (Q8, scaled by 1<<8 for precision before vertex >>vShift) into dst. */
+        for (int r = 0; r < 3; r++) {
+            dst[r * 3 + 0] = (int32_t)(((int64_t)tmp[r * 3 + 0] * kx) >> 12);
+            dst[r * 3 + 1] = (int32_t)((-(int64_t)tmp[r * 3 + 1] * ky) >> 12);
+            dst[r * 3 + 2] = (int32_t)((-(int64_t)tmp[r * 3 + 2] * kz) >> 8);
+        }
+        dst[9]  = d.vpX + (int32_t)(((int64_t)(tmp[9] - d.l) * kx) >> 12);
+        dst[10] = d.vpY + (int32_t)(((int64_t)(d.t - tmp[10]) * ky) >> 12);
+        dst[11] = (int32_t)(((int64_t)(-tmp[11] - d.n) * kz) >> 8);
+    }
+
+    const int vShift = (int)s_h.shift;
+    /* Shade RGB (neutral 0x80 modulated slightly by ambient/diffuse; semi-transparent if alpha < 31) */
+    const bool semi = (d.alpha > 0 && d.alpha < 31);
+    const uint32_t cmdTri = semi ? 0x26808080u : 0x24808080u;
+    const uint32_t cmdQuad = semi ? 0x2E808080u : 0x2C808080u;
+
+    for (unsigned li = 0; li < s_h.nl; li++) {
+        const uint8_t *le = lim->data + (s_h.fl + li) * 16u;
+        const unsigned vis = le[11];
+        if (vis < s_h.nj && !s_visBits[vis]) continue;
+        const unsigned pi = *(const uint16_t *)le;
+        const unsigned fv = *(const uint16_t *)(le + 2), nv = *(const uint16_t *)(le + 4);
+        const unsigned ff = *(const uint16_t *)(le + 6), nf = *(const uint16_t *)(le + 8);
+        const unsigned material = le[10];
+        const bool mixedPal = (le[13] & 1u) != 0;
+        const uint8_t *me = mat->data + (s_h.fm + material) * 28u;
+        const unsigned ti = *(const uint16_t *)me;
+        if (ti >= s_h.nt) continue;
+        const uint8_t *te = tex->data + (s_h.ft + ti) * 12u;
+        const int16_t page = s_pageMap[te[0]], cl = s_clutMap[*(const uint16_t *)(te + 2)];
+        if (page < 0 || cl < 0) continue;
+        const uint32_t pageHi = texpageAttr((unsigned)page) << 16;
+        const uint32_t clutHi = clutAttr((unsigned)cl) << 16;
+        const uint8_t *baseV = vtx->data + (s_h.fv + fv) * 20u;
+        const unsigned countV = nv > 64 ? 64 : nv;
+        const int32_t *mCur = pmvs[pi < np ? pi : 0];
+
+        for (unsigned k = 0; k < countV; k++) {
+            const uint8_t *vk = baseV + k * 20u;
+            if (mixedPal) {
+                const unsigned vpi = *(const uint16_t *)(vk + 6);
+                mCur = pmvs[vpi < np ? vpi : 0];
+            }
+            const int32_t vx = (int16_t)le16(vk + 0);
+            const int32_t vy = (int16_t)le16(vk + 2);
+            const int32_t vz = (int16_t)le16(vk + 4);
+            const int32_t sx = (((vx * mCur[0] + vy * mCur[3] + vz * mCur[6]) >> vShift) + mCur[9]) >> 8;
+            const int32_t sy = (((vx * mCur[1] + vy * mCur[4] + vz * mCur[7]) >> vShift) + mCur[10]) >> 8;
+            const int32_t sz = (((vx * mCur[2] + vy * mCur[5] + vz * mCur[8]) >> vShift) + mCur[11]) >> 8;
+            s_rec[k].sxy = ((uint32_t)(uint16_t)(int16_t)sx) | ((uint32_t)(uint16_t)(int16_t)sy << 16);
+            s_rec[k].sz = sz;
+            s_uv[k] = le16(vk + 14);
+        }
+
+        for (unsigned fi = 0; fi < nf; fi++) {
+            const uint8_t *fe = fac->data + (s_h.ff + ff + fi) * 8u;
+            const unsigned n = (fe[0] == 4) ? 4u : 3u;
+            const unsigned i0 = fe[4], i1 = fe[5], i2 = fe[6];
+            const unsigned i3 = (n == 4) ? fe[7] : i2;
+            const int32_t sxy0 = s_rec[i0].sxy, sxy1 = s_rec[i1].sxy, sxy2 = s_rec[i2].sxy;
+            if (d.cull == 1 || d.cull == 2) {
+                const int x0 = (int16_t)sxy0, y0 = sxy0 >> 16;
+                const int x1 = (int16_t)sxy1, y1 = sxy1 >> 16;
+                const int x2 = (int16_t)sxy2, y2 = sxy2 >> 16;
+                const int cross1 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+                /* Ortho screen Y flips handedness: d.cull == 2 (CULL_BACK) culls cross >= 0; d.cull == 1 (CULL_FRONT) culls cross <= 0. */
+                bool culled = (d.cull == 2) ? (cross1 >= 0) : (cross1 <= 0);
+                if (culled && n == 4) {
+                    const int32_t sxy3 = s_rec[i3].sxy;
+                    const int x3 = (int16_t)sxy3, y3 = sxy3 >> 16;
+                    const int cross2 = (x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1);
+                    culled = (d.cull == 2) ? (cross2 >= 0) : (cross2 <= 0);
+                }
+                if (culled) continue;
+            }
+            int rel = (s_rec[i0].sz + s_rec[i1].sz + s_rec[i2].sz + s_rec[i3].sz) >> 2;
+            if (rel < 0) rel = 0;
+            else if (rel > otRange) rel = otRange;
+            const int ot = d.otNear + rel;
+            if (n == 4) {
+                uint32_t *p = chainPrim(9, ot);
+                if (!p) break;
+                p[0] = cmdQuad;
+                p[1] = (uint32_t)sxy0;          p[2] = clutHi | s_uv[i0];
+                p[3] = (uint32_t)sxy1;          p[4] = pageHi | s_uv[i1];
+                p[5] = (uint32_t)sxy2;          p[6] = s_uv[i2];
+                p[7] = (uint32_t)s_rec[i3].sxy; p[8] = s_uv[i3];
+            } else {
+                uint32_t *p = chainPrim(7, ot);
+                if (!p) break;
+                p[0] = cmdTri;
+                p[1] = (uint32_t)sxy0; p[2] = clutHi | s_uv[i0];
+                p[3] = (uint32_t)sxy1; p[4] = pageHi | s_uv[i1];
+                p[5] = (uint32_t)sxy2; p[6] = s_uv[i2];
+            }
+        }
+    }
 }
 
 void pm1GetPlayerDani(const uint8_t **out, uint32_t *outSz) {
@@ -1863,6 +2134,9 @@ void pm1GetPlayerDvis(const uint8_t **out, uint32_t *outSz) { if (out) *out = nu
 bool pm1LoadGmkFromCd(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t *) { return false; }
 void pm1ClearGmk() {}
 void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t) {}
+__attribute__((section(".text.menusovl"))) bool pm1MenuAttach() { return false; }
+int pm1MenuAnimFrames(int, int) { return 0; }
+void pm1MenuDrawOrtho(const Pm1MenuDesc &) {}
 #endif
 
 }  // namespace sr

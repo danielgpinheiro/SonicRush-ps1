@@ -32,9 +32,9 @@ bossf) FLAGS="MODEL_BENCH=1 BOSSF=1" ;;
 z11m) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11M=1" ;;
 z11mlod) FLAGS="STAGE_BENCH=1 STAGE_ASM=1 MODEL_BENCH=1 Z11MLOD=1" ;;
 core|corez12|coreblz|coreblz12) FLAGS="CORE=1 TEST=1 STAGE_ASM=1" ;;
-playz11|playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92|playz13|playz23|playz33|playz43|playz53|playz63|playz73|playzf3|playbex)
+playz11|playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92|playz13|playz23|playz33|playz43|playz53|playz63|playz73|playzf3|playbex|playmenu)
     FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1" ;;
-playz11dbg|playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg|playz13dbg|playz23dbg|playz33dbg|playz43dbg|playz53dbg|playz63dbg|playz73dbg|playzf3dbg|playbexdbg)
+playz11dbg|playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg|playz13dbg|playz23dbg|playz33dbg|playz43dbg|playz53dbg|playz63dbg|playz73dbg|playzf3dbg|playbexdbg|playmenudbg|menusoak)
     FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1 DEBUG_OVERLAY=1" ;;
 audt) FLAGS="CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1 AUDIO_TEST=1 DEBUG_OVERLAY=1" ;;
 benchc) FLAGS="STAGE_BENCH=1 STAGE_ASM=0" ;;
@@ -46,9 +46,9 @@ OUT=build/ps1/$KIND
 BIN_KIND=$KIND
 case "$KIND" in
 corez12|coreblz|coreblz12) BIN_KIND=core ;;
-playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92|playz13|playz23|playz33|playz43|playz53|playz63|playz73|playzf3|playbex)
+playz12|playblz|playz21|playz22|playz31|playz32|playz41|playz42|playz51|playz52|playz61|playz62|playz71|playz72|playz81|playz82|playz91|playz92|playz13|playz23|playz33|playz43|playz53|playz63|playz73|playzf3|playbex|playmenu)
     BIN_KIND=playz11 ;;
-playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg|playz13dbg|playz23dbg|playz33dbg|playz43dbg|playz53dbg|playz63dbg|playz73dbg|playzf3dbg|playbexdbg)
+playz12dbg|playblzdbg|playz21dbg|playz22dbg|playz31dbg|playz32dbg|playz41dbg|playz42dbg|playz51dbg|playz52dbg|playz61dbg|playz62dbg|playz71dbg|playz72dbg|playz81dbg|playz82dbg|playz91dbg|playz92dbg|playz13dbg|playz23dbg|playz33dbg|playz43dbg|playz53dbg|playz63dbg|playz73dbg|playzf3dbg|playbexdbg|playmenudbg|menusoak)
     BIN_KIND=playz11dbg ;;
 esac
 BIN_OUT=build/ps1/$BIN_KIND
@@ -66,6 +66,8 @@ OVL=$BIN_OUT/Overlay.testovl
 [ -f "$EXE" ] && [ -f "$OVL" ] || { echo "mkdisc.sh: $EXE or $OVL missing" >&2; exit 1; }
 if [ "$BIN_OUT" != "$OUT" ]; then
     cp "$BIN_OUT/srush.elf" "$OUT/srush.elf"
+    cp "$BIN_OUT/srush.map" "$OUT/srush.map"
+    cp "$BIN_OUT/srush.ps-exe" "$OUT/srush.ps-exe"
     cp "$BIN_OUT/srbuild.h" "$OUT/srbuild.h"
 fi
 
@@ -112,8 +114,9 @@ if [ "$KIND" = boss1 ] || [ "$KIND" = bossf ]; then
     python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" $MODELS >/dev/null
     PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
 fi
-IS_CORE=0; IS_PLAY=0; IS_BOSS=0; PLAY_BLZ=0; STG_ID=z11
+IS_CORE=0; IS_PLAY=0; IS_BOSS=0; IS_MENU=0; PLAY_BLZ=0; STG_ID=z11
 case "$KIND" in
+playmenu|playmenudbg|menusoak) IS_MENU=1 ;;
 core) IS_CORE=1; STG_ID=z11 ;;
 corez12) IS_CORE=1; STG_ID=z12 ;;
 coreblz) IS_CORE=1; PLAY_BLZ=1; STG_ID=z11 ;;
@@ -125,6 +128,138 @@ playz13|playz13dbg|playz23|playz23dbg|playz33|playz33dbg|playz43|playz43dbg|play
     IS_CORE=1; IS_PLAY=1; IS_BOSS=1; STG_ID=$(echo "$KIND" | sed 's/^play//; s/dbg$//') ;;
 playz*) IS_CORE=1; IS_PLAY=1; STG_ID=$(echo "$KIND" | sed 's/^play//; s/dbg$//') ;;
 esac
+
+if [ "$IS_MENU" = 1 ]; then
+    [ -f build/ps1/packs/MNDATA.PAK ] && [ -f build/ps1/packs/MN3D.PAK ] && [ -f build/ps1/audio/srb/SYS.SRB ] || \
+        python3 -I tools/ps1/pack_menus.py >/dev/null
+    [ -f "$BIN_OUT/Overlay.menusovl" ] || { echo "mkdisc.sh: Overlay.menusovl missing" >&2; exit 1; }
+    [ -f "$BIN_OUT/Overlay.zonesovl" ] || { echo "mkdisc.sh: Overlay.zonesovl missing" >&2; exit 1; }
+    cp build/dreamcast/player/trig.bin "$ISO/TRIG.BIN"
+    cp build/dreamcast/player/physics.bin "$ISO/PHYS.BIN"
+    cp "$BIN_OUT/Overlay.menusovl" "$ISO/MENUS.OVL"
+    cp "$BIN_OUT/Overlay.zonesovl" "$ISO/ZONES.OVL"
+    cp build/ps1/packs/MNDATA.PAK "$ISO/MNDATA.PAK"
+    cp build/ps1/packs/MN3D.PAK "$ISO/MN3D.PAK"
+    cp build/ps1/packs/z11.PAK "$ISO/Z11.PAK"
+    [ -f build/ps1/packs/Z1SPR.PAK ] || python3 -I tools/ps1/pack_zone_spr.py build/ps1/packs/Z1SPR.PAK --zone 1 >/dev/null
+    [ -f build/ps1/packs/Z1GMK.PAK ] || python3 -I tools/ps1/pack_zone_gmk.py build/ps1/packs/MODELS.PAK build/ps1/packs/Z1GMK.PAK --zone 1 >/dev/null
+    cp build/ps1/packs/Z1SPR.PAK "$ISO/Z1SPR.PAK"
+    cp build/ps1/packs/Z1GMK.PAK "$ISO/Z1GMK.PAK"
+    python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son --stride 3 >/dev/null
+    cp build/ps1/audio/MUSIC.TBL "$ISO/MUSIC.TBL"
+    cp build/dreamcast/audio/disc_music/streams.txt "$ISO/STREAMS.TXT"
+    cp build/ps1/audio/srb/CORE.SRB "$ISO/CORE.SRB"
+    cp build/ps1/audio/srb/JINGLE.SRB "$ISO/JINGLE.SRB"
+    cp build/ps1/audio/srb/SYS.SRB "$ISO/SYS.SRB"
+    cp build/ps1/audio/srb/Z_Z1S.SRB "$ISO/Z_Z1S.SRB"
+    PAK_LINE="<file name=\"TRIG.BIN\" type=\"data\" source=\"$ROOT/$ISO/TRIG.BIN\" date=\"$DATE\"/>
+<file name=\"PHYS.BIN\" type=\"data\" source=\"$ROOT/$ISO/PHYS.BIN\" date=\"$DATE\"/>
+<file name=\"MENUS.OVL\" type=\"data\" source=\"$ROOT/$ISO/MENUS.OVL\" date=\"$DATE\"/>
+<file name=\"ZONES.OVL\" type=\"data\" source=\"$ROOT/$ISO/ZONES.OVL\" date=\"$DATE\"/>
+<file name=\"MNDATA.PAK\" type=\"data\" source=\"$ROOT/$ISO/MNDATA.PAK\" date=\"$DATE\"/>
+<file name=\"MN3D.PAK\" type=\"data\" source=\"$ROOT/$ISO/MN3D.PAK\" date=\"$DATE\"/>
+<file name=\"Z11.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z11.PAK\" date=\"$DATE\"/>
+<file name=\"Z1SPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z1SPR.PAK\" date=\"$DATE\"/>
+<file name=\"Z1GMK.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z1GMK.PAK\" date=\"$DATE\"/>
+<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>
+<file name=\"MUSIC.TBL\" type=\"data\" source=\"$ROOT/$ISO/MUSIC.TBL\" date=\"$DATE\"/>
+<file name=\"STREAMS.TXT\" type=\"data\" source=\"$ROOT/$ISO/STREAMS.TXT\" date=\"$DATE\"/>
+<file name=\"CORE.SRB\" type=\"data\" source=\"$ROOT/$ISO/CORE.SRB\" date=\"$DATE\"/>
+<file name=\"JINGLE.SRB\" type=\"data\" source=\"$ROOT/$ISO/JINGLE.SRB\" date=\"$DATE\"/>
+<file name=\"SYS.SRB\" type=\"data\" source=\"$ROOT/$ISO/SYS.SRB\" date=\"$DATE\"/>
+<file name=\"Z_Z1S.SRB\" type=\"data\" source=\"$ROOT/$ISO/Z_Z1S.SRB\" date=\"$DATE\"/>"
+    if [ "$KIND" = menusoak ]; then
+        printf 'SOAK' >"$ISO/SOAK.TAG"
+        PAK_LINE="$PAK_LINE
+<file name=\"SOAK.TAG\" type=\"data\" source=\"$ROOT/$ISO/SOAK.TAG\" date=\"$DATE\"/>
+<file name=\"MUSIC05.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC05.XA\" date=\"$DATE\"/>
+<file name=\"MUSIC07.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC07.XA\" date=\"$DATE\"/>
+<file name=\"MUSIC08.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC08.XA\" date=\"$DATE\"/>"
+    elif [ "$KIND" = playmenudbg ]; then
+        cp build/ps1/packs/z12.PAK "$ISO/Z12.PAK"
+        cp build/ps1/packs/z13.PAK "$ISO/Z13.PAK"
+        cp "$BIN_OUT/Overlay.boss1ovl" "$ISO/BOSS1.OVL"
+        [ -f build/ps1/packs/B1.PAK ] || python3 -I tools/ps1/pack_boss.py --boss z13 --out build/ps1/packs/B1.PAK >/dev/null
+        [ -f build/ps1/packs/BSPR.PAK ] || python3 -I tools/ps1/pack_zone_spr.py build/ps1/packs/BSPR.PAK --zone boss >/dev/null
+        cp build/ps1/packs/B1.PAK "$ISO/B1.PAK"
+        cp build/ps1/packs/BSPR.PAK "$ISO/BSPR.PAK"
+        python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --chara blz --stride 3 >/dev/null
+        cp build/ps1/audio/srb/SYS_A06.SRB "$ISO/SYS_A06.SRB"
+        cp build/ps1/audio/srb/SYS_A07.SRB "$ISO/SYS_A07.SRB"
+        cp build/ps1/audio/srb/Z_Z1B.SRB "$ISO/Z_Z1B.SRB"
+        cp build/ps1/audio/srb/Z_Z1ES.SRB "$ISO/Z_Z1ES.SRB"
+        PAK_LINE="$PAK_LINE
+<file name=\"Z12.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z12.PAK\" date=\"$DATE\"/>
+<file name=\"Z13.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z13.PAK\" date=\"$DATE\"/>
+<file name=\"BOSS1.OVL\" type=\"data\" source=\"$ROOT/$ISO/BOSS1.OVL\" date=\"$DATE\"/>
+<file name=\"B1.PAK\" type=\"data\" source=\"$ROOT/$ISO/B1.PAK\" date=\"$DATE\"/>
+<file name=\"BSPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/BSPR.PAK\" date=\"$DATE\"/>
+<file name=\"BLZ.PAK\" type=\"data\" source=\"$ROOT/$ISO/BLZ.PAK\" date=\"$DATE\"/>
+<file name=\"SYS_A06.SRB\" type=\"data\" source=\"$ROOT/$ISO/SYS_A06.SRB\" date=\"$DATE\"/>
+<file name=\"SYS_A07.SRB\" type=\"data\" source=\"$ROOT/$ISO/SYS_A07.SRB\" date=\"$DATE\"/>
+<file name=\"Z_Z1B.SRB\" type=\"data\" source=\"$ROOT/$ISO/Z_Z1B.SRB\" date=\"$DATE\"/>
+<file name=\"Z_Z1ES.SRB\" type=\"data\" source=\"$ROOT/$ISO/Z_Z1ES.SRB\" date=\"$DATE\"/>
+<file name=\"MUSIC02.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC02.XA\" date=\"$DATE\"/>
+<file name=\"MUSIC05.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC05.XA\" date=\"$DATE\"/>
+<file name=\"MUSIC06.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC06.XA\" date=\"$DATE\"/>
+<file name=\"MUSIC07.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC07.XA\" date=\"$DATE\"/>
+<file name=\"MUSIC08.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC08.XA\" date=\"$DATE\"/>
+<file name=\"MUSIC09.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC09.XA\" date=\"$DATE\"/>
+<file name=\"MUSIC10.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC10.XA\" date=\"$DATE\"/>"
+    else
+        # playmenu: complete all-zones + all-bosses + all-12-XA front-end disc!
+        python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --chara blz --stride 3 >/dev/null
+        PAK_LINE="$PAK_LINE
+<file name=\"BLZ.PAK\" type=\"data\" source=\"$ROOT/$ISO/BLZ.PAK\" date=\"$DATE\"/>"
+        for OVL_PAIR in boss1ovl:BOSS1.OVL boss2ovl:BOSS2.OVL boss3ovl:BOSS3.OVL boss4ovl:BOSS4.OVL boss6ovl:BOSS6.OVL boss7ovl:BOSS7.OVL bossfovl:BOSSF.OVL bossexovl:BOSSEX.OVL; do
+            SRC_OVL=${OVL_PAIR%%:*}; DST_OVL=${OVL_PAIR#*:}
+            cp "$BIN_OUT/Overlay.$SRC_OVL" "$ISO/$DST_OVL"
+            PAK_LINE="$PAK_LINE
+<file name=\"$DST_OVL\" type=\"data\" source=\"$ROOT/$ISO/$DST_OVL\" date=\"$DATE\"/>"
+        done
+        for ZN in 2 3 4 5 6 7; do
+            [ -f "build/ps1/packs/Z${ZN}SPR.PAK" ] || python3 -I tools/ps1/pack_zone_spr.py "build/ps1/packs/Z${ZN}SPR.PAK" --zone "$ZN" >/dev/null
+            [ -f "build/ps1/packs/Z${ZN}GMK.PAK" ] || python3 -I tools/ps1/pack_zone_gmk.py build/ps1/packs/MODELS.PAK "build/ps1/packs/Z${ZN}GMK.PAK" --zone "$ZN" >/dev/null
+            cp "build/ps1/packs/Z${ZN}SPR.PAK" "$ISO/Z${ZN}SPR.PAK"
+            cp "build/ps1/packs/Z${ZN}GMK.PAK" "$ISO/Z${ZN}GMK.PAK"
+            PAK_LINE="$PAK_LINE
+<file name=\"Z${ZN}SPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z${ZN}SPR.PAK\" date=\"$DATE\"/>
+<file name=\"Z${ZN}GMK.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z${ZN}GMK.PAK\" date=\"$DATE\"/>"
+        done
+        [ -f build/ps1/packs/BSPR.PAK ] || python3 -I tools/ps1/pack_zone_spr.py build/ps1/packs/BSPR.PAK --zone boss >/dev/null
+        cp build/ps1/packs/BSPR.PAK "$ISO/BSPR.PAK"
+        PAK_LINE="$PAK_LINE
+<file name=\"BSPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/BSPR.PAK\" date=\"$DATE\"/>"
+        for STG in z12 z13 z21 z22 z23 z31 z32 z33 z41 z42 z43 z51 z52 z53 z61 z62 z63 z71 z72 z73 zf3; do
+            UP=$(echo "${STG}.PAK" | tr 'a-z' 'A-Z')
+            cp "build/ps1/packs/${STG}.PAK" "$ISO/$UP"
+            PAK_LINE="$PAK_LINE
+<file name=\"$UP\" type=\"data\" source=\"$ROOT/$ISO/$UP\" date=\"$DATE\"/>"
+        done
+        for BPAIR in z13:B1.PAK z23:B2.PAK z33:B3.PAK z43:B4.PAK z53:B5.PAK z63:B6.PAK z73:B7.PAK zf3:BF.PAK bex:BEX.PAK; do
+            BID=${BPAIR%%:*}; BPAK=${BPAIR#*:}
+            [ -f "build/ps1/packs/$BPAK" ] || python3 -I tools/ps1/pack_boss.py --boss "$BID" --out "build/ps1/packs/$BPAK" >/dev/null
+            cp "build/ps1/packs/$BPAK" "$ISO/$BPAK"
+            PAK_LINE="$PAK_LINE
+<file name=\"$BPAK\" type=\"data\" source=\"$ROOT/$ISO/$BPAK\" date=\"$DATE\"/>"
+        done
+        for SRB in build/ps1/audio/srb/*.SRB; do
+            BN=$(basename "$SRB")
+            case "$BN" in CORE.SRB|JINGLE.SRB|SYS.SRB|Z_Z1S.SRB) continue ;; esac
+            cp "$SRB" "$ISO/$BN"
+            PAK_LINE="$PAK_LINE
+<file name=\"$BN\" type=\"data\" source=\"$ROOT/$ISO/$BN\" date=\"$DATE\"/>"
+        done
+        for XA in MUSIC01.XA MUSIC02.XA MUSIC03.XA MUSIC04.XA MUSIC05.XA MUSIC06.XA MUSIC07.XA MUSIC08.XA MUSIC09.XA MUSIC10.XA MUSIC11.XA MUSIC12.XA; do
+            PAK_LINE="$PAK_LINE
+<file name=\"$XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/$XA\" date=\"$DATE\"/>"
+        done
+        # Keep root ISO directory <= 1 sector (<= 6 entries) so retail SCPH-101 BIOS always finds SYSTEM.CNF!
+        PAK_LINE="<dir name=\"DATA\">
+$PAK_LINE
+</dir>"
+    fi
+fi
 
 if [ "$IS_CORE" = 1 ] && [ "$IS_BOSS" = 1 ]; then
     cp build/dreamcast/player/trig.bin "$ISO/TRIG.BIN"
@@ -231,11 +366,11 @@ if [ "$IS_CORE" = 1 ] && [ "$IS_BOSS" = 0 ]; then
 <file name=\"Z${ZN}GMK.PAK\" type=\"data\" source=\"$ROOT/$ISO/Z${ZN}GMK.PAK\" date=\"$DATE\"/>"
 
         if [ "$PLAY_BLZ" = 1 ]; then
-            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --chara blz >/dev/null
+            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --chara blz --stride 3 >/dev/null
             PAK_LINE="$PAK_LINE
 <file name=\"BLZ.PAK\" type=\"data\" source=\"$ROOT/$ISO/BLZ.PAK\" date=\"$DATE\"/>"
         else
-            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son >/dev/null
+            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --chara son --stride 3 >/dev/null
             PAK_LINE="$PAK_LINE
 <file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
         fi

@@ -46,8 +46,8 @@ s32 SegaLogo_Interpolate(s32 from, s32 to, s32 n, s32 i, fx32 ease) {
 static void SegaLogo_Compose(void) {
     mn_comp_reset(0);
     g_mn_comp.fill = 0xffffffff;
-    mn_comp_add(0, 32, 44, 232, 142, 16, 166, 1.5f, 0, 0);    /* PRESENTED BY SEGA */
-    mn_comp_add(1, 40, 44, 232, 134, 336, 172, 1.5f, 0, 0);   /* CREATED BY SONIC TEAM */
+    mn_comp_add(0, MNI(32), MNI(44), MNI(232), MNI(142), MNI(16), MNI(166), MNF(1.5f), 0, 0);    /* PRESENTED BY SEGA */
+    mn_comp_add(1, MNI(40), MNI(44), MNI(232), MNI(134), MNI(336), MNI(172), MNF(1.5f), 0, 0);   /* CREATED BY SONIC TEAM */
 }
 
 static void SegaLogo_InitDisplay(void) {
@@ -365,7 +365,7 @@ static void TitleScreen_InitSprites(TitleScreenWork *p) {
 static void TitleScreen_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(0);
-    mn_comp_add(1, 40, 78, 216, 106, 144, 318, 2.0f, 0xf, 0);
+    mn_comp_add(1, MNI(40), MNI(78), MNI(216), MNI(106), MNI(144), MNI(318), MNF(2.0f), 0xf, 0);
 }
 
 static void TitleScreen_InitDisplay(void) {
@@ -458,6 +458,10 @@ static void title_draw(MnSpr *s, u32 *a, u32 anim, BOOL loop) {
 /* native VMU space notice (save_space_info): the save file takes 17 blocks; shown over the title screen
  * when this boot had to create it (how much room the card has) or could not (nothing was written). */
 static void title_save_notice(s32 timer) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    (void)timer;
+    return;
+#else
     static u8 m[4][256 * 8];
     static int n[4], built, nl, state, freeb;
     int i, x, y, need;
@@ -485,12 +489,13 @@ static void title_save_notice(s32 timer) {
                     continue;
                 while (e + 1 < n[i] && m[i][y * 256 + e + 1])
                     e++;
-                mn_emit_flat(0, 0, (float)(128 - n[i] / 2 + x), (float)(5 + i * 11 + y), (float)(e - x + 1), 1,
+                mn_emit_flat(0, 0, MNI(128 - n[i] / 2 + x), MNI(5 + i * 11 + y), MNI(e - x + 1), MNI(1),
                              state == 2 && i != 1 ? 0xffff6060u : 0xffffffffu);
                 x = e;
             }
     /* OAM order: the first emitted is in front, so the backing goes last */
-    mn_emit_flat(0, 0, 8, 1, 240, 8 + nl * 11, 0xc0000000u);
+    mn_emit_flat(0, 0, MNI(8), MNI(1), MNI(240), MNI(8 + nl * 11), 0xc0000000u);
+#endif
 }
 
 static void TitleScreen_State_WaitForStart(void) {

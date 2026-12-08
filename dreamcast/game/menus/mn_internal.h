@@ -6,10 +6,39 @@
 #define SRDC_MN_INTERNAL_H
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "menus.h"
 #include "../save/save.h"
 #include "../engine/sprpal.h"
+
+#if defined(SRUSH_PS1) && defined(__mips__)
+typedef int32_t mn_num; /* Q8 fixed-point: 1.0 == 256 (zero runtime float ops on PS1 R3000) */
+#define MNF(x) ((int32_t)((x) * 256.0f))
+#define MNI(i) ((int32_t)(i) << 8)
+#define MN_FX12_NUM(v) ((int32_t)(v) >> 4)
+#define MN_NUM_MUL(a, b) ((int32_t)(((int64_t)(a) * (b)) >> 8))
+#define MN_NUM_DIV(a, b) ((b) ? (int32_t)(((int64_t)(a) << 8) / (b)) : 0)
+/* Route all menu dynamic allocations through the dedicated 600 KiB Pack+Pool Menu Heap. */
+void *ps1_mn_malloc(size_t n);
+void *ps1_mn_calloc(size_t n, size_t sz);
+void ps1_mn_free(void *p);
+int ps1_mn_load_file(const char *path, uint8_t **out, uint32_t *size);
+struct MnBgImg;
+struct MnRes;
+void ps1_mn_bg_on_load(struct MnBgImg *b);
+void ps1_mn_res_on_load(struct MnRes *r, int page_is_pt8_mask);
+#define malloc ps1_mn_malloc
+#define calloc ps1_mn_calloc
+#define free ps1_mn_free
+#else
+typedef float mn_num;
+#define MNF(x) ((float)(x))
+#define MNI(i) ((float)(i))
+#define MN_FX12_NUM(v) ((float)(v) / 4096.0f)
+#define MN_NUM_MUL(a, b) ((a) * (b))
+#define MN_NUM_DIV(a, b) ((b) != 0.0f ? (a) / (b) : 0.0f)
+#endif
 
 typedef int8_t s8;
 typedef uint8_t u8;
@@ -162,8 +191,8 @@ int mn_image_opaque(const MnRes *r, int image, int x, int y);
 
 /* ---------------------------------------------------------- quads */
 typedef struct {
-    float x, y, w, h;        /* DS screen px of the engine */
-    float u0, v0, u1, v1;
+    mn_num x, y, w, h;        /* DS screen px of the engine */
+    mn_num u0, v0, u1, v1;
     const MnRes *res;        /* sprite texture (page in .page) or NULL */
     const MnBgImg *bg;       /* BG texture or NULL; both NULL = flat colour */
     u8 page, engine, prio, kind;
@@ -172,19 +201,23 @@ typedef struct {
     u8 oam;                  /* the sprite's oamPrio (MnSpr.oam) */
 } MnQuad;
 enum { MNQ_SPRITE, MNQ_BG, MNQ_FLAT, MNQ_3D, MNQ_AFFINE };   /* MNQ_3D: marker of the 3D layer in the order */
+#if defined(SRUSH_PS1) && defined(__mips__)
+#define MN_MAX_QUADS 320
+#else
 #define MN_MAX_QUADS 768
+#endif
 int mn_quads(const MnQuad **out);
 void mn_quads_reset(void);
-void mn_emit_flat(int engine, int prio, float x, float y, float w, float h, u32 argb);
-void mn_emit_bg_affine(int engine, int prio, const MnBgImg *img, float cx, float cy, s32 scale, s32 angle);
-void mn_affine_corners(const MnQuad *q, float xy[4][2]);
+void mn_emit_flat(int engine, int prio, mn_num x, mn_num y, mn_num w, mn_num h, u32 argb);
+void mn_emit_bg_affine(int engine, int prio, const MnBgImg *img, mn_num cx, mn_num cy, s32 scale, s32 angle);
+void mn_affine_corners(const MnQuad *q, mn_num xy[4][2]);
 /* part (sx, sy, w, h) of a BG image at (x, y) of `engine`, in the sprite order of
  * priority `prio` (per-row BG scroll / split effects) */
-void mn_emit_bg_part(int engine, int prio, const MnBgImg *img, float x, float y, float sx, float sy, float w,
-                     float h);
+void mn_emit_bg_part(int engine, int prio, const MnBgImg *img, mn_num x, mn_num y, mn_num sx, mn_num sy, mn_num w,
+                     mn_num h);
 /* the same part drawn `scale` times its size (Battle Play's "CPU" tag) */
-void mn_emit_bg_part_scaled(int engine, int prio, const MnBgImg *img, float x, float y, float sx, float sy, float w,
-                            float h, float scale);
+void mn_emit_bg_part_scaled(int engine, int prio, const MnBgImg *img, mn_num x, mn_num y, mn_num sx, mn_num sy, mn_num w,
+                            mn_num h, mn_num scale);
 /* Single-screen composition. The two DS engines are not shown as two
  * screens: a scene places rectangles of an engine's DS frame (source rect in
  * DS px) into the one 640x480 frame with a uniform scale. Regions are drawn
@@ -193,8 +226,8 @@ void mn_emit_bg_part_scaled(int engine, int prio, const MnBgImg *img, float x, f
  * clipped to the source rect. One brightness (the base engine's) covers the
  * whole frame. */
 typedef struct {
-    float sx0, sy0, sx1, sy1;   /* source rect, DS px of the engine */
-    float dx, dy, scale;        /* destination of (sx0, sy0) on 640x480, uniform scale */
+    mn_num sx0, sy0, sx1, sy1;   /* source rect, DS px of the engine */
+    mn_num dx, dy, scale;        /* destination of (sx0, sy0) on 640x480, uniform scale */
     u8 engine;
     u8 hide_bg;                 /* bit l: BG layer l left out of this region */
     u8 hide_spr;                /* 1: the engine's sprites left out of this region */
@@ -210,20 +243,20 @@ typedef struct {
     /* nbr > 0: instead of one full-frame brightness, the brightness of engine br[i].engine over the
      * frame rectangle br[i] (Battle Play: each player's half fades with that player's screens) */
     int nbr;
-    struct { float x, y, w, h; u8 engine; } br[2];
+    struct { mn_num x, y, w, h; u8 engine; } br[2];
 } MnComp;
 extern MnComp g_mn_comp;
 void mn_comp_reset(int base_engine);
 /* src rect (x0,y0)-(x1,y1) of `engine` to (dx,dy) at `scale`; hide_bg = BG
  * layer mask left out, hide_spr = leave the sprites out */
-MnRegion *mn_comp_add(int engine, float x0, float y0, float x1, float y1, float dx, float dy, float scale, int hide_bg,
+MnRegion *mn_comp_add(int engine, mn_num x0, mn_num y0, mn_num x1, mn_num y1, mn_num dx, mn_num dy, mn_num scale, int hide_bg,
                       int hide_spr);
 /* the whole 256x192 frame of `engine` at 2.5x */
 MnRegion *mn_comp_full(int engine);
-typedef struct { float x, y, w, h, u0, v0, u1, v1; } MnOut;
+typedef struct { mn_num x, y, w, h, u0, v0, u1, v1; } MnOut;
 int mn_project(const MnQuad *q, const MnRegion *r, MnOut *o);
 /* an affine quad (mn_emit_bg_affine) cut to the region's source rectangle: up to 8 {x, y, u, v} */
-int mn_affine_clip(const MnQuad *q, const MnRegion *r, float out[8][4]);   /* DS quad -> 640x480, clipped to the region */
+int mn_affine_clip(const MnQuad *q, const MnRegion *r, mn_num out[8][4]);   /* DS quad -> 640x480, clipped to the region */
 /* the final sorted list (DS compositing order), used by the KOS drawer and the host test */
 typedef struct { const MnQuad *q; const MnRegion *r; } MnDraw;
 int mn_sorted(const MnDraw **out);
@@ -255,9 +288,9 @@ typedef struct {
     s32 frame;                    /* fx32; past the end: the last frame unless loop */
     int loop;
     int alpha;                    /* polygon alpha 1..31 (0 = 31) */
-    float t, b, l, r, n, f;       /* G3_OrthoW (DS px around the screen centre) */
-    float eye[3], at[3];          /* LookAt, up (0, 1, 0) */
-    float pos[3], scale[3];       /* Model_Draw: v * S * RotY + pos (a negative scale mirrors) */
+    mn_num t, b, l, r, n, f;       /* G3_OrthoW (DS px around the screen centre) */
+    mn_num eye[3], at[3];          /* LookAt, up (0, 1, 0) */
+    mn_num pos[3], scale[3];       /* Model_Draw: v * S * RotY + pos (a negative scale mirrors) */
     u16 rot_y;
     int cull;                     /* NNS_G3dGlbPolygonAttr cull: 1 front faces, 2 back faces, else none */
     u16 diff, amb;                /* NNS_G3dGlbMaterialColorDiffAmb */

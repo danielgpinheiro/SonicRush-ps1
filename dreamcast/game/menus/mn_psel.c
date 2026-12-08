@@ -18,7 +18,11 @@
  * Touch -> pad: OK button = A, arrows = LEFT/RIGHT (both also on the pad in
  * the original), back button = B.
  */
+#if !defined(SRUSH_PS1) || !defined(__mips__)
 #include <math.h>
+#else
+#include "../player/dcp_player.h"
+#endif
 #include <stdlib.h>
 #include "mn_internal.h"
 
@@ -250,8 +254,13 @@ static void PlayerSelectMenu_SetBackgroundSelection(PselWork *w, s32 sel, s32 sc
 
 static void DrawOrbitSprite(PselWork *w, s32 n, s32 ang) {
     /* icons of the other characters around the selection circle */
+#if defined(SRUSH_PS1) && defined(__mips__)
+    s32 x = ((s32)dcp_sin((u16)ang) * 0x41) / 4096 + 1 + 0x80;
+    s32 y = ((s32)dcp_cos((u16)ang) * 0x41) / 4096 + 1 + 0x58;
+#else
     float a = (u16)ang * (6.28318530718f / 65536.0f);
     s32 x = (s32)(sinf(a) * 0x41) + 1 + 0x80, y = (s32)(cosf(a) * 0x41) + 1 + 0x58;
+#endif
     MnSpr *s = &w->spr[n + 5];
     s->x = (s16)x;
     s->y = (s16)y;
@@ -345,9 +354,14 @@ static void psel_set_model_selection(PselMdl *m, s32 sel) {
 
 /* PlayerSelectMenu_SetCameraOrbit: the models turn about the camera by `angle` */
 static void psel_set_camera_orbit(PselMdl *m, s32 angle) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    s32 s = dcp_sin((u16)(angle & 0xfff0));
+    s32 c = dcp_cos((u16)(angle & 0xfff0));
+#else
     s32 idx = (angle & 0xffff) >> 4;
     s32 s = (s32)lroundf(sinf(idx * (6.28318530718f / 4096.0f)) * 4096.0f);
     s32 c = (s32)lroundf(cosf(idx * (6.28318530718f / 4096.0f)) * 4096.0f);
+#endif
 #define PS_FX(a, b) ((s32)(((s64)(a) * (b) + 0x800) >> 12))
     m->x = PS_FX(s, -0x16000);
     m->z = PS_FX(c, -0x16000);
@@ -378,8 +392,7 @@ static void psel_draw_slot(PselWork *w, int k, s32 x, s32 y, s32 z, s32 scale) {
     PselMdl *m = &w->m;
     PselSlot *q = &m->slot[k];
     MnModelDesc d;
-    float lv[3], l;
-    int i, mirror;
+    int mirror;
     if (q->cur != q->prev) {   /* Model_SetAnimation: the pose starts again */
         q->fx = 0;
         q->prev = q->cur;
@@ -393,34 +406,32 @@ static void psel_draw_slot(PselWork *w, int k, s32 x, s32 y, s32 z, s32 scale) {
     d.frame = q->fx;
     d.loop = q->loop;
     d.alpha = 31;
-    d.t = 0xbe00 / 4096.0f;
-    d.b = -0xc000 / 4096.0f;
-    d.l = -0x10000 / 4096.0f;
-    d.r = 0xfe00 / 4096.0f;
-    d.n = 1.0f;
-    d.f = 0x64000 / 4096.0f;
-    d.eye[1] = 6.0f;
-    d.at[1] = 6.0f;
-    d.at[2] = -22.0f;
-    d.pos[0] = x / 4096.0f;
-    d.pos[1] = y / 4096.0f;
-    d.pos[2] = z / 4096.0f;
+    d.t = MN_FX12_NUM(0xbe00);
+    d.b = MN_FX12_NUM(-0xc000);
+    d.l = MN_FX12_NUM(-0x10000);
+    d.r = MN_FX12_NUM(0xfe00);
+    d.n = MNF(1.0f);
+    d.f = MN_FX12_NUM(0x64000);
+    d.eye[1] = MNF(6.0f);
+    d.at[1] = MNF(6.0f);
+    d.at[2] = MNF(-22.0f);
+    d.pos[0] = MN_FX12_NUM(x);
+    d.pos[1] = MN_FX12_NUM(y);
+    d.pos[2] = MN_FX12_NUM(z);
     /* slot 0: mirrored unless it is one of a pair; slot 1 (the partner): always mirrored */
     mirror = k == 0 ? !q->flag : 1;
-    d.scale[0] = (mirror ? -scale : scale) / 4096.0f;
-    d.scale[1] = d.scale[2] = scale / 4096.0f;
+    d.scale[0] = MN_FX12_NUM(mirror ? -scale : scale);
+    d.scale[1] = d.scale[2] = MN_FX12_NUM(scale);
     d.rot_y = (u16)(m->ry + q->ang);
     d.cull = (k == 0 && q->flag) ? 2 : 1;
     d.diff = 0x7fff;
     d.amb = 0x6f7b;
     d.nlights = 1;
     d.lcol[0] = 0x7fff;
-    lv[0] = -1.0f;
-    lv[1] = -1.0f;
-    lv[2] = q->flag ? -2.0f : 2.0f;
-    l = sqrtf(lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2]);
-    for (i = 0; i < 3; i++)
-        d.lvec[0][i] = (s16)lroundf(lv[i] / l * 4096.0f);
+    /* VEC_Fx16Normalize(-1, -1, +-2) = (-1672, -1672, +-3344) */
+    d.lvec[0][0] = -1672;
+    d.lvec[0][1] = -1672;
+    d.lvec[0][2] = q->flag ? -3344 : 3344;
     mn_3d_add(&d);
 }
 
@@ -733,8 +744,8 @@ static void PlayerSelectMenu_DrawCpuTag(void) {
     PselCpuTag *t = TASK_WORK(PselCpuTag);
     if (!t->img)
         return;
-    mn_emit_bg_part_scaled(MN_ENGINE_P2, 0, t->img, 6, 0x58, 0, 0, 24, 8, 2.0f);
-    mn_emit_flat(MN_ENGINE_P2, 0, 2, 0x54, 54, 24, 0xc0000000u);
+    mn_emit_bg_part_scaled(MN_ENGINE_P2, 0, t->img, MNI(6), MNI(0x58), MNI(0), MNI(0), MNI(24), MNI(8), MNF(2.0f));
+    mn_emit_flat(MN_ENGINE_P2, 0, MNI(2), MNI(0x54), MNI(54), MNI(24), 0xc0000000u);
 }
 static void PlayerSelectMenu_CpuTag_Destructor(void) {
     PselCpuTag *t = TASK_WORK(PselCpuTag);
@@ -1290,9 +1301,9 @@ static void PlayerSelect_Compose(void) {
     mn_comp_reset(1);
     mn_comp_full(1);
     /* main screen dial (circle BG3, character dots, plate with L/R arrows) as one widget, right of the art */
-    mn_comp_add(0, 0x36, 0x08, 0xca, 0xc0, 478, 72, 1.0f, 0, 0);
+    mn_comp_add(0, MNI(0x36), MNI(0x08), MNI(0xca), MNI(0xc0), MNI(478), MNI(72), MNF(1.0f), 0, 0);
     /* main screen B/back button, under the dial */
-    mn_comp_add(0, 0x06, 0x4a, 0x2a, 0x6e, 580, 258, 1.5f, 0xf, 0);
+    mn_comp_add(0, MNI(0x06), MNI(0x4a), MNI(0x2a), MNI(0x6e), MNI(580), MNI(258), MNF(1.5f), 0xf, 0);
 }
 
 /* Battle Play: each player's two DS screens in one half of the frame, the top screen (character art,
@@ -1303,13 +1314,13 @@ static void PlayerSelect_ComposeVs(void) {
     mn_comp_reset(1);
     for (p = 0; p < 2; p++) {
         int e = p * MN_ENGINE_P2;
-        float x = p * 320.0f;
-        mn_comp_add(e + 1, 0, 0, 256, 192, x, 0, 1.25f, 0, 0);
-        mn_comp_add(e, 0, 0, 256, 192, x, 240, 1.25f, 0, 0);
+        mn_num x = MNI(p * 320);
+        mn_comp_add(e + 1, MNI(0), MNI(0), MNI(256), MNI(192), x, MNI(0), MNF(1.25f), 0, 0);
+        mn_comp_add(e, MNI(0), MNI(0), MNI(256), MNI(192), x, MNI(240), MNF(1.25f), 0, 0);
         g_mn_comp.br[p].x = x;
-        g_mn_comp.br[p].y = 0;
-        g_mn_comp.br[p].w = 320;
-        g_mn_comp.br[p].h = 480;
+        g_mn_comp.br[p].y = MNI(0);
+        g_mn_comp.br[p].w = MNI(320);
+        g_mn_comp.br[p].h = MNI(480);
         g_mn_comp.br[p].engine = (u8)e;
     }
     g_mn_comp.nbr = 2;

@@ -88,7 +88,7 @@ STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nog
 .PHONY: all disc dist check clean
 
 all:
-	@mkdir -p $(OUT)/platform $(OUT)/render $(OUT)/game $(OUT)/player $(OUT)/camera $(OUT)/zonefx $(OUT)/objects $(OUT)/ui $(OUT)/audio $(OUT)/sound $(OUT)/boss
+	@mkdir -p $(OUT)/platform $(OUT)/render $(OUT)/game $(OUT)/player $(OUT)/camera $(OUT)/zonefx $(OUT)/objects $(OUT)/ui $(OUT)/audio $(OUT)/sound $(OUT)/boss $(OUT)/menus $(OUT)/save
 	@{ echo '#define SR_STAMP "$(STAMP)"'; \
 	   echo '#define SR_TEST $(TEST)'; \
 	   echo '#define SR_PERF $(PERF)'; \

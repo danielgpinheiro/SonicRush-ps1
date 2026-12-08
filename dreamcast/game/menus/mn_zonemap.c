@@ -16,7 +16,9 @@
  * corner button = X (scroll view) then D-pad / B; map taps on nodes in scroll
  * view = (navi hints only) not mapped.
  */
+#if !defined(SRUSH_PS1) || !defined(__mips__)
 #include <math.h>
+#endif
 #include <stdlib.h>
 #include "mn_internal.h"
 
@@ -126,18 +128,66 @@ BOOL ZoneMapPause_IsClosed(void);
 
 /* ----------------------------------------------------------- helpers */
 static fx32 FX_Sqrt(fx32 v) {
-    s64 x = (s64)v << 12, r;
+    s64 x = (s64)v << 12;
     if (v <= 0)
         return 0;
-    r = (s64)sqrt((double)x);
-    while (r * r > x)
-        r--;
-    while ((r + 1) * (r + 1) <= x)
-        r++;
-    return (fx32)r;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    {
+        uint64_t ux = (uint64_t)x, r = 0, bit = (uint64_t)1 << 62;
+        while (bit > ux) bit >>= 2;
+        while (bit != 0) {
+            if (ux >= r + bit) {
+                ux -= r + bit;
+                r = (r >> 1) + bit;
+            } else {
+                r >>= 1;
+            }
+            bit >>= 2;
+        }
+        return (fx32)r;
+    }
+#else
+    {
+        s64 r = (s64)sqrt((double)x);
+        while (r * r > x)
+            r--;
+        while ((r + 1) * (r + 1) <= x)
+            r++;
+        return (fx32)r;
+    }
+#endif
 }
 /* FX_Atan: angle (0x10000 = full turn) of atan(x), x in 20.12 */
-static s32 FX_Atan(fx32 x) { return (s32)(atan(x / 4096.0) * 32768.0 / 3.14159265358979); }
+static s32 FX_Atan(fx32 x) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    static const u16 kAtan[65] = {
+        0, 163, 326, 489, 651, 814, 976, 1138, 1299, 1460, 1621, 1780, 1939, 2097, 2255, 2411,
+        2566, 2720, 2873, 3025, 3176, 3325, 3473, 3620, 3765, 3909, 4052, 4193, 4332, 4470, 4606, 4741,
+        4874, 5006, 5136, 5264, 5391, 5516, 5639, 5761, 5881, 5999, 6116, 6231, 6344, 6456, 6566, 6675,
+        6782, 6887, 6991, 7093, 7194, 7293, 7391, 7487, 7582, 7675, 7767, 7857, 7946, 8034, 8120, 8204, 8192
+    };
+    int neg = 0, inv = 0;
+    u32 ax, idx, frac, a;
+    if (x == 0) return 0;
+    if (x < 0) { neg = 1; x = -x; }
+    ax = (u32)x;
+    if (ax > 4096u) {
+        inv = 1;
+        ax = (u32)((4096ull * 4096ull) / ax);
+    }
+    idx = ax >> 6;
+    if (idx >= 64) {
+        a = 8192u;
+    } else {
+        frac = ax & 63u;
+        a = kAtan[idx] + (((u32)(kAtan[idx + 1] - kAtan[idx]) * frac) >> 6);
+    }
+    if (inv) a = 16384u - a;
+    return neg ? -(s32)a : (s32)a;
+#else
+    return (s32)(atan(x / 4096.0) * 32768.0 / 3.14159265358979);
+#endif
+}
 
 /* ZoneMap_SetNaviMessage: navigator message, face sequence and visibility for a
  * map event; most messages fall back to message 3 (face only) after 180 frames
@@ -2098,6 +2148,9 @@ static void ZoneMap_ConfirmNode(void) {
 int g_mn_automap = -1;   /* (see automap_enabled) */
 int g_mn_automap_char = -1;   /* player select: 0 Sonic, 1 Blaze, 2 extra story (file: s / b / x), -1 none */
 static int automap_enabled(void) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    return g_mn_automap > 0;
+#else
     if (g_mn_automap < 0) {
         char p[160];
         const char *slash = strrchr(g_mn_dir, '/');
@@ -2113,6 +2166,7 @@ static int automap_enabled(void) {
         }
     }
     return g_mn_automap > 0;
+#endif
 }
 /* PlayerSelect (mode 0) with the autopilot and a choice: RIGHT until the choice is shown, then A.
  * Returns 1 when it set the pad. */

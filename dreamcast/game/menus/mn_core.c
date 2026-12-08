@@ -13,7 +13,11 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#if !defined(SRUSH_PS1) || !defined(__mips__)
 #include <math.h>
+#else
+#include "../player/dcp_player.h"
+#endif
 #include "mn_internal.h"
 #ifdef _arch_dreamcast
 #include "../engine/pak.h"   /* /cd/data.pak: per-stage files without a directory walk each */
@@ -59,11 +63,14 @@ int mn_lang(void) {
 }
 
 int mn_load_file(const char *path, u8 **out, u32 *size) {
+    *out = NULL;
+    *size = 0;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    return ps1_mn_load_file(path, out, size);
+#else
     FILE *f;
     long n;
     u8 *b;
-    *out = NULL;
-    *size = 0;
 #ifdef _arch_dreamcast
     {   /* /cd/data.pak (engine/pak.h) */
         void *pb;
@@ -98,6 +105,7 @@ int mn_load_file(const char *path, u8 **out, u32 *size) {
     *out = b;
     *size = (u32)n;
     return 0;
+#endif
 }
 
 /* ------------------------------------------------------------ menudata.bin */
@@ -348,6 +356,11 @@ MnBgImg *mn_bg_load(const char *bbg_path) {
     }
     memcpy(img->pal, b + 16, 512);
     img->idx = (u8 *)malloc((size_t)img->w * img->h);
+    if (!img->idx) {
+        free(b);
+        free(img);
+        return NULL;
+    }
     memcpy(img->idx, b + 528, (size_t)img->w * img->h);
     free(b);
     for (img->tw = 8; img->tw < img->w; img->tw *= 2) {
@@ -356,6 +369,9 @@ MnBgImg *mn_bg_load(const char *bbg_path) {
     }
     snprintf(img->name, sizeof(img->name), "%s", name);
     img->dirty = 1;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    ps1_mn_bg_on_load(img);
+#endif
     return img;
 }
 
@@ -398,6 +414,9 @@ void mn_bg_set_colors(MnBgImg *b, int start, int count, const u16 *bgr) {
 }
 
 void mn_bg_expand(MnBgImg *b) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    (void)b;
+#else
     u16 lut[256];
     int x, y;
     if (!b->argb)
@@ -413,6 +432,7 @@ void mn_bg_expand(MnBgImg *b) {
         for (x = 0; x < b->w; x++)
             d[x] = lut[s[x]];
     }
+#endif
 }
 
 void Background_Show(int engine, int layer, MnBgImg *img) {
@@ -497,6 +517,35 @@ MnRes *mn_res_load(const char *bac_path) {
         r->palblob = NULL;
         memset(&r->pal, 0, sizeof(r->pal));
     }
+#if defined(SRUSH_PS1) && defined(__mips__)
+    {
+        int pt8_mask = 0;
+        for (i = 0; i < r->n_pages; i++) {
+            u8 *px;
+            u32 psz;
+            if (sprpal_page_is_pal4(&r->pal, i)) {
+                snprintf(path, sizeof(path), "%s/%s/atlas%d.pt4", g_mn_sprite_dir, id, i);
+                if (mn_load_file(path, &px, &psz) == 0) {
+                    if (psz == (u32)r->pages[i].w * r->pages[i].h / 2) {
+                        r->texels[i] = px;
+                        continue;
+                    }
+                    free(px);
+                }
+            }
+            snprintf(path, sizeof(path), "%s/%s/atlas%d.pt8", g_mn_sprite_dir, id, i);
+            if (mn_load_file(path, &px, &psz) == 0) {
+                if (psz == 512u + (u32)r->pages[i].w * r->pages[i].h) {
+                    r->texels[i] = px;
+                    pt8_mask |= (1 << i);
+                    continue;
+                }
+                free(px);
+            }
+        }
+        ps1_mn_res_on_load(r, pt8_mask);
+    }
+#else
     for (i = 0; i < r->n_pages; i++) {
         u8 *px;
         u32 psz;
@@ -518,6 +567,7 @@ MnRes *mn_res_load(const char *bac_path) {
                 free(px);
         }
     }
+#endif
     return r;
 }
 
@@ -647,30 +697,30 @@ void mn_quads_reset(void) {
 void AnimatorSprite_DrawScaled(MnSpr *s, fx32 scx, fx32 scy) {
     const MnImage *im;
     MnQuad *q;
-    float sx = scx / 4096.0f, sy = scy / 4096.0f, l, t;
+    mn_num sx = MN_FX12_NUM(scx), sy = MN_FX12_NUM(scy), l, t;
     if (s->flags & SPR_HIDDEN)
         return;
     im = spr_image(s);
     if (!im || s_nquads >= MN_MAX_QUADS || scx == 0 || scy == 0)
         return;
-    l = (s->flags & SPR_HFLIP) ? -(float)(im->w - im->ox) : -(float)im->ox;
-    t = (s->flags & SPR_VFLIP) ? -(float)(im->h - im->oy) : -(float)im->oy;
+    l = (s->flags & SPR_HFLIP) ? -MNI(im->w - im->ox) : -MNI(im->ox);
+    t = (s->flags & SPR_VFLIP) ? -MNI(im->h - im->oy) : -MNI(im->oy);
     q = &s_quads[s_nquads++];
-    q->x = s->x + l * sx;
-    q->y = s->y + t * sy;
-    q->w = im->w * sx;
-    q->h = im->h * sy;
-    q->u0 = im->x;
-    q->u1 = (float)(im->x + im->w);
-    q->v0 = im->y;
-    q->v1 = (float)(im->y + im->h);
+    q->x = MNI(s->x) + MN_NUM_MUL(l, sx);
+    q->y = MNI(s->y) + MN_NUM_MUL(t, sy);
+    q->w = MN_NUM_MUL(MNI(im->w), sx);
+    q->h = MN_NUM_MUL(MNI(im->h), sy);
+    q->u0 = MNI(im->x);
+    q->u1 = MNI(im->x + im->w);
+    q->v0 = MNI(im->y);
+    q->v1 = MNI(im->y + im->h);
     if (s->flags & SPR_HFLIP) {
         q->u0 = q->u1;
-        q->u1 = im->x;
+        q->u1 = MNI(im->x);
     }
     if (s->flags & SPR_VFLIP) {
         q->v0 = q->v1;
-        q->v1 = im->y;
+        q->v1 = MNI(im->y);
     }
     q->res = s->res;
     q->bg = NULL;
@@ -706,8 +756,14 @@ int mn_image_texel(const MnRes *r, int image, int x, int y) {
     pg = &r->pages[im->page];
     if (x < 0 || y < 0 || x >= im->w || y >= im->h)
         return -1;
-    if (r->texels[im->page])
+    if (r->texels[im->page]) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+        int px = im->x + x, py = im->y + y;
+        return (r->texels[im->page][(py * pg->w + px) >> 1] >> ((px & 1) * 4)) & 15;
+#else
         return sprpal_texel(r->texels[im->page], pg->w, pg->h, im->x + x, im->y + y);
+#endif
+    }
     if (r->pixels[im->page])
         return r->pixels[im->page][(im->y + y) * pg->w + im->x + x];
     return -1;
@@ -732,14 +788,14 @@ void AnimatorSprite_DrawPieces(MnSpr *s, const MnSprPiece *p, int n) {
     for (i = 0; i < n && s_nquads < MN_MAX_QUADS; i++) {
         MnQuad *q = &s_quads[s_nquads++];
         memset(q, 0, sizeof(*q));
-        q->x = (float)(s->x - im->ox + p[i].dx);
-        q->y = (float)(s->y - im->oy + p[i].dy);
-        q->w = p[i].w;
-        q->h = p[i].h;
-        q->u0 = (float)(im->x + p[i].sx);
-        q->u1 = q->u0 + p[i].w;
-        q->v0 = (float)(im->y + p[i].sy);
-        q->v1 = q->v0 + p[i].h;
+        q->x = MNI(s->x - im->ox + p[i].dx);
+        q->y = MNI(s->y - im->oy + p[i].dy);
+        q->w = MNI(p[i].w);
+        q->h = MNI(p[i].h);
+        q->u0 = MNI(im->x + p[i].sx);
+        q->u1 = q->u0 + MNI(p[i].w);
+        q->v0 = MNI(im->y + p[i].sy);
+        q->v1 = q->v0 + MNI(p[i].h);
         q->res = s->res;
         q->page = im->page;
         q->image = (u16)(im - s->res->images);
@@ -768,14 +824,14 @@ void AnimatorSprite_DrawImagePieces(MnSpr *s, const MnImgPiece *p, int n) {
         src = &s->res->images[p[i].image];
         q = &s_quads[s_nquads++];
         memset(q, 0, sizeof(*q));
-        q->x = (float)(s->x - im->ox + p[i].dx);
-        q->y = (float)(s->y - im->oy + p[i].dy);
-        q->w = p[i].w;
-        q->h = p[i].h;
-        q->u0 = (float)(src->x + p[i].sx);
-        q->u1 = q->u0 + p[i].w;
-        q->v0 = (float)(src->y + p[i].sy);
-        q->v1 = q->v0 + p[i].h;
+        q->x = MNI(s->x - im->ox + p[i].dx);
+        q->y = MNI(s->y - im->oy + p[i].dy);
+        q->w = MNI(p[i].w);
+        q->h = MNI(p[i].h);
+        q->u0 = MNI(src->x + p[i].sx);
+        q->u1 = q->u0 + MNI(p[i].w);
+        q->v0 = MNI(src->y + p[i].sy);
+        q->v1 = q->v0 + MNI(p[i].h);
         q->res = s->res;
         q->page = src->page;
         q->image = (u16)p[i].image;
@@ -789,7 +845,7 @@ void AnimatorSprite_DrawImagePieces(MnSpr *s, const MnImgPiece *p, int n) {
     }
 }
 
-void mn_emit_flat(int engine, int prio, float x, float y, float w, float h, u32 argb) {
+void mn_emit_flat(int engine, int prio, mn_num x, mn_num y, mn_num w, mn_num h, u32 argb) {
     MnQuad *q;
     if (s_nquads >= MN_MAX_QUADS)
         return;
@@ -809,8 +865,8 @@ void mn_emit_flat(int engine, int prio, float x, float y, float w, float h, u32 
  * (scenes that scroll BG rows independently: TimeAttackMenu's BG1 HDMA bands, the
  * split-scroll of TryAgain). Emit them after the sprites of that priority: the
  * first quad emitted is in front. */
-void mn_emit_bg_part(int engine, int prio, const MnBgImg *img, float x, float y, float sx, float sy, float w,
-                     float h) {
+void mn_emit_bg_part(int engine, int prio, const MnBgImg *img, mn_num x, mn_num y, mn_num sx, mn_num sy, mn_num w,
+                     mn_num h) {
     MnQuad *q;
     if (!img || s_nquads >= MN_MAX_QUADS || w <= 0 || h <= 0)
         return;
@@ -831,21 +887,21 @@ void mn_emit_bg_part(int engine, int prio, const MnBgImg *img, float x, float y,
     q->argb = 0xffffffff;
 }
 
-void mn_emit_bg_part_scaled(int engine, int prio, const MnBgImg *img, float x, float y, float sx, float sy, float w,
-                            float h, float scale) {
+void mn_emit_bg_part_scaled(int engine, int prio, const MnBgImg *img, mn_num x, mn_num y, mn_num sx, mn_num sy, mn_num w,
+                            mn_num h, mn_num scale) {
     const MnQuad *q;
     int n = mn_quads(&q);
     mn_emit_bg_part(engine, prio, img, x, y, sx, sy, w, h);
     if (mn_quads(&q) > n) {
-        s_quads[n].w = w * scale;
-        s_quads[n].h = h * scale;
+        s_quads[n].w = MN_NUM_MUL(w, scale);
+        s_quads[n].h = MN_NUM_MUL(h, scale);
     }
 }
 
 /* an affine BG (G2x_SetBGyAffine with a Scale * Rot matrix): image pixel (cx, cy) at screen (cx, cy),
  * `scale` texels per screen pixel (fx32), rotation `angle` (0x10000 a turn); outside the image nothing
  * (area over off).  Stored as a quad: x, y = centre, w = scale, h = angle, u0 = 1 (affine) */
-void mn_emit_bg_affine(int engine, int prio, const MnBgImg *img, float cx, float cy, s32 scale, s32 angle) {
+void mn_emit_bg_affine(int engine, int prio, const MnBgImg *img, mn_num cx, mn_num cy, s32 scale, s32 angle) {
     MnQuad *q;
     if (!img || s_nquads >= MN_MAX_QUADS || scale <= 0)
         return;
@@ -853,8 +909,13 @@ void mn_emit_bg_affine(int engine, int prio, const MnBgImg *img, float cx, float
     memset(q, 0, sizeof(*q));
     q->x = cx;
     q->y = cy;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    q->w = scale;                /* fx32 Q12 texels/px */
+    q->h = angle & 0xffff;       /* raw 0..65535 angle */
+#else
     q->w = scale / 4096.0f;
     q->h = (float)(angle & 0xffff) * (6.28318530718f / 65536.0f);
+#endif
     q->bg = img;
     q->engine = (u8)engine;
     q->prio = (u8)prio;
@@ -862,7 +923,21 @@ void mn_emit_bg_affine(int engine, int prio, const MnBgImg *img, float cx, float
     q->argb = 0xffffffff;
 }
 /* the four screen corners (DS px) of an affine quad's image: screen = c + R(-angle) (tex - c) / scale */
-void mn_affine_corners(const MnQuad *q, float xy[4][2]) {
+void mn_affine_corners(const MnQuad *q, mn_num xy[4][2]) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    s32 c = dcp_cos((u16)q->h), sn = dcp_sin((u16)q->h); /* Q12 */
+    s32 sc = q->w > 0 ? q->w : 4096;                     /* Q12 */
+    int k;
+    for (k = 0; k < 4; k++) {
+        s32 tx = (k & 1) ? MNI(q->bg->w) : 0;
+        s32 ty = (k & 2) ? MNI(q->bg->h) : 0;
+        s32 dx = tx - q->x, dy = ty - q->y;              /* Q8 */
+        s64 rx = (s64)c * dx - (s64)sn * dy;             /* Q20 */
+        s64 ry = (s64)sn * dx + (s64)c * dy;             /* Q20 */
+        xy[k][0] = q->x + (s32)(rx / sc);                /* Q8 */
+        xy[k][1] = q->y + (s32)(ry / sc);                /* Q8 */
+    }
+#else
     static const float tc[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
     float c = cosf(q->h), sn = sinf(q->h), inv = 1.0f / q->w;
     int k;
@@ -871,14 +946,15 @@ void mn_affine_corners(const MnQuad *q, float xy[4][2]) {
         xy[k][0] = q->x + inv * (c * dx - sn * dy);
         xy[k][1] = q->y + inv * (sn * dx + c * dy);
     }
+#endif
 }
 
 /* The affine quad cut to its region's source rectangle (the part of the DS screen the composition
  * shows: the DS clips the BG to its screen), in DS px of the engine with the image's texel u, v:
  * a convex polygon of up to 8 vertices {x, y, u, v} in order; returns the count (0: nothing left). */
-int mn_affine_clip(const MnQuad *q, const MnRegion *r, float out[8][4]) {
-    float a[8][4], b[8][4];
-    float xy[4][2];
+int mn_affine_clip(const MnQuad *q, const MnRegion *r, mn_num out[8][4]) {
+    mn_num a[8][4], b[8][4];
+    mn_num xy[4][2];
     static const int ring[4] = {0, 1, 3, 2};   /* the corners around the quad */
     int n = 4, e, i, k;
     mn_affine_corners(q, xy);
@@ -886,21 +962,29 @@ int mn_affine_clip(const MnQuad *q, const MnRegion *r, float out[8][4]) {
         int c = ring[k];
         a[k][0] = xy[c][0];
         a[k][1] = xy[c][1];
-        a[k][2] = (c & 1) ? (float)q->bg->w : 0.0f;
-        a[k][3] = (c & 2) ? (float)q->bg->h : 0.0f;
+        a[k][2] = (c & 1) ? MNI(q->bg->w) : 0;
+        a[k][3] = (c & 2) ? MNI(q->bg->h) : 0;
     }
     for (e = 0; e < 4 && n > 0; e++) {   /* Sutherland-Hodgman: x >= sx0, x <= sx1, y >= sy0, y <= sy1 */
         int axis = e >> 1, m = 0;
-        float lim = e == 0 ? r->sx0 : e == 1 ? r->sx1 : e == 2 ? r->sy0 : r->sy1, sgn = (e & 1) ? -1.0f : 1.0f;
+        mn_num lim = e == 0 ? r->sx0 : e == 1 ? r->sx1 : e == 2 ? r->sy0 : r->sy1;
+        int neg = (e & 1);
         for (i = 0; i < n; i++) {
-            const float *p = a[i], *q2 = a[(i + 1) % n];
-            float dp = (p[axis] - lim) * sgn, dq = (q2[axis] - lim) * sgn;
-            if (dp >= 0.0f && m < 8)
+            const mn_num *p = a[i], *q2 = a[(i + 1) % n];
+            mn_num dp = neg ? (lim - p[axis]) : (p[axis] - lim);
+            mn_num dq = neg ? (lim - q2[axis]) : (q2[axis] - lim);
+            if (dp >= 0 && m < 8)
                 memcpy(b[m++], p, sizeof(b[0]));
-            if ((dp >= 0.0f) != (dq >= 0.0f) && m < 8) {
+            if ((dp >= 0) != (dq >= 0) && m < 8) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+                s32 den = dp - dq;
+                for (k = 0; k < 4; k++)
+                    b[m][k] = p[k] + (den ? (s32)(((s64)(q2[k] - p[k]) * dp) / den) : 0);
+#else
                 float t = dp / (dp - dq);
                 for (k = 0; k < 4; k++)
                     b[m][k] = p[k] + (q2[k] - p[k]) * t;
+#endif
                 m++;
             }
         }
@@ -916,7 +1000,7 @@ void mn_comp_reset(int base_engine) {
     memset(&g_mn_comp, 0, sizeof(g_mn_comp));
     g_mn_comp.base = (u8)(base_engine & 3);
 }
-MnRegion *mn_comp_add(int engine, float x0, float y0, float x1, float y1, float dx, float dy, float scale, int hide_bg,
+MnRegion *mn_comp_add(int engine, mn_num x0, mn_num y0, mn_num x1, mn_num y1, mn_num dx, mn_num dy, mn_num scale, int hide_bg,
                       int hide_spr) {
     MnRegion *r;
     if (g_mn_comp.n >= MN_MAX_REGIONS)
@@ -934,7 +1018,7 @@ MnRegion *mn_comp_add(int engine, float x0, float y0, float x1, float y1, float 
     r->scale = scale;
     return r;
 }
-MnRegion *mn_comp_full(int engine) { return mn_comp_add(engine, 0, 0, 256, 192, 0, 0, 2.5f, 0, 0); }
+MnRegion *mn_comp_full(int engine) { return mn_comp_add(engine, MNI(0), MNI(0), MNI(256), MNI(192), MNI(0), MNI(0), MNF(2.5f), 0, 0); }
 int mn_tex_pow2(int v) {
     int p = 8;
     while (p < v && p < 1024)
@@ -943,7 +1027,12 @@ int mn_tex_pow2(int v) {
 }
 
 /* BG layers -> quads (wrapping scroll, as a DS text BG wraps at its size) */
-static MnQuad s_bgq[MN_ENGINES][4][8];
+#if defined(SRUSH_PS1) && defined(__mips__)
+#define MN_MAX_BGQ 4
+#else
+#define MN_MAX_BGQ 8
+#endif
+static MnQuad s_bgq[MN_ENGINES][4][MN_MAX_BGQ];
 static int s_nbgq[MN_ENGINES][4];
 static MnDraw s_sorted[(MN_MAX_QUADS + 64) * 2];
 static int s_nsorted;
@@ -963,16 +1052,16 @@ static void build_bg(int e, int layer) {
     for (ty = -sy; ty < 192; ty += wh) {
         for (tx = -sx; tx < 256; tx += ww) {
             MnQuad *q;
-            if (s_nbgq[e][layer] >= 8)
+            if (s_nbgq[e][layer] >= MN_MAX_BGQ)
                 return;
             q = &s_bgq[e][layer][s_nbgq[e][layer]++];
             memset(q, 0, sizeof(*q));
-            q->x = (float)tx;
-            q->y = (float)ty;
-            q->w = L->img->w;
-            q->h = L->img->h;
-            q->u1 = L->img->w;
-            q->v1 = L->img->h;
+            q->x = MNI(tx);
+            q->y = MNI(ty);
+            q->w = MNI(L->img->w);
+            q->h = MNI(L->img->h);
+            q->u1 = MNI(L->img->w);
+            q->v1 = MNI(L->img->h);
             q->bg = L->img;
             q->engine = (u8)e;
             q->prio = L->prio;

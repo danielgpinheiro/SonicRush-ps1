@@ -438,7 +438,9 @@ int SaveData_IdentifyBackup(void) {
     int r;
     if (!g_save_backend.present())
         return 0;
+#if !defined(SRUSH_PS1) || !defined(__mips__)
     memset(g_save_image, 0, sizeof(g_save_image));
+#endif
     r = g_save_backend.read(g_save_image, SAVE_IMAGE_SIZE);
     if (r < 0)
         return 0;
