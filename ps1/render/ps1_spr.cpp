@@ -197,13 +197,13 @@ void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, in
         sy += (s->ppos[0][1] >> 8);
     }
 
-    /* Water Palace underwater sprite tint (exact ZFX_TINT_ARGB: R*0.60, G*0.97, B*1.00 -> 0x807C4D). */
-    uint32_t bgr = 0x808080u;
+    /* Water Palace underwater tint (ZFX_TINT_ARGB: R*0.60, G*0.97, B*1.00 -> 0x807C4D) on the part of the sprite
+     * below the water line, as DC obj_draw.c spr_quad (the line splits a sprite that crosses it) */
+    const uint32_t bgr = 0x808080u;
+    int32_t waterSy = 0x7fff;
     if (allowWaterTint && !s->screen && g_dcp_world.zone == 1 &&
-        (g_obj_camera[0].flags & 0x1000000u) && !(g_obj_camera[0].flags & 0x2000000u) &&
-        py >= (int32_t)g_obj_camera[0].water) {
-        bgr = 0x807C4Du;
-    }
+        (g_obj_camera[0].flags & 0x1000000u) && !(g_obj_camera[0].flags & 0x2000000u))
+        waterSy = (int32_t)g_obj_camera[0].water - camY;
 
     const int prio = (int)((s->flags >> 17) & 3u);
     const int order = s->order > 63 ? 63 : (int)s->order;
@@ -235,11 +235,28 @@ void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, in
          * along the GPU's triangle diagonal, docs/ports/rsdk-common/29 §18) */
         xs[2] = xs[1] + xs[3] - xs[0];
         ys[2] = ys[1] + ys[3] - ys[0];
-        emitQuadFT4Free(otZ, xs, ys, ir.page, cl, u0, v0, u1, v1, bgr, semi);
+        emitQuadFT4Free(otZ, xs, ys, ir.page, cl, u0, v0, u1, v1, sy >= waterSy ? 0x807C4Du : bgr, semi);
         return;
     }
 
-    emitQuadFT4(otZ, x0, y0, x0 + (int)w, y0 + (int)h, ir.page, cl, u0, v0, u1, v1, bgr, semi);
+    if (y0 + (int)h <= waterSy) {
+        emitQuadFT4(otZ, x0, y0, x0 + (int)w, y0 + (int)h, ir.page, cl, u0, v0, u1, v1, bgr, semi);
+    } else if (y0 >= waterSy) {
+        emitQuadFT4(otZ, x0, y0, x0 + (int)w, y0 + (int)h, ir.page, cl, u0, v0, u1, v1, 0x807C4Du, semi);
+    } else {
+        /* split at the line: the top `cut` screen rows show texture rows v .. v+cut-1 (vflip: the last `cut` rows) */
+        const unsigned cut = (unsigned)(waterSy - y0);
+        uint32_t ta, tb, ba, bb;
+        if (!vf) {
+            uvAxis(ir.v, cut, false, true, ta, tb);
+            uvAxis(ir.v + cut, h - cut, false, true, ba, bb);
+        } else {
+            uvAxis(ir.v + (h - cut), cut, true, true, ta, tb);
+            uvAxis(ir.v, h - cut, true, true, ba, bb);
+        }
+        emitQuadFT4(otZ, x0, y0, x0 + (int)w, waterSy, ir.page, cl, u0, ta, u1, tb, bgr, semi);
+        emitQuadFT4(otZ, x0, waterSy, x0 + (int)w, y0 + (int)h, ir.page, cl, u0, ba, u1, bb, 0x807C4Du, semi);
+    }
 }
 
 void drawObjSpr(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, int32_t camX, int32_t camY,
@@ -505,16 +522,19 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
     /* 1. All live stage objects, enemies, gimmicks, effects, decorations */
     for (Obj *o = g_obj.head; o; o = o->next) {
         if (!o->used || (o->h.obj_flags & 4)) continue;
-        if (o->has_sprA) drawObjSpr(&o->sprA, o->sprA.x, o->sprA.y, 0, camX, camY, false);
         const bool is3d = (o->bac3d != 0);
+        /* DC obj_draw: the ring sparkles (ring BAC), 3D stand-ins and model objects stay untinted underwater */
+        const bool isModel = o->model != nullptr || (o->kind == OBJK_GIMMICK && o->prm && o->prm->type == 0x7a);
+        const bool tint = !is3d && !isModel && !(o->has_spr && o->spr.res == &g_obj.res[OBJ_BAC_RING]);
+        if (o->has_sprA) drawObjSpr(&o->sprA, o->sprA.x, o->sprA.y, 0, camX, camY, false, tint);
         const bool suppressStandIn = (!g_ps1ModelSprites && o->model != nullptr);
         if (o->has_spr && !suppressStandIn && (is3d || !(o->spr.flags & 0x80000u))) {
-            drawObjSpr(&o->spr, o->spr.x, o->spr.y, 0, camX, camY, is3d);
+            drawObjSpr(&o->spr, o->spr.x, o->spr.y, 0, camX, camY, is3d, tint);
         }
         for (int i = 0; i < o->n_xspr; i++) {
             const ObjSprite *xs = o->xspr[i];
             if (!xs || !xs->res) continue;
-            drawObjSpr(xs, xs->x, xs->y, 0, camX, camY, false);
+            drawObjSpr(xs, xs->x, xs->y, 0, camX, camY, false, tint);
         }
     }
 
@@ -523,19 +543,20 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
         if (s_waterSprOk < 0) {
             s_waterSprOk = 0;
             if (g_obj.res[OBJ_BAC_EFF_WATER].loaded && g_obj.res[OBJ_BAC_EFF_WATER].n_anims > 3) {
-                spr_init(&s_waterSpr, &g_obj.res[OBJ_BAC_EFF_WATER], 3, SPR_LOOP | 0x400u);
+                spr_init(&s_waterSpr, &g_obj.res[OBJ_BAC_EFF_WATER], 3, SPR_LOOP); /* DC: opaque, OAM prio 0 */
                 s_waterSpr.order = 0x15;
                 s_waterSprOk = 1;
             }
         }
         if (s_waterSprOk) {
             spr_process(&s_waterSpr, nullptr, nullptr);
+            /* DC zonefx water_surface: screen-fixed copies at cam - 0x20 + n * 0x40 over the view, drawn when the line
+             * is within 3 px of the view */
             const int32_t wy = (int32_t)g_obj_camera[0].water;
             const int32_t sy = wy - camY;
-            if (sy >= -16 && sy <= 256) {
-                const int32_t xStart = (camX & ~63) - 64;
-                for (int32_t wx = xStart; wx < camX + 384; wx += 64)
-                    drawObjSprAt(&s_waterSpr, wx, wy, 0, camX, camY, false, false);
+            if (sy >= -3 && sy <= 240 + 3) {
+                for (int32_t x = -0x20; x < 320; x += 0x40)
+                    drawObjSprAt(&s_waterSpr, camX + x, wy, 0, camX, camY, false, false);
             }
         }
     }
