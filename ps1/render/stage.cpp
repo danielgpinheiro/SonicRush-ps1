@@ -125,8 +125,9 @@ uint32_t *spr16(uint32_t *p, uint32_t color, int x, int y, uint32_t u, uint32_t 
 uint32_t *quad8(uint32_t *p, uint32_t color, int x, int y, uint32_t u, uint32_t v, bool hf, bool vf,
                 uint32_t clut, uint32_t page) {
     (void)color;
-    const uint32_t u0 = hf ? u + 8 : u, u1 = hf ? u : u + 8;
-    const uint32_t v0 = vf ? v + 8 : v, v1 = vf ? v : v + 8;
+    /* mirrored axes run u+7 .. u-1 (the GPU leaves out the far edge; docs/ports/rsdk-common/29 §18) */
+    const uint32_t u0 = hf ? u + 7 : u, u1 = hf ? (u ? u - 1 : u) : u + 8;
+    const uint32_t v0 = vf ? v + 7 : v, v1 = vf ? (v ? v - 1 : v) : v + 8;
     p[0] = 0x2C808080u;
     p[1] = xy(x, y);         p[2] = clutuv(clut, u0, v0);
     p[3] = xy(x + 8, y);     p[4] = (page << 16) | uv(u1, v0);
@@ -381,9 +382,11 @@ static void emitBgTileStrip(ChainSpan &bg, unsigned &bgUsed, const uint8_t *entr
         const uint32_t v = (c >> 5) << 3;
         if (flipped) {
             const bool hf = (e & 0x400u) != 0, vf = (e & 0x800u) != 0;
-            const uint32_t u0 = hf ? u + 8u : u, u1 = hf ? u : u + 8u;
-            const uint32_t v0 = vf ? (v + 8u - (uint32_t)vSub) : (v + (uint32_t)vSub);
-            const uint32_t v1 = vf ? (v + 8u - (uint32_t)(vSub + stripH)) : (v + (uint32_t)(vSub + stripH));
+            /* mirrored axes run from their last texel to one before their first (GPU far-edge rule) */
+            const uint32_t u0 = hf ? u + 7u : u, u1 = hf ? (u ? u - 1u : u) : u + 8u;
+            const uint32_t vLo = v + 8u - (uint32_t)(vSub + stripH); /* the strip's first source row when flipped */
+            const uint32_t v0 = vf ? (v + 7u - (uint32_t)vSub) : (v + (uint32_t)vSub);
+            const uint32_t v1 = vf ? (vLo ? vLo - 1u : vLo) : (v + (uint32_t)(vSub + stripH));
             p[0] = 0x2C808080u;
             p[1] = xy(sx, sy0);          p[2] = clutuv(clutBase + pal, u0, v0);
             p[3] = xy(sx + 8, sy0);      p[4] = (kBgPageAttr << 16) | uv(u1, v0);

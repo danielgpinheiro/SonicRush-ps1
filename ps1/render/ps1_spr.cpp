@@ -48,6 +48,23 @@ inline uint32_t fnv1a(const char *s) {
 }
 inline uint32_t xy(int x, int y) { return ((uint32_t)(uint16_t)(int16_t)y << 16) | (uint32_t)(uint16_t)(int16_t)x; }
 inline uint32_t uv(uint32_t u, uint32_t v) { return ((v & 0xffu) << 8) | (u & 0xffu); }
+/* One texture axis as the GPU walks it from the quad's first vertex (docs/ports/rsdk-common/29 §18): it samples at the
+ * pixel's top-left and leaves out the far edge, so a mirrored axis at 1:1 runs start+n-1 .. start-1 (exact). Scaled or
+ * rotated quads can't be exact with integer UVs: both ends stay inside the image (no neighbouring atlas texel). */
+inline void uvAxis(uint32_t start, uint32_t n, bool flip, bool exact, uint32_t &a, uint32_t &b) {
+    uint32_t end = start + n;
+    if (end > 255u) end = 255u;
+    if (!exact) {
+        a = flip ? end - 1u : start;
+        b = flip ? start : end - 1u;
+    } else if (!flip) {
+        a = start;
+        b = end;
+    } else {
+        a = end - 1u;
+        b = start ? start - 1u : start;
+    }
+}
 /* Page 14: the time-shared UI background page (title card / results art, tools/ps1/pack_uibg.py): the stage block
  * cache's (768,0) in acts (lent while the art shows), the free boss page (960,256) in boss stages. */
 constexpr unsigned kUiBgPage = 14;
@@ -192,12 +209,10 @@ void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, in
     const int order = s->order > 63 ? 63 : (int)s->order;
     const int otZ = bac3d ? (500 + (order >> 1)) : (kObjPrioZ[prio] + order);
 
-    const uint32_t uMax = (ir.u + w > 255u) ? 255u : (uint32_t)(ir.u + w);
-    const uint32_t vMax = (ir.v + h > 255u) ? 255u : (uint32_t)(ir.v + h);
-    const uint32_t u0 = hf ? uMax : (uint32_t)ir.u;
-    const uint32_t u1 = hf ? (uint32_t)ir.u : uMax;
-    const uint32_t v0 = vf ? vMax : (uint32_t)ir.v;
-    const uint32_t v1 = vf ? (uint32_t)ir.v : vMax;
+    const bool exact = !s->rotscale;
+    uint32_t u0, u1, v0, v1;
+    uvAxis(ir.u, w, hf, exact, u0, u1);
+    uvAxis(ir.v, h, vf, exact, v0, v1);
 
     const int x0 = (int)(hf ? (sx - ((int32_t)w - img->origin_x)) : (sx - img->origin_x));
     const int y0 = (int)(vf ? (sy - ((int32_t)h - img->origin_y)) : (sy - img->origin_y));
@@ -210,11 +225,16 @@ void drawObjSprAt(const ObjSprite *s, int32_t px, int32_t py, int vflipExtra, in
         const int32_t cy[4] = {y0 - sy, y0 - sy, y0 + (int)h - sy, y0 + (int)h - sy};
         int xs[4], ys[4];
         for (int k = 0; k < 4; k++) {
+            if (k == 2) continue;
             const int32_t rx = (cx[k] * scx) >> 12;
             const int32_t ry = (cy[k] * scy) >> 12;
             xs[k] = (int)(sx + ((rx * cs - ry * sn) >> 12));
             ys[k] = (int)(sy + ((rx * sn + ry * cs) >> 12));
         }
+        /* the fourth corner of an exact parallelogram (D = B + C - A; rounding it on its own shears the texture
+         * along the GPU's triangle diagonal, docs/ports/rsdk-common/29 §18) */
+        xs[2] = xs[1] + xs[3] - xs[0];
+        ys[2] = ys[1] + ys[3] - ys[0];
         emitQuadFT4Free(otZ, xs, ys, ir.page, cl, u0, v0, u1, v1, bgr, semi);
         return;
     }
@@ -595,12 +615,9 @@ void ps1ObjectsDrawBoss() {
         const bool hf = (s->flags & SPR_HFLIP) != 0;
         const bool vf = (((s->flags & SPR_VFLIP) != 0) ^ (vfExtra != 0));
         const bool semi = (s->flags & 0x400u) != 0;
-        const uint32_t uMax = (ir.u + ir.w_m1 + 1u > 255u) ? 255u : (uint32_t)(ir.u + ir.w_m1 + 1u);
-        const uint32_t vMax = (ir.v + ir.h_m1 + 1u > 255u) ? 255u : (uint32_t)(ir.v + ir.h_m1 + 1u);
-        const uint32_t u0 = hf ? uMax : (uint32_t)ir.u;
-        const uint32_t u1 = hf ? (uint32_t)ir.u : uMax;
-        const uint32_t v0 = vf ? vMax : (uint32_t)ir.v;
-        const uint32_t v1 = vf ? (uint32_t)ir.v : vMax;
+        uint32_t u0, u1, v0, v1;
+        uvAxis(ir.u, ir.w_m1 + 1u, hf, true, u0, u1);
+        uvAxis(ir.v, ir.h_m1 + 1u, vf, true, v0, v1);
         const int x0 = hf ? (sx - (w - ox)) : (sx - ox);
         const int y0 = vf ? (sy - (h - oy)) : (sy - oy);
         emitQuadFT4(otz, x0, y0, x0 + w, y0 + h, ir.page, ir.clutIdx, u0, v0, u1, v1, 0x808080u, semi);
@@ -644,13 +661,13 @@ void ps1SprDrawByName(const char *bacId, int imgIdx, int scrX, int scrY, int ox,
     if (w <= 0 || h <= 0) return;
     const int sox = (int)(((int64_t)ox * scaleXQ12) >> 12);
     const int soy = (int)(((int64_t)oy * scaleYQ12) >> 12);
-    const uint32_t uMax = (ir.u + iw > 255) ? 255u : (uint32_t)(ir.u + iw);
-    const uint32_t vMax = (ir.v + ih > 255) ? 255u : (uint32_t)(ir.v + ih);
-    const uint32_t u0 = hflip ? uMax : (uint32_t)ir.u;
-    const uint32_t u1 = hflip ? (uint32_t)ir.u : uMax;
+    const bool exact1 = scaleXQ12 == 4096 && scaleYQ12 == 4096;
+    uint32_t u0, u1, vA, vMax;
+    uvAxis(ir.u, (uint32_t)iw, hflip, exact1, u0, u1);
+    uvAxis(ir.v, (uint32_t)ih, false, exact1, vA, vMax);
     const int x0 = hflip ? (scrX - (w - sox)) : (scrX - sox);
     const int y0 = scrY - soy;
-    emitQuadFT4(otZ, x0, y0, x0 + w, y0 + h, ir.page, ir.clutIdx, u0, (uint32_t)ir.v, u1, vMax, bgr, semi);
+    emitQuadFT4(otZ, x0, y0, x0 + w, y0 + h, ir.page, ir.clutIdx, u0, vA, u1, vMax, bgr, semi);
 }
 
 /* DS master brightness mag/16 toward white (up) or black (down): additive / subtractive grey of mag*16, the
@@ -733,10 +750,12 @@ void ps1UiDraw(int screenFlash) {
         if (du1 < 0) du1 = 0; else if (du1 > iw) du1 = iw;
         if (dv0 < 0) dv0 = 0; else if (dv0 > ih) dv0 = ih;
         if (dv1 < 0) dv1 = 0; else if (dv1 > ih) dv1 = ih;
-        const uint32_t u0 = (ir.u + du0 > 255) ? 255u : (uint32_t)(ir.u + du0);
-        const uint32_t u1 = (ir.u + du1 > 255) ? 255u : (uint32_t)(ir.u + du1);
-        const uint32_t v0 = (ir.v + dv0 > 255) ? 255u : (uint32_t)(ir.v + dv0);
-        const uint32_t v1 = (ir.v + dv1 > 255) ? 255u : (uint32_t)(ir.v + dv1);
+        /* a mirrored sub-rect (u0 > u1) runs from its far edge: keep both ends inside the image (scaled quads) */
+        uint32_t u0, u1, v0, v1;
+        if (du0 <= du1) uvAxis(ir.u + (uint32_t)du0, (uint32_t)(du1 - du0), false, true, u0, u1);
+        else uvAxis(ir.u + (uint32_t)du1, (uint32_t)(du0 - du1), true, false, u0, u1);
+        if (dv0 <= dv1) uvAxis(ir.v + (uint32_t)dv0, (uint32_t)(dv1 - dv0), false, true, v0, v1);
+        else uvAxis(ir.v + (uint32_t)dv1, (uint32_t)(dv0 - dv1), true, false, v0, v1);
 
         /* PS1 GPU modulation: 0x80 = 1.0x brightness */
         const uint32_t mr = (r >> 1), mg = (g >> 1), mb = (b >> 1);
