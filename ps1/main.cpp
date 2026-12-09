@@ -142,7 +142,9 @@ void SrApp::prepare() {
 void SrApp::createScene() {
     m_font.uploadSystemFont(gpu(), {{.x = 704, .y = 0}}); /* 64-word slot between CHR0 and the block textures */
     m_pad.initialize();
-    m_pad.setPollPort2(true); /* P03 WP4: poll port 2 every frame (edge latching) */
+    /* port 2: read every frame once a pad is there, probed every 32nd frame while empty (pad.cpp); Battle Play's
+     * lobby forces it (setPollPort2(true)). P03 forced it every frame: ~105 us of ACK timeout a frame (RV-10). */
+    m_pad.setPollPort2(false);
     g_scene.m_font = &m_font;
     g_scene.m_pad = &m_pad;
     pushScene(&g_scene);

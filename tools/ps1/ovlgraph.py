@@ -21,7 +21,7 @@ def run(args):
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[2] != "--check":
+    if len(sys.argv) < 3 or sys.argv[2] != "--check":
         sys.exit(__doc__)
     elf = sys.argv[1]
     ok = True
@@ -61,8 +61,44 @@ def main():
             ok = False
             print("ovlgraph: resident code jumps straight into the overlay: " + line.strip())
             break
-    print(f"ovlgraph: {'PASS' if ok else 'FAIL'} (.testovl {size} bytes at {vma:08x})" if vma is not None else
-          "ovlgraph: FAIL")
+    # every overlay (review RV-09): at the slot, within it, and only entered through pointers
+    ovls = {}
+    for line in sections.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[1].startswith(".") and parts[1].endswith("ovl"):
+            ovls[parts[1]] = (int(parts[3], 16), int(parts[2], 16))
+    for name, (ovma, osize) in sorted(ovls.items()):
+        if slot is not None and ovma != slot:
+            ok = False
+            print(f"ovlgraph: {name} at {ovma:08x}, the slot is {slot:08x}")
+        if osize > 256 * 1024:
+            ok = False
+            print(f"ovlgraph: {name} is {osize} bytes, the slot is 256 KiB")
+    # overlays share the slot's addresses, so only resident -> overlay calls can be named: a jal from a section
+    # outside the overlays whose target lies in the 256 KiB slot
+    cur = None
+    bad = 0
+    entries = set()
+    for line in disasm.splitlines():
+        if line.startswith("Disassembly of section "):
+            cur = line.split()[-1].rstrip(":")
+            continue
+        if cur in ovls or "\tjal\t" not in line:
+            continue
+        try:
+            target = int(line.split("\tjal\t")[1].split()[0], 16)
+        except (IndexError, ValueError):
+            continue
+        if slot is not None and slot <= target < slot + 256 * 1024:
+            bad += 1
+            entries.add(line.rsplit("<", 1)[-1].rstrip(">") if "<" in line else hex(target))
+    if bad and "-v" in sys.argv:
+        # resident -> overlay calls are legal only while that overlay is the loaded one (core.cpp guards each by
+        # its scene state); listed for review
+        print(f"ovlgraph: {bad} resident calls into the slot, {len(entries)} entry points: " + ", ".join(sorted(entries)))
+    print(f"ovlgraph: {'PASS' if ok else 'FAIL'} (.testovl {size} bytes at {vma:08x}; "
+          + ", ".join(f"{n} {sz // 1024} KiB" for n, (_v, sz) in sorted(ovls.items()) if n != '.testovl') + ")"
+          if vma is not None else "ovlgraph: FAIL")
     sys.exit(0 if ok else 1)
 
 
