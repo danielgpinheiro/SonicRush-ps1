@@ -40,7 +40,7 @@ ifeq ($(CORE),1)
 SRCS += platform/vcache.cpp game/core.cpp \
         player/dcp_math.c player/dcp_probe.c player/dcp_object.c player/dcp_player.c player/dcp_states.c
 ifeq ($(MODEL_BENCH),1)
-SRCS += render/ps1_spr.cpp game/dc_stubs.c \
+SRCS += render/ps1_spr.cpp game/dc_stubs.c game/mn_resident.c \
         camera/camera.c zonefx/zonefx.c \
         objects/obj_manager.c objects/obj_anim.c objects/obj_colmap.c objects/obj_rect.c \
         objects/obj_ring.c objects/obj_shared.c objects/obj_gimmicks.c objects/obj_leafstorm.c \
@@ -50,7 +50,7 @@ SRCS += render/ps1_spr.cpp game/dc_stubs.c \
         objects/obj_enemy.c objects/obj_enemy2.c objects/obj_flapper.c objects/obj_fx.c \
         objects/obj_peffect.c objects/obj_effects2.c objects/obj_decor.c objects/obj_palanim.c \
         objects/obj_player.c objects/obj_pgimmick.c objects/obj_vs.c \
-        ui/ui_state.c ui/ui_data.c ui/ui_draw.c ui/ui_bg.c ui/ui_hud.c ui/ui_titlecard.c \
+        demo/demo.c ui/ui_state.c ui/ui_data.c ui/ui_draw.c ui/ui_bg.c ui/ui_hud.c ui/ui_titlecard.c \
         ui/ui_pause.c ui/ui_results.c ui/ui_gameover.c ui/ui_tahud.c ui/ui_enemyroom.c ui/ui_navi.c \
         render/boss_ps1.cpp render/boss_ovl.c \
         boss/boss_core.c boss/boss_camera.c boss/boss_effect.c \

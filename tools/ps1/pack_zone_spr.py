@@ -608,6 +608,8 @@ def collect_zone_bacs(root: Path, zone1: int, trimmed_objdata: bytes, ids_off: i
         "act__ac_fix_gameover", "act__dm_stdm", "act__dm_stdm_eng",
         "act__dm_cldm", "act__navi_b", "act__ac_fix_bosshelp", "act__ac_eff_enemyroom_fix",
     ]
+    if zone1 in (1, 2):  # the attract demos play zones 1 and 2 (demotab.bin): their "DEMO PLAY" label
+        ui_bacs.append("act__dm_demoplay_eng")
     for name in ui_bacs:
         if name not in seen:
             seen.add(name)
@@ -658,6 +660,7 @@ def main():
             "act__ac_fix_moji", "act__ac_fix_pause", "act__ac_fix_pause_frame",
             "act__ac_fix_gameover", "act__dm_stdm", "act__dm_stdm_eng",
             "act__dm_cldm", "act__navi_b", "act__ac_fix_bosshelp", "act__ac_eff_enemyroom_fix",
+        "act__dm_demoplay_eng",  # attract demo "DEMO PLAY" label (ui_tahud.c ui_demo_label)
             # Extra Boss HUD, rings & VS splash
             "ex_fix_moji", "itm_ring", "ex_vs",
         ]

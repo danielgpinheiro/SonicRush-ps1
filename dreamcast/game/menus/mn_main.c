@@ -91,7 +91,16 @@ int menus_init(void) {
         printf("menus trace boot save: error %d, progress %u/%u, lives %u/%u, emeralds %#x, flags %#x, counter %u\n",
                save_last_error(), (unsigned)gSaveData.unkC, (unsigned)gSaveData.unk64, (unsigned)gSaveData.unkE,
                (unsigned)gSaveData.unk66, (unsigned)gSaveData.unkF, (unsigned)gSaveData.unk8, (unsigned)gSaveData.unk4);
+#ifdef __mips__
+    /* PS1: menus_init runs at every MENUS.OVL load (after each stage); the game state is reset once, at boot, as the
+     * DS / DC do it (ps1/game/mn_resident.c) */
+    if (!g_mn_state_booted) {
+        memset(&gGameState, 0, sizeof(gGameState));
+        g_mn_state_booted = 1;
+    }
+#else
     memset(&gGameState, 0, sizeof(gGameState));
+#endif
     Pad_Reset(&gPad, NULL, NULL);
     Pad_Reset(&gPad2, NULL, NULL);
     BRIGHT_MAIN = BRIGHT_SUB = -16;

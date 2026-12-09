@@ -42,6 +42,8 @@ void arenaInit();
 void arenaSetMergedPackPool(bool merged);
 void arenaExtendPackIntoPool();
 void arenaRestorePackPoolSplit();
+/* p lies in the Pack / Pool arenas (a heap spill block, never freed singly) */
+bool arenaOwns(const void *p);
 
 }  // namespace sr
 

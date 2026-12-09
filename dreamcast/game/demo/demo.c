@@ -82,6 +82,11 @@ int demo_active(void) { return s_play_task; }
 int demo_input_mode(void) { return gDemoInputMode; }
 uint32_t demo_timer(void) { return s_play.timer; }
 
+#ifdef __mips__
+/* PS1: the table and the key files are small disc files found through FILES.TBL (ps1/game/core.cpp) */
+int ps1_file_load(const char *path, u8 **out, u32 *size);
+static int load(const char *path, u8 **out, u32 *size) { return ps1_file_load(path, out, size); }
+#else
 static int load(const char *path, u8 **out, u32 *size) {
     FILE *f = fopen(path, "rb");
     long n;
@@ -106,6 +111,7 @@ static int load(const char *path, u8 **out, u32 *size) {
     *size = (u32)n;
     return 0;
 }
+#endif
 static u16 rd16(const u8 *p) { return (u16)(p[0] | p[1] << 8); }
 static u32 rd32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
 
@@ -218,7 +224,7 @@ static int DemoInput_Create(const char *path) {
     w->flags |= 2;
     gDemoInputMode = 2;
     if (load(path, &buf, &size) != 0 || size < 8) {
-        fprintf(stderr, "demo: missing %s\n", path);
+        printf("demo: missing %s\n", path);
         DemoInput_Destructor();
         return -1;
     }
@@ -321,7 +327,7 @@ int demo_start(int id, DemoInfo *out) {
     if (!s_tab) {
         snprintf(path, sizeof(path), "%s/demotab.bin", s_dir);
         if (load(path, &s_tab, &s_tab_size) != 0 || s_tab_size < 8 || memcmp(s_tab, "RDMO", 4) != 0) {
-            fprintf(stderr, "demo: %s missing or invalid\n", path);
+            printf("demo: %s missing or invalid\n", path);
             free(s_tab);
             s_tab = NULL;
             return -1;
@@ -474,6 +480,9 @@ static void trace_anim(void *ctx, DcPlayer *p, s32 anim) {
         s_trace_prev.anim(ctx, p, anim);
 }
 static void trace_setup(void) {
+#ifdef __mips__
+    return; /* the host trace switch (/cd/debug/demolead.txt) only */
+#else
     char path[200];
     FILE *f;
     if (s_trace < 0) {
@@ -497,6 +506,7 @@ static void trace_setup(void) {
     g_dcp_hooks.anim = trace_anim;
     s_trace_p = NULL;
     s_trace_frame = 0;
+#endif
 }
 static void trace_frame(void) {
     if (s_trace != 1)

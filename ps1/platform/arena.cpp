@@ -44,6 +44,12 @@ void arenaRestorePackPoolSplit() {
     g_arena[kArPool].setup(kArPool, s_pools.pool, sizeof(s_pools.pool));
 }
 
+bool arenaOwns(const void *p) {
+    const uint8_t *b = reinterpret_cast<const uint8_t *>(&s_pools);
+    const uint8_t *q = static_cast<const uint8_t *>(p);
+    return q >= b && q < b + sizeof(s_pools);
+}
+
 void Arena::setup(ArenaKind kind, uint8_t *base, uint32_t bytes) {
     m_kind = kind;
     m_base = m_low = base;

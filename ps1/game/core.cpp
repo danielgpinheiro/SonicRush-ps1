@@ -1,7 +1,10 @@
 /* P08/P09: 1:1 Dreamcast Sonic Rush gameplay core on PS1 (in-place Z11/Z12.PAK binding,
  * full Dreamcast player/camera/zonefx/objects/ui engines, real BAC sprites, 3D GTE Sonic & Blaze). */
 #include "game/core.hh"
-extern "C" char __bss_end; /* the heap runs from here to the overlay slot (ps1/heapcap.ld) */
+#include <stdlib.h>
+extern "C" char __bss_end;
+extern "C" void sr_heapSpill(int on);
+extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap runs from here to the overlay slot (ps1/heapcap.ld) */
 #include "srbuild.h"
 
 #include <stdint.h>
@@ -42,6 +45,9 @@ extern "C" {
 #include "boss/boss.h"
 #include "boss/boss_extra.h"
 #include "engine/input.h"
+extern "C" {
+#include "demo/demo.h"
+}
 #include "save/save.h"
 extern s32 g_cam_x_px, g_cam_y_px;
 void ui_extra_pause_open(void);
@@ -195,6 +201,7 @@ uint32_t mapPs1ToInputState(uint32_t pad) {
 
 static bool s_isBoss, s_isExtraBoss, s_bossStarted;
 static bool s_hasMenusDisc = false, s_inMenus = false, s_inDemoMode = false;
+static DemoInfo s_demoInfo; /* the running attract demo (demo_start) */
 static bool s_audioInited = false, s_saveBackendInited = false, s_ramSaveWritten = false;
 static bool s_soakMode = false;
 static uint32_t s_soakBaseHeap = 0, s_soakBaseSpu = 0, s_soakStepTick = 0;
@@ -233,6 +240,8 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
                                bool isDemo);
 
 static void teardownStage() {
+    if (demo_active()) demo_stop();
+    sr_heapSpill(0);
 #if SR_AUDIO
     bgm_stop_sound_all();
     sound_stop_all();
@@ -570,7 +579,14 @@ bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize)
     g_dcp_world.timescale = 0x100;
 
     int32_t sx = 128, sy = 768;
-    if (objs) {
+    const bool demoStart = s_inDemoMode && demo_active() && (s_demoInfo.start_x || s_demoInfo.start_y);
+    if (s_inDemoMode && demo_active()) {
+        /* demo_start's Stage_ResetProgress fields, after the world was cleared for this stage */
+        g_dcp_world.mode = 3;
+        g_dcp_world.flags |= 4;
+        if (demoStart) g_dcp_world.flags |= 8;
+    }
+    if (objs && !demoStart) {
         const uint32_t cnt = objLen / 12u;
         for (uint32_t i = 0; i < cnt; i++) {
             const uint8_t *o = objs + i * 12u;
@@ -580,6 +596,10 @@ bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize)
                 break;
             }
         }
+    }
+    if (demoStart) {
+        sx = s_demoInfo.start_x; /* DemoPlay start point (data_02073bd4 / bd6) */
+        sy = s_demoInfo.start_y;
     }
     g_dcp_world.check_x = sx;
     g_dcp_world.check_y = sy;
@@ -1053,6 +1073,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     }
 
     /* 7. Init Dreamcast zonefx, objects, UI, audio BGM, and camera in exact main.c order! */
+    sr_heapSpill(1); /* every scene load is done: stage-lifetime heap requests may use the arenas' slack (RV-13) */
     if (sprOk) {
         objects_set_paths("/cd/objects", "/cd/sprites");
         ui_set_paths("/cd/ui", "/cd/sprites");
@@ -1061,8 +1082,8 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         if (!s_hasObj) {
             /* never run a stage without its objects silently (a heap that has shrunk below the object pools'
              * need did exactly that: no rings, enemies or camera, RV-13) */
-            printf("SRUSH core: objects_init FAILED (heap %u B below the overlay slot)\n",
-                   (unsigned)(0x801C0000u - (uint32_t)(uintptr_t)&::__bss_end));
+            printf("SRUSH core: objects_init FAILED (heap %u B below the overlay slot, spill fails %u)\n",
+                   (unsigned)(0x801C0000u - (uint32_t)(uintptr_t)&::__bss_end), (unsigned)g_srHeapSpillFails);
         }
         if (s_hasObj) {
             objects_add_player(&s_player);
@@ -1154,11 +1175,37 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
            s_stageName, s_chara ? "blz" : "son", (unsigned)s_hdr->width_blocks, (unsigned)s_hdr->height_blocks,
            (int)(s_player.x >> 8), (int)(s_player.y >> 8), (int)s_hasModel, (int)s_hasObj, (int)s_hasUi,
            (int)s_hasAudio, (unsigned)g_srCoreVcacheOk);
+    if (isDemo && demo_active()) demo_after_stage_load(); /* gRandSeed again + the DS loading lead frames */
     return true;
 }
 #endif
 
 }  // namespace
+
+/* Small game files for the Dreamcast modules' fopen (attract-demo table and key files): the path's basename,
+ * upper-cased, is looked up in FILES.TBL and read into a heap block the module frees. */
+extern "C" int ps1_file_load(const char *path, u8 **out, u32 *size) {
+    *out = nullptr;
+    *size = 0;
+    const char *b = path;
+    for (const char *c = path; *c; c++)
+        if (*c == '/') b = c + 1;
+    char name[24];
+    unsigned n = 0;
+    for (; b[n] && n < sizeof(name) - 1; n++) name[n] = (b[n] >= 'a' && b[n] <= 'z') ? (char)(b[n] - 32) : b[n];
+    name[n] = 0;
+    uint32_t lba = 0, sz = 0;
+    if (!sr_ftbFind(name, &lba, &sz) || sz == 0 || sz > 64u * 1024u) return -1;
+    u8 *buf = static_cast<u8 *>(malloc((sz + 2047u) & ~2047u));
+    if (!buf) return -1;
+    if (!sr_cdReadBlocking(lba, (sz + 2047u) >> 11, buf)) {
+        free(buf);
+        return -1;
+    }
+    *out = buf;
+    *size = sz;
+    return 0;
+}
 
 #if SR_DEBUG_OVERLAY || SR_TEST
 /* Test aid (debug/test discs only), after the Dreamcast's /cd/debug switches: SRDEBUG.TXT on the disc holds
@@ -1347,8 +1394,17 @@ void coreTick(uint32_t padButtons) {
             s_menuDiff = (gSaveData.unk8 & 1u) ? 0 : 1;
             char pakName[16];
             if (req.kind == MENU_REQ_DEMO) {
-                static const char *const kDemoPaks[4] = {"Z11.PAK", "Z21.PAK", "Z31.PAK", "Z41.PAK"};
-                strcpy(pakName, kDemoPaks[req.demo & 3]);
+                /* SceneChange_ToDemoPlay: DemoPlay_Create reads the DS table entry (zone, act, character, start
+                 * point, frame limit) and its recorded key file */
+                if (demo_start(req.demo, &s_demoInfo) != 0) {
+                    printf("SRUSH core: demo %d not available\n", req.demo);
+                    g_ps1MenusOps->shutdown();
+                    startMenusInternal(true, MENU_EXIT_DEMO_END, 0, 3, 0, 0);
+                    return;
+                }
+                req.character = s_demoInfo.character;
+                req.mode = 3;
+                stagePakForRequest(s_demoInfo.zone, s_demoInfo.act, pakName);
             } else {
                 stagePakForRequest(req.zone, req.act, pakName);
             }
@@ -1356,6 +1412,7 @@ void coreTick(uint32_t padButtons) {
             if (!sr_ftbFind(pakName, &plba, &psz)) {
                 /* never silently swap in another stage: say so and stay in the menus */
                 printf("SRUSH core: %s is not on this disc\n", pakName);
+                if (req.kind == MENU_REQ_DEMO) demo_stop();
                 return;
             }
             g_ps1MenusOps->shutdown();
@@ -1382,10 +1439,9 @@ void coreTick(uint32_t padButtons) {
 #else
     keys = mapPs1Pad(padButtons);
     if (keys != 0) s_userInputSeen = true;
-    if (s_inDemoMode) keys = scriptedKeys(s_demoTicks);
 #endif
-    const uint16_t pressed = (uint16_t)(keys & (uint16_t)~s_prevButtons);
-    const uint16_t released = (uint16_t)(s_prevButtons & (uint16_t)~keys);
+    uint16_t pressed = (uint16_t)(keys & (uint16_t)~s_prevButtons);
+    uint16_t released = (uint16_t)(s_prevButtons & (uint16_t)~keys);
     s_prevButtons = keys;
 
 #if SR_MODEL_BENCH
@@ -1399,6 +1455,16 @@ void coreTick(uint32_t padButtons) {
     in.pressed = in.held & ~s_prevInButtons;
     in.released = s_prevInButtons & ~in.held;
     s_prevInButtons = in.held;
+    const InputState realIn = in;
+    if (s_inDemoMode && demo_active()) {
+        /* DemoInput_Main: the recorded pad replaces this frame's gPad (the real pad only skips the demo) */
+        DemoPad dp;
+        demo_input_frame(&realIn, &dp);
+        in = dp.in;
+        keys = dp.held;
+        pressed = dp.pressed;
+        released = dp.released;
+    }
 
     /* P14 Soak Phase 1: run 15 live frames of Z11 gameplay, then simulate Pause->Quit to ZoneMap! */
     if (s_soakMode && s_soakPhase == 1) {
@@ -1408,17 +1474,6 @@ void coreTick(uint32_t padButtons) {
             s_soakPhase = 2;
             s_soakStepTick = 0;
             startMenusInternal(true, MENU_EXIT_QUIT, 1000, 3, 0, 600);
-            return;
-        }
-    }
-
-    /* P14 Attract-Demo exit: any button -> TitleScreen, timeout (1800 frames) -> SegaLogo! */
-    if (s_hasMenusDisc && s_inDemoMode) {
-        s_demoTicks++;
-        if (in.pressed != 0 || s_demoTicks >= 1800) {
-            const MenuExit how = (in.pressed != 0) ? MENU_EXIT_DEMO_END : MENU_EXIT_DEMO_TIMEOUT;
-            teardownStage();
-            startMenusInternal(true, how, 0, 3, 0, 0);
             return;
         }
     }
@@ -1514,6 +1569,16 @@ void coreTick(uint32_t padButtons) {
     if (s_screenFlash > 0) s_screenFlash--;
     if (s_hasUi) {
         ui_post_update(&s_player);
+        if (s_hasMenusDisc && s_inDemoMode && demo_active()) {
+            /* DemoPlay_Main: fade-in, skip on A/B/START/X/Y (the real pad), the table's frame limit */
+            const int dk = demo_play_frame(&realIn);
+            if (dk != DEMO_RUNNING) {
+                teardownStage();
+                startMenusInternal(true, dk == DEMO_EXIT_TITLE ? MENU_EXIT_DEMO_END : MENU_EXIT_DEMO_TIMEOUT, 0, 3, 0,
+                                   0);
+                return;
+            }
+        }
         if (s_hasMenusDisc && ui_state() == UI_EXIT) {
             const int ek = ui_exit_kind();
             if (ek == UI_EXIT_RESTART) {

@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "psyqo/alloc.h"
+#include "platform/arena.hh"
 
 extern "C" void *__wrap_memcpy(void *dst, const void *src, size_t n) {
     auto *d = (uint8_t *)dst;
@@ -42,20 +43,64 @@ extern "C" void *__wrap_memset(void *dst, int c, size_t n) {
 
 extern "C" int ps1_vfs_owns(const void *p) __attribute__((weak));
 
-extern "C" void *malloc(size_t n) { return libc_malloc(n); }
+/* Stage heap spill (review RV-13): the libc heap is what is left between .bss and the overlay slot (~58 KiB), while
+ * the Pack / Pool arenas keep stage-lifetime slack. While a stage runs (core.cpp sr_heapSpill(1)) a request the heap
+ * cannot meet is placed in that slack (Pack first, then Pool) behind an 8-byte size word; such blocks are never freed
+ * singly (free ignores them) and go with the arenas' reset at the next scene load. */
+volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails;
+static bool s_spill;
+extern "C" void sr_heapSpill(int on) { s_spill = on != 0; }
+
+static void *spillAlloc(size_t n) {
+    if (!s_spill) return nullptr;
+    const sr::ArenaKind kinds[2] = {sr::kArPack, sr::kArPool};
+    for (auto k : kinds) {
+        uint8_t *q = sr::g_arena[k].alloc((uint32_t)n + 8u, 8);
+        if (q) {
+            *reinterpret_cast<uint32_t *>(q) = (uint32_t)n;
+            g_srHeapSpillBytes = g_srHeapSpillBytes + (uint32_t)n;
+            return q + 8;
+        }
+    }
+    g_srHeapSpillFails = g_srHeapSpillFails + 1;
+    return nullptr;
+}
+
+extern "C" void *malloc(size_t n) {
+    void *p = libc_malloc(n);
+    return p ? p : spillAlloc(n);
+}
 extern "C" void *calloc(size_t nm, size_t sz) {
+    if (sz && nm > (size_t)0x7fffffff / sz) return nullptr;
     const size_t tot = nm * sz;
-    void *p = libc_malloc(tot);
+    void *p = malloc(tot);
     if (p) __wrap_memset(p, 0, tot);
     return p;
 }
+extern "C" void free(void *p);
 extern "C" void *realloc(void *p, size_t n) {
     if (p && ps1_vfs_owns && ps1_vfs_owns(p)) return nullptr;
-    return libc_realloc(p, n);
+    if (p && sr::arenaOwns(p)) {
+        const uint32_t old = reinterpret_cast<const uint32_t *>(p)[-2];
+        void *q = malloc(n);
+        if (q) __wrap_memcpy(q, p, old < n ? old : n);
+        return q;
+    }
+    void *r = libc_realloc(p, n);
+    if (r || !n || !p) return r;
+    /* the heap cannot grow the block: move it to the spill (the old size is unknown, so n bytes are copied; the
+     * tail past the old size is unspecified, as realloc allows) */
+    void *q = spillAlloc(n);
+    if (q) {
+        __wrap_memcpy(q, p, n);
+        libc_free(p);
+    }
+    return q;
 }
 extern "C" void free(void *p) {
     if (!p) return;
     if (ps1_vfs_owns && ps1_vfs_owns(p)) return;
+    if (sr::arenaOwns(p)) return;
     libc_free(p);
 }
 extern "C" int abs(int x) { return x < 0 ? -x : x; }

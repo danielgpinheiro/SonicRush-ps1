@@ -5,7 +5,12 @@
  */
 #include "mn_internal.h"
 
+#ifdef __mips__
+/* PS1: gGameState lives in resident RAM (ps1/game/mn_resident.c): MENUS.OVL is reloaded with a zeroed .bss after
+ * every stage, and the DS keeps this state across scenes (character, mode, the attract demo index, ...) */
+#else
 MnGameState gGameState;
+#endif
 MenuRequest g_mn_request;
 
 /* data_02074bbc / data_02074bb4: the story step at which zone i is done */

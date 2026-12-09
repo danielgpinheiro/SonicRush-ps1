@@ -254,6 +254,16 @@ if [ "$IS_MENU" = 1 ]; then
             PAK_LINE="$PAK_LINE
 <file name=\"$XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/$XA\" date=\"$DATE\"/>"
         done
+        # attract demos (dreamcast/game/demo): the DS table and its recorded key files (core.cpp ps1_file_load)
+        cp build/dreamcast/demo/demotab.bin "$ISO/DEMOTAB.BIN"
+        PAK_LINE="$PAK_LINE
+<file name=\"DEMOTAB.BIN\" type=\"data\" source=\"$ROOT/$ISO/DEMOTAB.BIN\" date=\"$DATE\"/>"
+        for K in build/dreamcast/demo/key/key*.bin; do
+            KN=$(basename "$K" | tr 'a-z' 'A-Z')
+            cp "$K" "$ISO/$KN"
+            PAK_LINE="$PAK_LINE
+<file name=\"$KN\" type=\"data\" source=\"$ROOT/$ISO/$KN\" date=\"$DATE\"/>"
+        done
         # Keep root ISO directory <= 1 sector (<= 6 entries) so retail SCPH-101 BIOS always finds SYSTEM.CNF!
         PAK_LINE="<dir name=\"DATA\">
 $PAK_LINE

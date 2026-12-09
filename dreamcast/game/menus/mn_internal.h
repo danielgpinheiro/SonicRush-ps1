@@ -381,6 +381,9 @@ typedef struct {
     u16 new_flags; /* data_022c45f8 (bit 0: a new stage was cleared) */
 } MnGameState;
 extern MnGameState gGameState;
+#ifdef __mips__
+extern int g_mn_state_booted; /* ps1/game/mn_resident.c: gGameState was reset at boot */
+#endif
 extern s32 gSaveDataBusy_dummy;
 
 /* story progression (GameSystem/StoryProgress_*) */
