@@ -65,6 +65,8 @@ typedef int32_t cs_f;
 #define CS_FX(v) ((cs_f)(v))
 #define CSF_MUL(a, b) ((cs_f)(((int64_t)(a) * (b)) >> 12))
 #define CSF_INT(a) ((int)(a) >> 12)
+#define CSF_TRUNC(a) ((a) >= 0 ? (int)(a) >> 12 : -((int)-(a) >> 12))   /* (int) of a float: toward zero */
+#define CSF_RATIO(n, d) ((cs_f)(((int64_t)(n) << 12) / (d)))             /* integer n / d */
 #else
 typedef float cs_num;
 #define CSN(x) ((float)(x))
@@ -77,6 +79,8 @@ typedef float cs_f;
 #define CS_FX(v) ((v) / 4096.0f)
 #define CSF_MUL(a, b) ((a) * (b))
 #define CSF_INT(a) ((int)(a))
+#define CSF_TRUNC(a) ((int)(a))
+#define CSF_RATIO(n, d) ((float)(n) / (float)(d))
 #endif
 
 #define FX_Mul(a, b) ((s32)(((s64)(a) * (b) + 0x800) >> 12))
@@ -149,6 +153,12 @@ int cs_tex_init(CsTex *t, int w, int h);
 void cs_tex_put(CsTex *t, int x, int y, int w, int h, const u8 *idx, int stride, const u16 *pal);
 void cs_tex_clear(CsTex *t);
 void cs_tex_free(CsTex *t);
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* PS1: 4-bit textures (the staff roll's CSR4 credit maps, tools/ps1/pack_vfs.py): a w x h texture with a 16-entry
+ * CLUT; a row of w / 2 bytes (left texel in the low nibble, NULL = empty) uploads as it is */
+int cs_tex_init4(CsTex *t, int w, int h);
+void cs_tex_put4_row(CsTex *t, int y, const u8 *row4, const u16 *pal);
+#endif
 u16 cs_bgr_to_argb(u16 c);
 
 /* --------------------------------------------------------- sprites (BAC) */

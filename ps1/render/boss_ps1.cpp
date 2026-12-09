@@ -19,6 +19,8 @@ extern "C" {
 
 extern psyqo::GPU *g_ps1GPU;
 
+extern "C" int g_boss_split_big;
+
 namespace {
 
 using namespace sr;
@@ -529,6 +531,11 @@ __attribute__((optimize("O2")))
  * loaded, until the pieces fit (depth 5 = up to 1024 pieces of one face). Sky only: a dome around the camera has
  * faces that cross the view's side planes; other models are small enough that a drop is one face at the edge. */
 struct SkyV { int16_t x, y, z; uint8_t u, v; int32_t sxy, sz, vz; };
+/* the split also serves the P15 cutscene models (g_boss_split_big): their pieces sort at model depth (s_splitSky
+ * false: OT 120..880 from s_splitZShift) and keep the model's back-face culling (s_splitCull) */
+static bool s_splitSky = true;
+static int s_splitZShift = 0;
+static unsigned s_splitCull = 0;
 static inline void skyProject(SkyV &a) {
     write<Register::VXY0, Unsafe>((uint32_t)(uint16_t)a.x | ((uint32_t)(uint16_t)a.y << 16));
     write<Register::VZ0, Safe>((uint32_t)(uint16_t)a.z);
@@ -560,10 +567,23 @@ static int skyTri(const SkyV &a, const SkyV &b, const SkyV &c, int depth, uint32
         const bool fits = minX >= -1020 && maxX <= 1020 && minY >= -510 && maxY <= 510 &&
                           (int)maxX - (int)minX < 1020 && (int)maxY - (int)minY < 508;
         if (fits) {
-            const int32_t avg = ((a.sz + b.sz + c.sz) * 1365) >> 12;
-            int otz = 900 + (avg >> 7);
-            if (otz < 900) otz = 900;
-            if (otz > 990) otz = 990;
+            int32_t avg = ((a.sz + b.sz + c.sz) * 1365) >> 12;
+            int otz;
+            if (s_splitSky) {
+                otz = 900 + (avg >> 7);
+                if (otz < 900) otz = 900;
+                if (otz > 990) otz = 990;
+            } else {
+                if (s_splitCull) {
+                    const int32_t cross = (int32_t)(x1 - x0) * (y2 - y0) - (int32_t)(y1 - y0) * (x2 - x0);
+                    if (s_splitCull == 1 ? cross >= 0 : cross <= 0) return 0;
+                }
+                if (s_splitZShift > 0) avg <<= s_splitZShift;
+                else if (s_splitZShift < 0) avg >>= -s_splitZShift;
+                otz = 160 + (avg >> 6);
+                if (otz < 120) otz = 120;
+                if (otz > 880) otz = 880;
+            }
             uint32_t *p = chainPrim(untextured ? 4 : 7, otz);
             if (!p) return 0;
             if (untextured) {
@@ -656,7 +676,10 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
         const int32_t sz3 = n == 4 ? s_rec[i3].sz : sz0;
         const int32_t xy3 = n == 4 ? s_rec[i3].sxy : 0;
         if (sz0 < minSz || sz1 < minSz || sz2 < minSz || sz3 < minSz) {
-            if (isSky && !preTransformed) {
+            if ((isSky || g_boss_split_big) && !preTransformed) {
+                s_splitSky = isSky;
+                s_splitZShift = zToBaseShift;
+                s_splitCull = isSky ? 0 : cullMode;
                 drawn += skySplitFace(verts, fe, untextured ? colWord : cmdTri, untextured, pageHi, clutHi);
                 continue;
             }
@@ -679,7 +702,10 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
         if (maxX < 0 || minX >= 320 || maxY < 0 || minY >= 240) continue;
         if (minX < -1020 || maxX > 1020 || minY < -510 || maxY > 510 ||
             (int)maxX - (int)minX >= 1020 || (int)maxY - (int)minY >= 508) {
-            if (isSky && !preTransformed) {
+            if ((isSky || g_boss_split_big) && !preTransformed) {
+                s_splitSky = isSky;
+                s_splitZShift = zToBaseShift;
+                s_splitCull = isSky ? 0 : cullMode;
                 drawn += skySplitFace(verts, fe, untextured ? colWord : cmdTri, untextured, pageHi, clutHi);
                 continue;
             }
@@ -1072,6 +1098,7 @@ extern "C" {
 
 int g_boss_upload_textures = 1;
 int g_boss_force_sky = 0;   /* P15 cutscenes: the next draws are a scene's sky dome (PlayerDemo flag 2) */
+int g_boss_split_big = 0;   /* P15 cutscenes: a face past the GPU limits is clipped and split, not dropped */
 u8 *g_boss_debug_fb = nullptr;
 u32 g_boss_debug_color = 0;
 dcm_mtx_t g_boss_mtx_slot[32];

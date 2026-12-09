@@ -30,11 +30,15 @@ typedef struct {
     CsPic pic;
     CsTex tex;
     u16 pal[256];      /* faded palette (StaffRoll_FadePalette) */
-    float fade;        /* 1 = original colours */
+    cs_f fade;         /* 1 = original colours */
     int ok, dirty;
     const s32 *rowidx; /* staff maps (CSR1, in pic.blob): per row, offset of its pixels in rows[] (-1 = empty) */
     const u8 *rows;
     u32 rows_size;
+    const u16 *rowmap;   /* PS1 CSR4: row -> stored 4 bpp row (0xFFFF = empty) */
+#if defined(SRUSH_PS1) && defined(__mips__)
+    char lazy[40];       /* PS1 staff roll pictures: loaded when shown, dropped when hidden (layers_keep_only) */
+#endif
 } EdLayer;
 
 static int layer_load(EdLayer *l, const char *name) {
@@ -42,12 +46,31 @@ static int layer_load(EdLayer *l, const char *name) {
     if (cs_pic_load(&l->pic, name) != 0)
         return -1;
     l->ok = 1;
-    l->fade = 1.0f;
+    l->fade = CSF(1);
     l->dirty = 1;
     return 0;
 }
+/* the staff roll's pictures: eleven 256x192 pictures and the credit maps do not fit the PS1's cutscene heap
+ * together, so there a picture is read when it is first shown and dropped when it is hidden (a disc read at the
+ * picture changes, which happen in the fades); the Dreamcast loads them all at once as before */
+static int layer_load_lazy(EdLayer *l, const char *name) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    memset(l, 0, sizeof(*l));
+    strncpy(l->lazy, name, sizeof(l->lazy) - 1);
+    l->ok = 1;
+    l->fade = CSF(1);
+    l->dirty = 1;
+    return 0;
+#else
+    return layer_load(l, name);
+#endif
+}
 static int layer_copy(EdLayer *l, const EdLayer *src) {
     u32 size = src->pic.blob ? 16u + 2u * src->pic.img.npal + (u32)src->pic.img.w * src->pic.img.h : 0;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    if (src->lazy[0])
+        return layer_load_lazy(l, src->lazy);
+#endif
     memset(l, 0, sizeof(*l));
     if (!size || !(l->pic.blob = (u8 *)malloc(size)))
         return -1;
@@ -58,7 +81,7 @@ static int layer_copy(EdLayer *l, const EdLayer *src) {
         return -1;
     }
     l->ok = 1;
-    l->fade = 1.0f;
+    l->fade = CSF(1);
     l->dirty = 1;
     return 0;
 }
@@ -66,7 +89,11 @@ static void layer_free(EdLayer *l) {
     cs_tex_free(&l->tex);
     cs_pic_free(&l->pic);
     l->rowidx = NULL;
+    l->rowmap = NULL;
     l->rows = NULL;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    l->lazy[0] = 0;
+#endif
     l->ok = 0;
 }
 /* the 256x9600 credit maps, row-compacted by csdata.py (bg/<name>.csr, CSR1:
@@ -80,8 +107,14 @@ static int staff_load(EdLayer *l, const char *name) {
     snprintf(path, sizeof(path), "%s/bg/%s.csr", g_cs_dir, name);
     l->pic.blob = (u8 *)cs_load_file(path, &size);
     b = l->pic.blob;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    /* the PS1 disc's maps are CSR4 (pack_vfs.py): rows stored at 4 bpp, a u16 row map */
+    if (!b || size < 16 || memcmp(b, "CSR4", 4) != 0)
+        goto fail;
+#else
     if (!b || size < 16 || memcmp(b, "CSR1", 4) != 0)
         goto fail;
+#endif
     w = (u32)(b[4] | b[5] << 8);
     h = (u32)(b[6] | b[7] << 8);
     npal = (u32)(b[12] | b[13] << 8);
@@ -96,11 +129,19 @@ static int staff_load(EdLayer *l, const char *name) {
     l->pic.img.pofs = (u16)(b[14] | b[15] << 8);
     l->pic.img.pal = (const u16 *)(b + 16);
     l->pic.img.px = NULL;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    if (hdr + ((2 * h + 3) & ~3u) > size)
+        goto fail;
+    l->rowmap = (const u16 *)(b + hdr);
+    l->rows = b + hdr + ((2 * h + 3) & ~3u);
+    l->rows_size = size - hdr - ((2 * h + 3) & ~3u);
+#else
     l->rowidx = (const s32 *)(b + hdr);
     l->rows = b + hdr + 4 * h;
     l->rows_size = size - hdr - 4 * h;
+#endif
     l->ok = 1;
-    l->fade = 1.0f;
+    l->fade = CSF(1);
     l->dirty = 1;
     return 0;
 fail:
@@ -109,11 +150,11 @@ fail:
     layer_free(l);
     return -1;
 }
-static void layer_set_fade(EdLayer *l, float f) {
+static void layer_set_fade(EdLayer *l, cs_f f) {
     if (f < 0)
         f = 0;
-    if (f > 1)
-        f = 1;
+    if (f > CSF(1))
+        f = CSF(1);
     if (f != l->fade) {
         l->fade = f;
         l->dirty = 1;
@@ -125,8 +166,9 @@ static void layer_pal(EdLayer *l) {
     for (i = 0; i < 256; i++) {
         int k = i - l->pic.img.pofs;
         u16 c = (k >= 0 && k < l->pic.img.npal) ? l->pic.img.pal[k] : 0;
-        if (l->fade < 1.0f) {
-            s32 r = (s32)((c & 31) * l->fade), g = (s32)((c >> 5 & 31) * l->fade), b = (s32)((c >> 10 & 31) * l->fade);
+        if (l->fade < CSF(1)) {
+            s32 r = CSF_TRUNC((c & 31) * l->fade), g = CSF_TRUNC((c >> 5 & 31) * l->fade),
+                b = CSF_TRUNC((c >> 10 & 31) * l->fade);
             c = (u16)((r & 31) | (g & 31) << 5 | (b & 31) << 10);
         }
         l->pal[i] = c;
@@ -135,6 +177,15 @@ static void layer_pal(EdLayer *l) {
 static CsTex *layer_tex(EdLayer *l) {
     if (!l->ok)
         return NULL;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    if (l->lazy[0] && !l->pic.blob) {
+        if (cs_pic_load(&l->pic, l->lazy) != 0) {
+            l->ok = 0;
+            return NULL;
+        }
+        l->dirty = 1;
+    }
+#endif
     if (!l->tex.argb && cs_tex_init(&l->tex, l->pic.img.w, l->pic.img.h > 1024 ? 1024 : l->pic.img.h) != 0)
         return NULL;
     if (l->dirty) {
@@ -144,10 +195,26 @@ static CsTex *layer_tex(EdLayer *l) {
     }
     return &l->tex;
 }
-static void layer_draw(EdLayer *l, float x, float y) {
+/* the textures of the layers not on screen this frame go back (the DS keeps only the shown BGs in its VRAM; the
+ * PS1's 2D area holds about eight 256x192 pictures): a layer shown again uploads its pixels again */
+static void layers_keep_only(EdLayer *bg, int n, u32 keep) {
+    int i;
+    for (i = 0; i < n; i++)
+        if (!(keep & (1u << i))) {
+            if (bg[i].tex.argb) {
+                cs_tex_free(&bg[i].tex);
+                bg[i].dirty = 1;
+            }
+#if defined(SRUSH_PS1) && defined(__mips__)
+            if (bg[i].lazy[0] && bg[i].pic.blob)
+                cs_pic_free(&bg[i].pic);
+#endif
+        }
+}
+static void layer_draw(EdLayer *l, int x, int y) {
     CsTex *t = layer_tex(l);
     if (t)
-        cs_quad_tex(t, x, y, t->w, t->h, 0, 0, t->w, t->h, 0xffffffff);
+        cs_quad_tex(t, CSI(x), CSI(y), CSI(t->w), CSI(t->h), 0, 0, CSI(t->w), CSI(t->h), 0xffffffff);
 }
 
 /* ================================================================ Ending */
@@ -165,7 +232,7 @@ struct Ending {
     s32 skip_t;       /* unk694 */
     s32 cap, cap_prev;/* unk698 / unk69C */
     s32 pic;          /* unk6A0 */
-    float shy, shx, shd; /* unk6A4 / 6A8 / 6AC */
+    cs_f shy, shx, shd;  /* unk6A4 / 6A8 / 6AC */
     u32 layers;       /* DISPCNT BG bits */
     s16 bg2_hofs;
     s32 m3[4], c3x, c3y, o3x, o3y;   /* BG3 affine */
@@ -206,9 +273,9 @@ struct StaffRoll {
     s32 extra_n;      /* unkd08 */
     u32 main_layers, sub_layers;
     int main_bg1;     /* bgs index shown on main BG1 in extra mode */
-    float sprite_fade;
+    cs_f sprite_fade;
     int sub_card;     /* sub BG1 logo card shown */
-    float alpha_bg1;
+    cs_f alpha_bg1;
     CsTex staff_tex[3];
     s32 staff_row[3];
 };
@@ -224,43 +291,43 @@ BOOL Ending_IsActive(void) { return s_ed_on || s_sr_on || s_psr_on || s_xe_on; }
 static const u8 *edtab(void) { return (const u8 *)cs_sec("ed_tab", NULL); }
 
 static BOOL Ending_FadeIn(Ending *w, s32 num, s32 den, BOOL main, BOOL sub) {
-    float t = (float)num / (float)den, r;
+    cs_f t = CSF_RATIO(num, den), r;
     if (w->skip != 0)
         return FALSE;
-    if (t > 1.0f)
-        t = 1.0f;
-    r = 1.0f - t * t;
+    if (t > CSF(1))
+        t = CSF(1);
+    r = CSF(1) - CSF_MUL(t, t);
     if (main) {
-        g_cs_bright = (s16)(16.0f * r);
+        g_cs_bright = (s16)CSF_TRUNC(16 * r);
         if (g_cs_bright < 0)
             g_cs_bright = 0;
     }
     if (sub) {
-        g_cs_bright_sub = (s16)(16.0f * r);
+        g_cs_bright_sub = (s16)CSF_TRUNC(16 * r);
         if (g_cs_bright_sub < 0)
             g_cs_bright_sub = 0;
     }
-    return 0.0f == r;
+    return 0 == r;
 }
 static BOOL Ending_FadeOut(Ending *w, s32 num, s32 den, BOOL main, BOOL sub) {
-    float t = (float)num / (float)den, r;
+    cs_f t = CSF_RATIO(num, den), r;
     if (w->skip != 0)
         return FALSE;
-    if (t > 1.0f)
-        t = 1.0f;
-    r = 1.0f - t;
-    r = 1.0f - r * r;
+    if (t > CSF(1))
+        t = CSF(1);
+    r = CSF(1) - t;
+    r = CSF(1) - CSF_MUL(r, r);
     if (main) {
-        g_cs_bright = (s16)(16.0f * r);
+        g_cs_bright = (s16)CSF_TRUNC(16 * r);
         if (g_cs_bright > 16)
             g_cs_bright = 16;
     }
     if (sub) {
-        g_cs_bright_sub = (s16)(16.0f * r);
+        g_cs_bright_sub = (s16)CSF_TRUNC(16 * r);
         if (g_cs_bright_sub > 16)
             g_cs_bright_sub = 16;
     }
-    return 1.0f == r;
+    return CSF(1) == r;
 }
 static void Ending_SetSubState(Ending *p, void (*v)(Ending *)) {
     p->sub = v;
@@ -305,8 +372,8 @@ static void Ending_State_GoToStaffRoll(Ending *p) {
     cs_scene_change(CS_NEXT_STAFFROLL);
 }
 static void Ending_UpdatePictureRotZoom(Ending *w) {
-    float t = (float)w->t / 335.0f;
-    s32 scale = FX_Div(0x64000, 0x64000 - (s32)(405504.0f * (1.0f - t * t)));
+    cs_f t = CSF_RATIO(w->t, 335);
+    s32 scale = FX_Div(0x64000, 0x64000 - CSF_TRUNC(405504 * (CSF(1) - CSF_MUL(t, t))));
     u16 angle = (u16)(0x7555 + (w->t << 9));
     s32 s = cs_sin(angle), c = cs_cos(angle);
     w->m3[0] = FX_Mul(c, scale);
@@ -319,30 +386,30 @@ static void Ending_UpdatePictureRotZoom(Ending *w) {
 }
 static void Ending_UpdatePictureZoomShake(Ending *w) {
     s32 v = 0x2000 - w->t * 10;
-    float f = v ? (float)FX_Div(0x1000, v) / 4096.0f : 1.0f, a, b;
+    cs_f f = v ? CS_FX(FX_Div(0x1000, v)) : CSF(1), a, b;
     if (v <= 0x1000) {
-        f = 1.0f;
+        f = CSF(1);
         v = 0x1000;
     }
-    a = w->shx * f;
-    b = w->shy * f;
+    a = CSF_MUL(w->shx, f);
+    b = CSF_MUL(w->shy, f);
     ed_set_affine_scale(w, v, v);
     w->c3x = w->bg[16].pic.img.w / 2;
     w->c3y = w->bg[16].pic.img.h;
-    w->o3x = (s32)b;
-    w->o3y = (s32)a;
+    w->o3x = CSF_TRUNC(b);
+    w->o3y = CSF_TRUNC(a);
     if (w->t & 0xc) {
-        w->shx += 3.0f;
-        if (w->shx > 10.0f)
-            w->shx = 10.0f;
+        w->shx += CSF(3);
+        if (w->shx > CSF(10))
+            w->shx = CSF(10);
     } else {
-        w->shx -= 3.0f;
-        if (w->shx < -10.0f)
-            w->shx = -10.0f;
+        w->shx -= CSF(3);
+        if (w->shx < CSF(-10))
+            w->shx = CSF(-10);
     }
     w->shy += w->shd;
     if ((w->t & 0xf) == 8)
-        w->shd *= -1.0f;
+        w->shd = -w->shd;
 }
 
 /* ---- Sonic */
@@ -382,7 +449,7 @@ static void Ending_SubState_SonicNextPicture3(Ending *p) {
     p->bg3_pic = 16;
     p->layers = 0xb;
     ed_set_affine_scale(p, 0, 0);
-    p->shd = 0.5f;
+    p->shd = CSF(0.5);
 }
 static void Ending_SubState_SonicNextPicture4(Ending *p) {
     g_cs_bright = 16;
@@ -421,11 +488,11 @@ static void Ending_SubState_SonicShowPicture2(Ending *p) {
     if (p->t < 0x1e0)
         return;
     {
-        float t = (float)(p->t - 0x1e0) / 60.0f, r;
-        if (t > 1.0f)
-            t = 1.0f;
-        r = 1.0f - t;
-        p->bg2_hofs = (s16)(-70.0f + 70.0f * (1.0f - r * r * r));
+        cs_f t = CSF_RATIO(p->t - 0x1e0, 60), r;
+        if (t > CSF(1))
+            t = CSF(1);
+        r = CSF(1) - t;
+        p->bg2_hofs = (s16)CSF_TRUNC(CSF(-70) + 70 * (CSF(1) - CSF_MUL(CSF_MUL(r, r), r)));
     }
 }
 static void Ending_SubState_SonicShowPicture3(Ending *p) {
@@ -658,8 +725,8 @@ static void Ending_Main(void) {
     w->cap_prev = w->cap;
 }
 
-static void ending_skip_button(CsSpr *btn, CsSpr *txt, int blink, float sx0, float sy0) {
-    cs_view_set(sx0, sy0, 1.5f, 640 - 192 - 24, 18);
+static void ending_skip_button(CsSpr *btn, CsSpr *txt, int blink, int sx0, int sy0) {
+    cs_view_set(CSI(sx0), CSI(sy0), CSN(1.5), CSI(640 - 192 - 24), CSI(18));
     if (btn)
         AnimatorSprite_Draw(btn);
     if (txt && blink)
@@ -669,6 +736,16 @@ static void ending_skip_button(CsSpr *btn, CsSpr *txt, int blink, float sx0, flo
 
 static void Ending_DrawMain(void) {
     Ending *w = &s_ed;
+    u32 keep = 0;
+    if (w->layers & 2 && w->pic >= 0 && w->pic < 5)
+        keep |= 1u << w->pic;
+    if (w->layers & 4)
+        keep |= 1u << 15;
+    if (w->layers & 8)
+        keep |= 1u << w->bg3_pic;
+    if ((w->layers & 1) && w->cap + 5 < 15)
+        keep |= 1u << (5 + w->cap);
+    layers_keep_only(w->bg, 19, keep);
     g_cs_backdrop = 0xff000000;
     cs_view_full();
     /* main: BG1 picture (prio 3), BG2 (2), BG3 affine (1), BG0 caption (0) */
@@ -762,13 +839,14 @@ static void StaffRoll_SetSubBrightness(s16 v) {
     if (s_sr.skip == 0)
         g_cs_bright_sub = v;
 }
-static void StaffRoll_CalcStopMotion(float *a, float *b, float t, float d) {
+/* fx32 of 2d / t and -2d / t^2, rounded half away from zero (what the float form gave) */
+static s32 fx_round_div(s64 n, s64 d) { return (s32)(n >= 0 ? (n + d / 2) / d : -((-n + d / 2) / d)); }
+static void StaffRoll_CalcStopMotion(s32 *a, s32 *b, s32 t, s32 d) {
     if (a)
-        *a = 2.0f * d / t;
+        *a = fx_round_div((s64)2 * d * 4096, t);
     if (b)
-        *b = -(2.0f * d) / (t * t);
+        *b = fx_round_div(-(s64)2 * d * 4096, (s64)t * t);
 }
-static s32 fx(float x) { return (s32)(x > 0.0f ? x * 4096.0f + 0.5f : x * 4096.0f - 0.5f); }
 static void ps_anim(StaffRoll *p, int i, u16 a) { AnimatorSprite_SetAnimation(&p->ps[i], a); }
 #define PSF(p, i) ((p)->ps[i].flags)
 
@@ -856,14 +934,14 @@ static void StaffRoll_PictureState_Sonic4(StaffRoll *p) {
     if (p->pic_t > 0xb4) StaffRoll_SetPictureState(p, StaffRoll_PictureState_Sonic5);
 }
 static void StaffRoll_PictureState_Sonic5(StaffRoll *p) {
-    float a, b;
+    s32 a, b;
     PSF(p, 0) |= SPR_LOOP | SPR_HFLIP;
     PSF(p, 1) |= SPR_HFLIP;
     p->px[0] = -0x14000; p->py[0] = 0x78000; p->pax[0] = 0;
     p->px[1] = -0x28000; p->py[1] = 0x78000; p->pvx[1] = 0; p->pax[1] = 0;
-    StaffRoll_CalcStopMotion(&a, &b, 60.0f, 150.0f);
-    p->pvx[0] = fx(a);
-    p->pax[0] = fx(b);
+    StaffRoll_CalcStopMotion(&a, &b, 60, 150);
+    p->pvx[0] = a;
+    p->pax[0] = b;
     ps_anim(p, 0, 0x13);
     StaffRoll_SetPictureState(p, StaffRoll_PictureState_Sonic6);
 }
@@ -961,16 +1039,16 @@ static void StaffRoll_PictureState_Blaze1(StaffRoll *p) {
 }
 static void StaffRoll_PictureState_Blaze2(StaffRoll *p) { if (p->pic_t > 0xb4) StaffRoll_SetPictureState(p, StaffRoll_PictureState_Blaze3); }
 static void StaffRoll_PictureState_Blaze3(StaffRoll *p) {
-    float a, b;
+    s32 a, b;
     PSF(p, 0) &= ~(u32)SPR_LOOP;
     PSF(p, 1) |= SPR_LOOP;
     PSF(p, 2) |= SPR_LOOP;
     UNFLIP(p, 1, 1, 1);
     p->px[0] = 0xa0000; p->py[0] = 0x78000; p->pvx[0] = 0; p->pax[0] = 0;
     p->px[1] = -0x28000; p->py[1] = 0x78000;
-    StaffRoll_CalcStopMotion(&a, &b, 220.0f, 140.0f);
-    p->pvx[1] = fx(a);
-    p->pax[1] = fx(b);
+    StaffRoll_CalcStopMotion(&a, &b, 220, 140);
+    p->pvx[1] = a;
+    p->pax[1] = b;
     p->pax[2] = -0x18;
     ps_anim(p, 1, 0x1f);
     StaffRoll_SetPictureState(p, StaffRoll_PictureState_Blaze4);
@@ -1023,14 +1101,14 @@ static void StaffRoll_PictureState_Blaze9(StaffRoll *p) {
         StaffRoll_SetPictureState(p, StaffRoll_PictureState_Blaze10);
 }
 static void StaffRoll_PictureState_Blaze10(StaffRoll *p) {
-    float a, b;
+    s32 a, b;
     LOOPS(p, 1, 1, 1);
     UNFLIP(p, 1, 1, 1);
     p->px[0] = 0xa0000; p->py[0] = 0x78000; p->px[1] = 0x50000; p->py[1] = 0x78000;
     p->pvx[1] = 0; p->pax[1] = 0;
-    StaffRoll_CalcStopMotion(&a, &b, 90.0f, -40.0f);
-    p->pvx[0] = fx(a);
-    p->pax[0] = fx(b);
+    StaffRoll_CalcStopMotion(&a, &b, 90, -40);
+    p->pvx[0] = a;
+    p->pax[0] = b;
     ps_anim(p, 0, 0x1c);
     StaffRoll_SetPictureState(p, StaffRoll_PictureState_Blaze11);
 }
@@ -1103,14 +1181,14 @@ static void StaffRoll_PictureState_Blaze16(StaffRoll *p) {
     }
 }
 static void StaffRoll_PictureState_BlazeRepeat(StaffRoll *p) {
-    float a, b;
+    s32 a, b;
     p->py[0] = 0x78000;
-    StaffRoll_CalcStopMotion(&a, &b, 90.0f, -70.0f);
-    p->pvx[0] = fx(a);
-    p->pax[0] = fx(b);
-    StaffRoll_CalcStopMotion(&a, &b, 90.0f, 50.0f);
-    p->pvx[1] = fx(a);
-    p->pax[1] = fx(b);
+    StaffRoll_CalcStopMotion(&a, &b, 90, -70);
+    p->pvx[0] = a;
+    p->pax[0] = b;
+    StaffRoll_CalcStopMotion(&a, &b, 90, 50);
+    p->pvx[1] = a;
+    p->pax[1] = b;
     ps_anim(p, 0, 0x1c);
     StaffRoll_SetPictureState(p, StaffRoll_PictureState_Blaze13);
 }
@@ -1155,7 +1233,7 @@ static void StaffRoll_UpdateChaseSpeed(StaffRoll *p) {
         else if (d < -0x14000)
             p->pvx[2] = -0xc00;
         else
-            p->pvx[2] = (s32)(p->pvx[2] * 0.9f);
+            p->pvx[2] = CSF_TRUNC((s64)p->pvx[2] * CSF(0.9));
         p->py[2] = 0x46000;
     }
 }
@@ -1262,7 +1340,7 @@ static void StaffRoll_State_ShowEndPicture(StaffRoll *p) {
     g_cs_bright_sub = 0;
     s_banner_draw = 2;
     if (p->t <= 0x40)
-        layer_set_fade(&p->bg[2], p->t / 64.0f);
+        layer_set_fade(&p->bg[2], CSF_RATIO(p->t, 64));
     if (p->t > 0x5e) {
         StaffRoll_CreateCreditTask(p, 3);
         p->credit_fade[3] = 0;   /* StaffRoll_BlackOutPicturePalette */
@@ -1272,7 +1350,7 @@ static void StaffRoll_State_ShowEndPicture(StaffRoll *p) {
 static void StaffRoll_State_EndPictureHold(StaffRoll *p) {
     s_banner_draw = 2;
     if (p->t <= 0x40)
-        p->sprite_fade = p->t / 64.0f;   /* StaffRoll_FadeSpritePalette */
+        p->sprite_fade = CSF_RATIO(p->t, 64);   /* StaffRoll_FadeSpritePalette */
     if (p->t > 0x1c6)
         StaffRoll_SetState(p, StaffRoll_State_FadeOut);
 }
@@ -1322,7 +1400,7 @@ static void StaffRoll_State_ExtraShowPicture(StaffRoll *p) {
 static void StaffRoll_State_ExtraPictureFadeIn(StaffRoll *p) {
     s_banner_draw = 2;
     if (p->t <= 0x90) {
-        layer_set_fade(&p->bg[p->main_bg1], p->t / 144.0f);
+        layer_set_fade(&p->bg[p->main_bg1], CSF_RATIO(p->t, 144));
         return;
     }
     StaffRoll_SetState(p, StaffRoll_State_ExtraPictureHold);
@@ -1340,7 +1418,7 @@ static void StaffRoll_State_ExtraPictureHold(StaffRoll *p) {
 static void StaffRoll_State_ExtraPictureFadeOut(StaffRoll *p) {
     s_banner_draw = 2;
     if (p->t <= 0x90) {
-        layer_set_fade(&p->bg[p->main_bg1], 1.0f - p->t / 144.0f);
+        layer_set_fade(&p->bg[p->main_bg1], CSF(1) - CSF_RATIO(p->t, 144));
         return;
     }
     StaffRoll_SetState(p, StaffRoll_State_ExtraNextPicture);
@@ -1355,15 +1433,15 @@ static void StaffRoll_State_ExtraNextPicture(StaffRoll *p) {
     StaffRoll_SetState(p, StaffRoll_State_ExtraShowPicture);
 }
 static void StaffRoll_State_ExtraFadeOut(StaffRoll *p) {
-    float f;
+    cs_f f;
     p->skippable = 0;
     p->skip = 0;
     s_banner_draw = 2;
     if (p->t <= 0x90) {
-        f = p->t / 144.0f;
-        if (f > 1.0f)
-            f = 1.0f;
-        StaffRoll_SetMainBrightness((s16)(-16.0f * f));
+        f = CSF_RATIO(p->t, 144);
+        if (f > CSF(1))
+            f = CSF(1);
+        StaffRoll_SetMainBrightness((s16)CSF_TRUNC(-16 * f));
         return;
     }
     StaffRoll_SetState(p, StaffRoll_State_ExtraShowFinalPicture);
@@ -1379,7 +1457,7 @@ static void StaffRoll_State_ExtraShowFinalPicture(StaffRoll *p) {
     p->sprite_fade = 0;
     p->alpha_bg1 = 0;
     p->main_bg1 = 10;   /* ed_extra_end */
-    layer_set_fade(&p->bg[10], 1);
+    layer_set_fade(&p->bg[10], CSF(1));
     p->sub_card = 1;
     StaffRoll_DestroyCreditTask(p, 2);
     for (i = 0; i < 4; i++)
@@ -1388,24 +1466,24 @@ static void StaffRoll_State_ExtraShowFinalPicture(StaffRoll *p) {
     StaffRoll_SetState(p, StaffRoll_State_ExtraFinalPictureFadeIn);
 }
 static void StaffRoll_State_ExtraFinalPictureFadeIn(StaffRoll *p) {
-    float f;
+    cs_f f;
     p->sub_layers = 0x1a;
     p->main_layers = 0xa;
     if (p->t <= 0x78) {
-        f = p->t / 120.0f;
-        if (f > 1.0f)
-            f = 1.0f;
-        f = f * f;
+        f = CSF_RATIO(p->t, 120);
+        if (f > CSF(1))
+            f = CSF(1);
+        f = CSF_MUL(f, f);
         layer_set_fade(&p->bg[2], f);
         p->sprite_fade = f;
     }
-    if (g_cs_bright < 0 || p->alpha_bg1 < 1.0f) {
+    if (g_cs_bright < 0 || p->alpha_bg1 < CSF(1)) {
         if ((p->t & 7) == 4)
             StaffRoll_SetMainBrightness((s16)(g_cs_bright + 1));
         else if ((p->t & 7) == 0) {
-            p->alpha_bg1 += 1.0f / 15.0f;
-            if (p->alpha_bg1 > 1.0f)
-                p->alpha_bg1 = 1.0f;
+            p->alpha_bg1 += CSF_RATIO(1, 15);
+            if (p->alpha_bg1 > CSF(1))
+                p->alpha_bg1 = CSF(1);
         }
     }
     if (p->t > 0x1c6)
@@ -1468,6 +1546,16 @@ static void StaffRoll_State_Skip(StaffRoll *p) {
 static void StaffRoll_LoadAssets(StaffRoll *p) {
     const char *bgs = (const char *)cs_sec("sr_bgs", NULL), *spr = (const char *)cs_sec("sr_spr", NULL);
     int i, j;
+    /* the ending that leads here has ended (Ending_State_GoToStaffRoll): its pictures go before these load, not at
+     * the next Ending_RunFrame */
+    if (!s_ed_on) {
+        for (i = 0; i < 19; i++)
+            layer_free(&s_ed.bg[i]);
+        for (i = 0; i < 2; i++) {
+            cs_res_free(s_ed.hdr[i]);
+            s_ed.hdr[i] = NULL;
+        }
+    }
     /* gStaffRollBgFileList / gStaffRollExtraBgFileList, loaded verbatim (the EUR
      * table names ed_staff03_eng for every language) */
     for (i = 0; i < 15 && bgs; i++) {
@@ -1487,7 +1575,7 @@ static void StaffRoll_LoadAssets(StaffRoll *p) {
                 break;
         if (j < i && layer_copy(&p->bg[i], &p->bg[j]) == 0)
             continue;
-        layer_load(&p->bg[i], nm);
+        layer_load_lazy(&p->bg[i], nm);
     }
     for (i = 0; i < 3 && spr; i++)
         p->res[i] = cs_res_load(spr + 48 * (cs_lang() * 3 + i));
@@ -1549,8 +1637,8 @@ void StaffRoll_Create(s32 mode) {
     w->scroll_on = 1;   /* StaffRoll_ScrollBackgrounds task (0xf100) */
     w->main_layers = 0x1f;
     w->sub_layers = 0x1f;
-    w->sprite_fade = 1.0f;
-    w->alpha_bg1 = 1.0f;
+    w->sprite_fade = CSF(1);
+    w->alpha_bg1 = CSF(1);
     w->main_bg1 = -1;
     for (i = 0; i < 3; i++)
         w->staff_row[i] = -1000;
@@ -1625,10 +1713,23 @@ static void staff_draw(StaffRoll *p) {
         if (!l->ok)
             continue;
         if (!t->argb) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+            cs_tex_init4(t, 256, 256);
+#else
             cs_tex_init(t, 256, 256);
+#endif
             layer_pal(l);
         }
         for (y = top; y < top + 192; y++) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+            if (y < p->staff_row[k] || y >= p->staff_row[k] + 192 || p->staff_row[k] < -256) {
+                const u16 r = (y >= 0 && y < l->pic.img.h) ? l->rowmap[y] : 0xFFFFu;
+                const u32 half = (u32)l->pic.img.w / 2;
+                cs_tex_put4_row(t, y & 255, r != 0xFFFFu && (u32)(r + 1) * half <= l->rows_size ? l->rows + r * half : NULL,
+                                l->pal);
+            }
+            continue;
+#endif
             if (y < p->staff_row[k] || y >= p->staff_row[k] + 192 || p->staff_row[k] < -256) {
                 if (y >= 0 && y < l->pic.img.h && l->rowidx[y] >= 0 &&
                     (u32)l->rowidx[y] + l->pic.img.w <= l->rows_size)
@@ -1642,15 +1743,26 @@ static void staff_draw(StaffRoll *p) {
         p->staff_row[k] = top;   /* rows [top, top+192) present */
         s0 = top & 255;
         h0 = 256 - s0 < 192 ? 256 - s0 : 192;
-        cs_quad_tex(t, 0, 0, 256, h0, 0, s0, 256, s0 + h0, 0xffffffff);
+        cs_quad_tex(t, 0, 0, CSI(256), CSI(h0), 0, CSI(s0), CSI(256), CSI(s0 + h0), 0xffffffff);
         if (h0 < 192)
-            cs_quad_tex(t, 0, h0, 256, 192 - h0, 0, 0, 256, 192 - h0, 0xffffffff);
+            cs_quad_tex(t, 0, CSI(h0), CSI(256), CSI(192 - h0), 0, 0, CSI(256), CSI(192 - h0), 0xffffffff);
     }
 }
 
 static void StaffRoll_Draw(void) {
     StaffRoll *p = &s_sr;
     int i;
+    {
+        u32 keep = 0;
+        if (p->main_layers & 8)
+            keep |= 1u;
+        if (p->main_bg1 >= 0 && p->main_bg1 < 15 && (p->main_layers & 2))
+            keep |= 1u << p->main_bg1;
+        if (p->sub_card && (p->sub_layers & 2))
+            keep |= 1u << 2;
+        keep |= 7u << 4;   /* the staff maps: their textures are staff_tex[] (no layer texture) */
+        layers_keep_only(p->bg, 15, keep);
+    }
     g_cs_backdrop = 0xff000000;
     cs_view_full();
     /* main BG3 base, then BG1/BG2/BG0 credits column (or BG1 = the extra pictures) */
@@ -1659,7 +1771,8 @@ static void StaffRoll_Draw(void) {
     if (p->main_bg1 >= 0 && p->main_bg1 < 15) {
         CsTex *t = layer_tex(&p->bg[p->main_bg1]);
         if (t && (p->main_layers & 2))
-            cs_quad_tex(t, 0, 0, t->w, t->h, 0, 0, t->w, t->h, (u32)(p->alpha_bg1 * 255) << 24 | 0xffffff);
+            cs_quad_tex(t, 0, 0, CSI(t->w), CSI(t->h), 0, 0, CSI(t->w), CSI(t->h),
+                        (u32)CSF_TRUNC(p->alpha_bg1 * 255) << 24 | 0xffffff);
     } else if (p->main_layers & 7) {
         staff_draw(p);
     }
@@ -1676,16 +1789,16 @@ static void StaffRoll_Draw(void) {
      * x1.25, under the final logo, over the characters */
     if (p->sub_card && (p->sub_layers & 2) && p->bg[2].ok) {
         CsTex *t = layer_tex(&p->bg[2]);
-        cs_view_set(0, 16, 1.25f, 160, 80);
-        g_cs_view.clip_y0 = 80;
-        g_cs_view.clip_y1 = 80 + 144 * 1.25f;
+        cs_view_set(0, CSI(16), CSN(1.25), CSI(160), CSI(80));
+        g_cs_view.clip_y0 = CSI(80);
+        g_cs_view.clip_y1 = CSI(80) + CS_MUL(CSI(144), CSN(1.25));
         if (t)
-            cs_quad_tex(t, 0, 0, t->w, t->h, 0, 0, t->w, t->h, 0xffffffff);
+            cs_quad_tex(t, 0, 0, CSI(t->w), CSI(t->h), 0, 0, CSI(t->w), CSI(t->h), 0xffffffff);
         if (p->cred[3].on) {
             CsSpr *s = &p->credit[3];
             s->x = (s16)p->cred[3].x;
             s->y = 0;   /* sub y = main y - 0x110 */
-            s->bright = (u8)(p->sprite_fade * 255);
+            s->bright = (u8)CSF_TRUNC(p->sprite_fade * 255);
             AnimatorSprite_Draw(s);
         }
         cs_view_full();

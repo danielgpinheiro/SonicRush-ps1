@@ -188,7 +188,11 @@ def _streams() -> tuple[list[Stream], dict[str, Stream]]:
     strm = sorted(STRM.glob("*/*.wav"))
     for path in strm:
         name = "sys__" + path.stem
-        out.append(Stream(slug=name, file=str(path), loop_start=0, loop_end=0))
+        stream = Stream(slug=name[:24], file=str(path), loop_start=0, loop_end=0)
+        # the staff rolls' streams (no SDAT row): their own record, so the cutscene player finds them by slug
+        stream.aliases.append(name)
+        stream.alias_loops.append((0, 0))
+        out.append(stream)
     return out, by_file
 
 

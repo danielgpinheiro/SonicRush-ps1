@@ -145,8 +145,9 @@ constexpr int kVramX0 = 320, kVramX1 = 832;
 /* The 3D scenes (PlayerDemo / TransformDemo) draw through the boss runtime (boss_ps1.cpp), whose MTPG pages are fixed
  * at (448,0), (768,0), (832,0) and x 448..1023 of y 256, its MTPL CLUTs at rows 498 and 506..511 of x 0..319: the 2D
  * allocator keeps out of them always (they are reserved at start), leaving x 320..447 of both bands and x 512..767 of
- * the top one, and CLUT rows 240..255, 496, 497, 499..505. */
-inline bool clutRowBoss(int y) { return y == 498 || y >= 506; }
+ * the top one, and CLUT rows 240..255, 496, 497, 499..505 (only in the kinds that can play one: opsStart). */
+bool s_res3d;   /* this cutscene can play a 3D scene: the boss runtime's VRAM stays reserved */
+inline bool clutRowBoss(int y) { return s_res3d && (y == 498 || y >= 506); }
 constexpr int kMaxRects = 48;
 struct VRect {
     int16_t x, y, w, h;
@@ -232,11 +233,18 @@ struct TexVram {
     const u16 *pal;   /* the palette last uploaded as the CLUT ... */
     uint32_t palSum;  /* ... and its checksum (the modules rewrite palettes in place for fades) */
     u16 fill;
+    uint8_t bpp4;     /* cs_tex_init4: a 4-bit texture with a 16-entry CLUT */
 };
 
 uint32_t palSum(const u16 *pal) {
     uint32_t s = 0;
     for (int i = 0; i < 256; i++) s = (s << 1 | s >> 31) ^ pal[i];
+    return s;
+}
+
+uint32_t palSum16(const u16 *pal) {
+    uint32_t s = 0;
+    for (int i = 0; i < 16; i++) s = (s << 1 | s >> 31) ^ pal[i];
     return s;
 }
 
@@ -451,6 +459,46 @@ void cs_tex_put(CsTex *t, int x, int y, int w, int h, const u8 *idx, int stride,
     t->dirty = 0;
 }
 
+/* PS1 only: 4-bit textures (the staff roll's CSR4 credit maps): rows of w / 2 bytes upload as they are */
+int cs_tex_init4(CsTex *t, int w, int h) {
+    memset(t, 0, sizeof(*t));
+    t->w = t->tw = w;
+    t->h = t->th = h;
+    TexVram *v = static_cast<TexVram *>(heapAlloc(sizeof(TexVram)));
+    if (!v) return -1;
+    memset(v, 0, sizeof(*v));
+    v->bpp4 = 1;
+    v->slot = vramAlloc((w + 3) >> 2, h, &v->vx, &v->vy);
+    v->clut = clut16Alloc(&v->cx, &v->cy);
+    if (v->slot < 0 || v->clut < 0) {
+        vramFree(v->slot);
+        clut16Free(v->clut);
+        heapFree(v);
+        return -1;
+    }
+    t->pvr = v;
+    t->argb = reinterpret_cast<u16 *>(t);
+    return 0;
+}
+void cs_tex_put4_row(CsTex *t, int y, const u8 *row4, const u16 *pal) {
+    TexVram *v = static_cast<TexVram *>(t->pvr);
+    if (!v || !v->bpp4 || y < 0 || y >= t->h) return;
+    const uint32_t sum = palSum16(pal);
+    if (v->pal != pal || v->palSum != sum) {
+        alignas(4) uint16_t clut[16];
+        clut[0] = 0;
+        for (int i = 1; i < 16; i++) clut[i] = (uint16_t)(0x8000u | (pal[i] & 0x7FFFu));
+        vramUploadSync(clut, v->cx, v->cy, 16, 1);
+        v->pal = pal;
+        v->palSum = sum;
+    }
+    alignas(4) static const uint16_t zero[128] = {};
+    alignas(4) uint16_t row[128];
+    const int hw = (t->w + 3) >> 2;
+    if (row4) memcpy(row, row4, (size_t)hw * 2);
+    vramUploadSync(row4 ? row : zero, v->vx, v->vy + y, hw, 1);
+}
+
 void cs_tex_clear(CsTex *t) {
     TexVram *v = static_cast<TexVram *>(t->pvr);
     if (!v) return;
@@ -465,7 +513,8 @@ void cs_tex_free(CsTex *t) {
     TexVram *v = static_cast<TexVram *>(t->pvr);
     if (v) {
         vramFree(v->slot);
-        clut256Free(v->clut);
+        if (v->bpp4) clut16Free(v->clut);
+        else clut256Free(v->clut);
         heapFree(v);
     }
     memset(t, 0, sizeof(*t));
@@ -638,7 +687,7 @@ void csDraw() {
                         c->res->pages[c->page].w);
         } else if (c->tex && c->tex->pvr) {
             const TexVram *v = static_cast<const TexVram *>(c->tex->pvr);
-            drawTexQuad(ot, c, v->vx, v->vy, true, makeClut(v->cx, v->cy), c->tex->w);
+            drawTexQuad(ot, c, v->vx, v->vy, !v->bpp4, makeClut(v->cx, v->cy), c->tex->w);
         }
     }
     /* the 3D scene (cs3d_ps1.cpp, boss runtime: OT 120..990), between the backdrop and the 2D in the OT; emitted after
@@ -652,9 +701,14 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, const CsStory *story, int k
               const char *returnBank) {
     heapInit(heapBase, heapBytes);
     memset(s_rects, 0, sizeof(s_rects));
-    s_rects[0] = {448, 0, 64, 256, true};    /* boss runtime pages (see kVramX0) */
-    s_rects[1] = {768, 0, 64, 256, true};
-    s_rects[2] = {448, 256, 384, 256, true};
+    /* the kinds that can run a PlayerDemo / TransformDemo (a script, the extra ending's PlayerDemo 0x2a) keep the
+     * boss runtime's pages (see kVramX0); talks, the endings and the staff rolls have the whole 2D area */
+    s_res3d = kind == CS_PLAYER || kind == CS_TRANSFORM || kind == CS_SCRIPT || kind == CS_EXTRA_ENDING;
+    if (s_res3d) {
+        s_rects[0] = {448, 0, 64, 256, true};
+        s_rects[1] = {768, 0, 64, 256, true};
+        s_rects[2] = {448, 256, 384, 256, true};
+    }
     s_clut256Mask = 0;
     memset(s_clut16Mask, 0, sizeof(s_clut16Mask));
     s_vramFails = s_clutFails = s_frames = s_quadsMax = s_quadsLast = 0;

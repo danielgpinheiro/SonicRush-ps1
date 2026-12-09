@@ -129,7 +129,7 @@ SECTIONS {
         .cutsceneovl {
             __sru_cutsceneovl_start = .;
             *cs_ps1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
-            *cs_pending.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs_ending.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *vfs.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *cs_core.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *cs_main.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)

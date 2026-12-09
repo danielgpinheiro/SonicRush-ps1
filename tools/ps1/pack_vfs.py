@@ -40,6 +40,49 @@ def fix_csi(b: bytearray, off: int) -> None:
             struct.pack_into("<H", b, p, 0x8000)
 
 
+def csr_to_csr4(data: bytes) -> bytes:
+    """The staff roll's credit maps (CSR1: 256 x 9600 at 8 bpp, empty rows dropped) as CSR4 for the PS1: the
+    same header and palette, u16 row -> stored row (0xFFFF = empty), then the stored rows at 4 bpp (left pixel in the
+    low nibble, the PS1's 4-bit texel order). The maps use palette indices 0..15 only, so nothing is lost; the
+    runtime uploads the rows to a 4-bit texture as they are (half the RAM of CSR1: 432 KiB for the three)."""
+    if data[:4] != b"CSR1":
+        return data
+    w, h = struct.unpack_from("<HH", data, 4)
+    npal = struct.unpack_from("<H", data, 12)[0]
+    hdr = (16 + 2 * npal + 3) & ~3
+    rowoff = struct.unpack_from(f"<{h}i", data, hdr)
+    rows = data[hdr + 4 * h:]
+    head = bytearray(data[:hdr])
+    head[0:4] = b"CSR4"
+    fix_csi_like(head)
+    rowmap = []
+    body = bytearray()
+    n = 0
+    for r in rowoff:
+        if r < 0:
+            rowmap.append(0xFFFF)
+            continue
+        px = rows[r:r + w]
+        if max(px) > 15:
+            raise SystemExit("pack_vfs: a staff map row uses a colour past 15")
+        for x in range(0, w, 2):
+            body.append(px[x] | px[x + 1] << 4)
+        rowmap.append(n)
+        n += 1
+    rm = struct.pack(f"<{h}H", *rowmap)
+    rm += b"\0" * (-len(rm) % 4)
+    return bytes(head) + rm + bytes(body)
+
+
+def fix_csi_like(b: bytearray) -> None:
+    npal = struct.unpack_from("<H", b, 12)[0]
+    for i in range(1, npal):
+        p = 16 + 2 * i
+        c = struct.unpack_from("<H", b, p)[0]
+        if (c & 0x7FFF) == 0:
+            struct.pack_into("<H", b, p, 0x8000)
+
+
 def convert(name: str, data: bytes) -> bytes:
     if name.endswith(".csi"):
         b = bytearray(data)
@@ -55,6 +98,8 @@ def convert(name: str, data: bytes) -> bytes:
             if off:
                 fix_csi(b, off)
         return bytes(b)
+    if name.endswith(".csr"):
+        return csr_to_csr4(data)
     return data
 
 
@@ -72,15 +117,98 @@ def sprite_files(listfile: Path, bacroot: Path, prefix: str):
         if (d / "palettes.bin").exists():
             out.append((f"{prefix}/{sid}/palettes.bin", (d / "palettes.bin").read_bytes()))
         npages = struct.unpack_from("<H", fb, 6)[0]
+        pages = []
         for pi in range(npages):
             w, h = struct.unpack_from("<HH", fb, 16 + 4 * pi)
             pt4 = d / f"atlas{pi}.pt4"
             if pt4.exists():
-                out.append((f"{prefix}/{sid}/atlas{pi}.pt4", pm.untwiddle_pt4_to_linear(pt4.read_bytes(), w, h)))
+                pages.append(("pt4", w, h, pm.untwiddle_pt4_to_linear(pt4.read_bytes(), w, h)))
             else:
-                out.append((f"{prefix}/{sid}/atlas{pi}.pt8",
-                            pm.argb1555_to_pt8((d / f"atlas{pi}.argb1555").read_bytes(), w, h)))
+                pages.append(("pt8", w, h, pm.argb1555_to_pt8((d / f"atlas{pi}.argb1555").read_bytes(), w, h)))
+        if any(h > 256 for _, _, h, _ in pages):
+            fb, pages = repack_tall(sid, fb, pages)
+            out[-2 if (d / "palettes.bin").exists() else -1] = (f"{prefix}/{sid}/frames.bin", fb)
+        for pi, (kind, w, h, data) in enumerate(pages):
+            out.append((f"{prefix}/{sid}/atlas{pi}.{kind}", data))
     return out
+
+
+def repack_tall(sid, fb, pages):
+    """A PS1 VRAM rectangle is at most 256 rows (one texture page high): the images of a page taller than that
+    (act__ac_sf: 128 x 1024) are shelf-packed into new pages of at most 512 x 256 (4 bpp) / 256 x 256 (8 bpp, the
+    page's CLUT copied), and frames.bin's images point at them. Pixels are copied as they are; at most 4 pages."""
+    fb = bytearray(fb)
+    npages, nimages = struct.unpack_from("<HH", fb, 6)
+    io = 16 + 4 * npages
+
+    def unpack(kind, w, h, data):
+        if kind == "pt4":
+            px = bytearray(w * h)
+            for i, b in enumerate(data):
+                px[2 * i] = b & 15
+                px[2 * i + 1] = b >> 4
+            return None, px
+        return data[:512], bytearray(data[512:])
+
+    def pack(kind, w, h, clut, px):
+        if kind == "pt4":
+            return bytes(px[i] | px[i + 1] << 4 for i in range(0, w * h, 2))
+        return bytes(clut) + bytes(px)
+
+    new_pages = []          # (kind, w, h, clut, px)
+    remap = {}              # old page -> new page for short pages
+    for pi, (kind, w, h, data) in enumerate(pages):
+        if h <= 256:
+            remap[pi] = len(new_pages)
+            clut, px = unpack(kind, w, h, data)
+            new_pages.append([kind, w, h, clut, px])
+    placed = {}             # (page, x, y, w, h) -> (new page, x, y)
+    for pi, (kind, w, h, data) in enumerate(pages):
+        if h <= 256:
+            continue
+        clut, src = unpack(kind, w, h, data)
+        pw = 512 if kind == "pt4" else 256
+        rects = []
+        for i in range(nimages):
+            page, _, x, y, iw, ih = struct.unpack_from("<BBHHHH", fb, io + 16 * i)
+            if page == pi and iw and ih and (page, x, y, iw, ih) not in rects:
+                rects.append((page, x, y, iw, ih))
+        rects.sort(key=lambda r: (-r[4], -r[3]))
+        cur = None
+        cx = cy = shelf = 0
+        for r in rects:
+            _, x, y, iw, ih = r
+            aw = (iw + 3) & ~3
+            if cur is None or cx + aw > pw:
+                cx, cy, shelf = 0, cy + shelf, 0
+            if cur is None or cy + ih > 256:
+                if len(new_pages) >= 4:
+                    raise SystemExit(f"pack_vfs: {sid}: its tall page does not fit 4 PS1 pages")
+                cur = len(new_pages)
+                new_pages.append([kind, pw, 256, clut, bytearray(pw * 256)])
+                cx = cy = shelf = 0
+            dst = new_pages[cur][4]
+            for row in range(ih):
+                dst[(cy + row) * pw + cx:(cy + row) * pw + cx + iw] = src[(y + row) * w + x:(y + row) * w + x + iw]
+            placed[r] = (cur, cx, cy)
+            cx += aw
+            shelf = max(shelf, ih)
+    for i in range(nimages):
+        page, pad, x, y, iw, ih = struct.unpack_from("<BBHHHH", fb, io + 16 * i)
+        if (page, x, y, iw, ih) in placed:
+            np_, nx, ny = placed[(page, x, y, iw, ih)]
+        elif page in remap:
+            np_, nx, ny = remap[page], x, y
+        else:
+            np_, nx, ny = 0, 0, 0
+        struct.pack_into("<BBHH", fb, io + 16 * i, np_, pad, nx, ny)
+    # the page table grows or shrinks: rebuild the header + page list, keep the rest
+    rest = bytes(fb[io:])
+    head = bytearray(fb[:16])
+    struct.pack_into("<H", head, 6, len(new_pages))
+    plist = b"".join(struct.pack("<HH", p[1], p[2]) for p in new_pages)
+    fb = bytes(head) + plist + rest
+    return fb, [(k, w, h, pack(k, w, h, c, px)) for k, w, h, c, px in new_pages]
 
 
 def music_map(streams):
@@ -100,6 +228,10 @@ def music_map(streams):
             out.append(f"s{seq:02d} {slug}")
         if sdat == "extra_end":
             out.append(f"extra_end {slug}")
+    # the DS streams (STRM: the staff rolls' Final_Roll / Extra_Roll): rushconv/audio.py gives them 'sys__<stem>'
+    strm = streams.parent.parent / "strm"
+    for wav in sorted(strm.glob("*/*.wav")):
+        out.append(f"{wav.stem} {('sys__' + wav.stem)[:24]}")
     return ("\n".join(out) + "\n").encode()
 
 
