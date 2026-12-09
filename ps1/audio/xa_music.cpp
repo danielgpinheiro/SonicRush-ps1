@@ -113,7 +113,9 @@ struct Xa {
         bool on;
         int track;
         bool loop;
-    } pend = {};
+        int channel; /* -1: the track's own; else a layer chosen while the start was deferred (RV-62) */
+    } pend = {false, -1, false, -1};
+    bool resumeAfterRead = false; /* paused by a data read (PS1XaStopForFileRead): PS1XaService resumes it */
 };
 Xa s_xa;
 
@@ -428,13 +430,16 @@ void PS1XaPlay(int track, bool loop) {
 
     if (s_xa.running) {
         PS1XaStopAsync();
-        s_xa.pend = {true, track, loop};
+        s_xa.pend = {true, track, loop, -1};
         return;
     }
+    const int pendCh = s_xa.pend.channel;
     s_xa.pend.on = false;
+    s_xa.pend.channel = -1;
+    s_xa.resumeAfterRead = false;
     s_xa.track = track;
     s_xa.fileNo = r.file;
-    s_xa.channel = r.channel;
+    s_xa.channel = pendCh >= 0 ? (uint8_t)pendCh : r.channel;
     s_xa.startRow = r.startRow;
     s_xa.audioRows = r.audioRows;
     s_xa.loopStart = r.loopStart;
@@ -447,12 +452,23 @@ void PS1XaPlay(int track, bool loop) {
 
     g_srXaStarts = g_srXaStarts + 1u;
     g_srXaTrack = track;
-    g_srXaChannel = (int32_t)r.channel;
+    g_srXaChannel = (int32_t)s_xa.channel;
     startStreamAt(0);
+}
+
+int PS1XaTrackChannel(int track) {
+    if (!s_ready || track < 0 || (uint32_t)track >= s_trackCount) return 0;
+    return s_tracks[track].channel;
 }
 
 bool PS1XaSetChannel(uint8_t newChannel) {
     if (!s_ready || newChannel >= XA_INTERLEAVE) return false;
+    if (s_xa.pend.on) {
+        /* the requested track starts once the old one has stopped: the layer belongs to it, not to the old one */
+        s_xa.pend.channel = (int)newChannel;
+        g_srXaChannel = (int32_t)newChannel;
+        return true;
+    }
     if (s_xa.channel == newChannel) return true;
     if (!s_xa.running || s_xa.stopping || s_xa.paused || s_xa.ended) {
         s_xa.channel = newChannel;
@@ -468,6 +484,8 @@ bool PS1XaSetChannel(uint8_t newChannel) {
 
 void PS1XaStop() {
     s_xa.pend.on = false;
+    s_xa.pend.channel = -1;
+    s_xa.resumeAfterRead = false;
     if (s_xa.running) {
         if (!s_xa.stopping) s_action.requestPause();
         waitIdle();
@@ -488,6 +506,7 @@ void PS1XaStopAsync() {
 }
 
 void PS1XaPause() {
+    s_xa.resumeAfterRead = false; /* the game's own pause wins over a read's */
     if (s_xa.running && !s_xa.ended && !s_xa.paused) {
         s_xa.resumeRow = currentRows();
         if (s_xa.audioRows && s_xa.resumeRow >= s_xa.audioRows) {
@@ -512,6 +531,12 @@ void PS1XaResume() {
 
 void PS1XaService() {
     if (!s_ready) return;
+    if (s_xa.resumeAfterRead && !s_xa.running && s_xa.paused) {
+        /* a data read paused the music (one frame's loads are done): continue from the paused row */
+        s_xa.resumeAfterRead = false;
+        PS1XaResume();
+        return;
+    }
     if (!s_xa.running) {
         s_xa.stopping = false;
         if (s_xa.pend.on) {
@@ -578,8 +603,15 @@ bool PS1XaPlaying() { return (s_xa.running && !s_xa.ended && !s_xa.stopping) || 
 bool PS1XaPaused() { return s_xa.paused; }
 bool PS1XaEnded() { return s_xa.ended && !s_xa.pend.on && !s_xa.stopping; }
 
+/* A data read needs the drive: pause a playing track (resumed from its row by PS1XaService, RV-61), stop anything
+ * that is ending or stopping. */
 void PS1XaStopForFileRead() {
     if (!s_xa.running) return;
     g_srXaForcedStops = g_srXaForcedStops + 1u;
+    if (!s_xa.ended && !s_xa.stopping && !s_xa.paused && !s_xa.pend.on) {
+        PS1XaPause();
+        s_xa.resumeAfterRead = true;
+        return;
+    }
     PS1XaStop();
 }

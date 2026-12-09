@@ -12,6 +12,8 @@ bool PS1XaInit();
 /* Look up a track by slug ("z1s__SEQ_1sonic", "z2s__SEQ_2sonic", etc.); returns index or -1. */
 int PS1XaFindTrack(const char *slug);
 void PS1XaPlay(int track, bool loop);
+/* the XA channel a track starts on (its MUSIC.TBL record) */
+int PS1XaTrackChannel(int track);
 /* Zero-seek channel switch within the currently playing XA file (e.g. Ch0 <-> Ch1 for Water Palace / Dead Line). */
 bool PS1XaSetChannel(uint8_t newChannel);
 void PS1XaStop();

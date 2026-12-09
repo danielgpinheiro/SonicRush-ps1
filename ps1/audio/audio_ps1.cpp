@@ -161,7 +161,8 @@ int audio_music_play_layers(const char *path, uint32_t loop_start, uint32_t loop
     s_activeLayer = (vol1 > vol0) ? 1 : 0;
 
     PS1XaPlay(tr, true);
-    s_baseChannel = (uint8_t)(g_srXaChannel >= 0 ? g_srXaChannel : 0);
+    /* the new track's own channel, not g_srXaChannel (still the old track's while its start is deferred, RV-62) */
+    s_baseChannel = (uint8_t)PS1XaTrackChannel(tr);
     if (s_activeLayer == 1 && s_baseChannel == 0) {
         PS1XaSetChannel(1);
     }
