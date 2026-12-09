@@ -11,6 +11,8 @@
 
 /* completes dropped before a read's own Pause: only the stock PCSX-Redux app sends them */
 extern volatile uint32_t g_ps1CdReadStray;
+/* blocking-read census: reads, sectors, vertical blanks spent waiting (load-time evidence) */
+extern volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks;
 
 /* Register FILES.TBL copy in persistent .bss (called once at boot after FILES.TBL is verified). */
 void sr_ftbBind(const uint8_t *ftb, uint32_t files);

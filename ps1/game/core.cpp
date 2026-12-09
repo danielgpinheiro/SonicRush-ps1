@@ -383,6 +383,10 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     s_ready = true;
     g_srCoreOk = 1;
     g_srMenusActive = 1;
+    {
+        printf("SRUSH cd: %u reads %u sectors %u vblanks\n", (unsigned)g_srCdReads, (unsigned)g_srCdSectors,
+               (unsigned)g_srCdVblanks);
+    }
     printf("SRUSH menus: ready! ovl=%uK heap=%uK lang=%d resume=%d scene=%s\n",
            (unsigned)(ovlAligned >> 10), (unsigned)(heapBytes >> 10), s_menuLang, (int)resumeFromStage,
            g_ps1MenusOps->sceneName());
@@ -1332,7 +1336,6 @@ void coreTick(uint32_t padButtons) {
 #else
     keys = mapPs1Pad(padButtons);
     if (keys != 0) s_userInputSeen = true;
-    if (!s_userInputSeen && !s_hasMenusDisc && tick < 600) keys = scriptedKeys(tick);
     if (s_inDemoMode) keys = scriptedKeys(s_demoTicks);
 #endif
     const uint16_t pressed = (uint16_t)(keys & (uint16_t)~s_prevButtons);
@@ -1342,7 +1345,7 @@ void coreTick(uint32_t padButtons) {
 #if SR_MODEL_BENCH
     InputState in{};
     in.held = mapPs1ToInputState(padButtons);
-    if (!s_userInputSeen && !s_hasMenusDisc && !s_isBoss && !s_isExtraBoss && tick < 600) {
+    if (SR_TEST && !s_hasMenusDisc && !s_isBoss && !s_isExtraBoss && tick < 600) {
         if (keys & DCP_KEY_RIGHT) in.held |= IN_RIGHT;
         if (keys & DCP_KEY_A)     in.held |= IN_JUMP;
         if (keys & DCP_KEY_Y)     in.held |= IN_BOOST;

@@ -447,21 +447,33 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
     }
 
     /* 2. Boost ribbon trail (EffTrail_Draw: semi-transparent colored quads behind Sonic) */
-    ObjTrailQuad tq[16];
-    const int nq = objects_trail_quads(tq, 16);
+    ObjTrailQuad tq[24];
+    const int nq = objects_trail_quads(tq, 24); /* DC asks for 24 */
     for (int i = 0; i < nq; i++) {
         const u16 c = tq[i].bgr555;
-        const uint32_t r = ((c & 0x1fu) * 255u) / 31u;
-        const uint32_t g = (((c >> 5) & 0x1fu) * 255u) / 31u;
-        const uint32_t b = (((c >> 10) & 0x1fu) * 255u) / 31u;
-        uint32_t *p = chainPrim(5, 540);
+        uint32_t r = ((c & 0x1fu) * 255u) / 31u;
+        uint32_t g = (((c >> 5) & 0x1fu) * 255u) / 31u;
+        uint32_t b = (((c >> 10) & 0x1fu) * 255u) / 31u;
+        /* DC: polygon alpha a/31 (DS polygon alpha). PS1 has fixed blend modes, so the nearest one per quad:
+         * a >= 24 opaque, a >= 12 B/2+F/2, below that additive with F premultiplied by a (B + aF). */
+        const uint32_t a = tq[i].alpha & 0x1fu;
+        if (a == 0) continue;
+        uint32_t mode = 0, semi = 0x02000000u;
+        if (a >= 24) {
+            semi = 0;
+        } else if (a < 12) {
+            mode = 1;
+            r = r * a / 31u; g = g * a / 31u; b = b * a / 31u;
+        }
+        uint32_t *p = chainPrim(6, 540);
         if (!p) break;
-        p[0] = 0x2A000000u | (b << 16) | (g << 8) | r; /* semi-transparent POLY_F4 */
+        p[0] = 0xE1000007u | (mode << 5); /* blend mode for the flat quad; page base kept at the BG page */
+        p[1] = 0x28000000u | semi | (b << 16) | (g << 8) | r; /* POLY_F4 */
         /* ObjTrailQuad is already in strip Z-order: 0=node.b, 1=node.a, 2=next.b, 3=next.a */
-        p[1] = xy((tq[i].x[0] >> 8) - camX, (tq[i].y[0] >> 8) - camY);
-        p[2] = xy((tq[i].x[1] >> 8) - camX, (tq[i].y[1] >> 8) - camY);
-        p[3] = xy((tq[i].x[2] >> 8) - camX, (tq[i].y[2] >> 8) - camY);
-        p[4] = xy((tq[i].x[3] >> 8) - camX, (tq[i].y[3] >> 8) - camY);
+        p[2] = xy((tq[i].x[0] >> 8) - camX, (tq[i].y[0] >> 8) - camY);
+        p[3] = xy((tq[i].x[1] >> 8) - camX, (tq[i].y[1] >> 8) - camY);
+        p[4] = xy((tq[i].x[2] >> 8) - camX, (tq[i].y[2] >> 8) - camY);
+        p[5] = xy((tq[i].x[3] >> 8) - camX, (tq[i].y[3] >> 8) - camY);
     }
 
     /* 3. Spinning world rings + scattered rings (never tinted underwater, matching DS) */

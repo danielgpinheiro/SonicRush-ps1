@@ -262,9 +262,9 @@ psyqo::Coroutine<> SrApp::boot() {
     if (ftbOk) sr::benchStart(ftb, files, &m_cdrom, &gpu());
 #endif
     g_srBootDone = 1;
-    printf("SRUSH boot: pass %08x fail %08x files %u ovl %u gpu %u flip %08x/%u\n", (unsigned)g_srPass,
+    printf("SRUSH boot: pass %08x fail %08x files %u ovl %u gpu %u flip %08x/%u vblank %u\n", (unsigned)g_srPass,
            (unsigned)g_srFail, (unsigned)files, (unsigned)g_srOvlBytes, (unsigned)g_ps1GpuType,
-           (unsigned)g_ps1FlipTest, (unsigned)g_ps1FlipRectsGpu);
+           (unsigned)g_ps1FlipTest, (unsigned)g_ps1FlipRectsGpu, (unsigned)gpu().getFrameCount());
     co_return;
 }
 

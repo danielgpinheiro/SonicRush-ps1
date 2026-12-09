@@ -239,7 +239,14 @@ void DemoScene::frame() {
 #elif SR_STAGE_BENCH
     bench = sr::benchBuildFrame();
 #endif
-    if (!bench) {
+#if SR_CORE
+    /* The game draws nothing of the P03 bench: while a scene loads (coreDraw false) the screen stays the backdrop
+     * colour, as the Dreamcast/DS build shows a blank screen between scenes. */
+    const bool p03Bench = false;
+#else
+    const bool p03Bench = !bench;
+#endif
+    if (p03Bench) {
         /* the SPRT_16 checkerboard: one texpage command, then 8 x 6 cells */
         if (uint32_t *p = chainPrim(1, 1018)) *p = 0xE1000400u | (uint32_t)(kTexX / 64);
 
@@ -252,7 +259,7 @@ void DemoScene::frame() {
     g_srPerf[kPfCpu2d] = (uint16_t)(lines() - l2d);
 
     const uint16_t l3d = lines();
-    if (!bench) {
+    if (p03Bench) {
         emerald(m_trig, m_rot);
         m_rot += 0.02_pi;
     }

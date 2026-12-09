@@ -28,6 +28,10 @@
 extern psyqo::CDRomDevice *g_ps1CDRom; /* main.cpp */
 
 volatile uint32_t g_ps1CdReadStray;
+/* blocking-read census (reads, sectors, vertical blanks spent waiting): load-time evidence */
+volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks;
+#include <psyqo/gpu.hh>
+extern psyqo::GPU *g_ps1GPU;
 
 namespace {
 
@@ -198,6 +202,9 @@ void sr_cdReadSectors(uint32_t lba, uint32_t count, void *dst, eastl::function<v
 
 bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst) {
     bool done = false, success = false;
+    const uint32_t v0 = g_ps1GPU ? g_ps1GPU->getFrameCount() : 0;
+    g_srCdReads = g_srCdReads + 1;
+    g_srCdSectors = g_srCdSectors + count;
     sr_cdReadSectors(lba, count, dst, [&done, &success](bool ok) {
         success = ok;
         done = true;
@@ -207,5 +214,6 @@ bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst) {
      * reprograms CD DMA while channel 3 is busy dies in its first dataReady (bench, 2026-12-01). */
     while (DMA_CTRL[DMA_CDROM].CHCR & 0x01000000) {
     }
+    if (g_ps1GPU) g_srCdVblanks = g_srCdVblanks + (g_ps1GPU->getFrameCount() - v0);
     return success;
 }
