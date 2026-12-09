@@ -13,7 +13,12 @@
 #include "srbuild.h"
 
 #define SR_STACK_BYTES (8u * 1024)        /* main() runs on this .bss array, not the BIOS stack */
+#if SR_CORE
+/* the game's fiber only runs demoFiberMain (a counter; P03 WP1 test): 1 KiB, not the bench's 12 KiB, is heap back */
+#define SR_FIBER_STACK_BYTES (1u * 1024)
+#else
 #define SR_FIBER_STACK_BYTES (12u * 1024) /* the cooperative fiber's own stack, painted 0x5AFE57AC */
+#endif
 
 #define SR_ARENA_OVERLAY_BYTES (256u * 1024)
 #if (SR_STAGE_BENCH || SR_MODEL_BENCH) && !SR_CORE

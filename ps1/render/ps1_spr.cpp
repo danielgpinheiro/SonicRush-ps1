@@ -338,7 +338,6 @@ static int uiBgIndex(const char *id) {
 static int s_uiBgCur = -1;
 /* a new stage's VRAM replaces whatever background was loaded */
 void ps1UiBgForget(void) { s_uiBgCur = -1; sr::stageLendUiPage(false); }
-static uint8_t s_uiBgSector[2048];
 bool g_ps1UiBgBoss = false; /* core.cpp: the stage is a 3D boss stage (art goes to (960,256)) */
 
 /* Load one background into the UI page + its CLUT slots (116..119); false if the disc has no UIBG.BIN. */
@@ -353,14 +352,14 @@ static bool uiBgLoad(int idx, const char *id) {
     const unsigned slot0 = cldm ? 118u : 119u, slot1 = cldm ? 116u : 117u;
     const uint32_t first = lba + (uint32_t)idx * 16u;
     for (unsigned sec = 0; sec < 16; sec++) {
-        if (!sr_cdReadBlocking(first + sec, 1, s_uiBgSector)) return false;
+        if (!sr_cdReadBlocking(first + sec, 1, g_srSector2k)) return false;
         sr::chainWait(); /* the GPU may still be drawing the previous frame (double-buffered chain) */
         const uint16_t rows = sec == 15 ? 15 : 16; /* row 255 carries the CLUTs, not texels */
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(s_uiBgSector),
+        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(g_srSector2k),
                                {.pos = {{.x = (int16_t)s_uiPageX, .y = (int16_t)(s_uiPageY + sec * 16)}},
                                 .size = {{.w = 64, .h = (int16_t)rows}}});
         if (sec == 15) {
-            const uint8_t *cl = s_uiBgSector + 15 * 128;
+            const uint8_t *cl = g_srSector2k + 15 * 128;
             const unsigned sl[2] = {slot0, slot1};
             for (unsigned k = 0; k < 2; k++)
                 g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(cl + 32 * k),

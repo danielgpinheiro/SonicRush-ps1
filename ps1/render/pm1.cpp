@@ -92,6 +92,9 @@ struct PlayerAnimState {
     int32_t speed, slotSpeed;
     uint8_t parts0, parts4;
     bool ok;
+    /* DC dcp_model blend (disp_flags 0x400): the previous animation, frozen at its frame, mixed in by ratio */
+    int blendAnim = -1;
+    int32_t blendFrame = 0, ratio = 0x1000;
 };
 PlayerAnimState s_pl;
 
@@ -405,11 +408,15 @@ void evalAnimation(unsigned frame) {
 
 /* 1:1 Dreamcast DANI evaluator (all player anims, Q11 T, Q14 quat R, Q12 S, 60 Hz interpolation).
  * Evaluates local joint world matrices into s_world WITHOUT rootRot so s_world can be cached across frames. */
-void evalDaniLocalPose(int animId, int frameInt) {
-    const Section *mj = sec("MJNT");
-    const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
-    int32_t acc[64][3], invAcc[64][3]; bool one[64];
+/* One animation's sampling position (DC dca_sample on the packed DANI: frame -> samples s0/s1 + lerp tQ12). */
+struct DaniCursor {
+    const uint8_t *chBase = nullptr, *pool = nullptr;
+    unsigned aJoints = 0, s0 = 0, s1 = 0;
+    int32_t tQ12 = 0;
+};
 
+static DaniCursor daniCursor(int animId, int frameInt) {
+    DaniCursor c;
     const uint8_t *chBase = nullptr;
     const uint8_t *pool = nullptr;
     unsigned aJoints = 0, s0 = 0, s1 = 0;
@@ -461,114 +468,167 @@ void evalDaniLocalPose(int animId, int frameInt) {
             }
         }
     }
-    const bool interp = (tQ12 != 0);
+    c.chBase = chBase; c.pool = pool; c.aJoints = aJoints; c.s0 = s0; c.s1 = s1; c.tQ12 = tQ12;
+    return c;
+}
 
+/* Joint j's local transform at the cursor (bind pose where the animation has no channel). */
+static void daniSampleJoint(const DaniCursor &cur, unsigned j, const int32_t *je32, int32_t t[3], int32_t r[9],
+                            int32_t sc[3]) {
+    const uint8_t *chBase = cur.chBase, *pool = cur.pool;
+    const unsigned aJoints = cur.aJoints, s0 = cur.s0, s1 = cur.s1;
+    const int32_t tQ12 = cur.tQ12;
+    const bool interp = (tQ12 != 0);
+        unsigned tm = 0, rm = 0, sm = 0, tShift = 1, sShift = 0;
+    uint32_t to = 0, ro = 0, so = 0;
+    if (chBase && j < aJoints) {
+        const uint8_t *ch = chBase + j * 16;
+        tm = ch[0]; rm = ch[1]; sm = ch[2];
+        tShift = (unsigned)(ch[3] & 0x0Fu) + 1u;
+        sShift = (unsigned)((ch[3] >> 4) & 0x0Fu);
+        to = le32(ch + 4); ro = le32(ch + 8); so = le32(ch + 12);
+    }
+    /* Translation (adaptive Q(12-tShift) -> Q12) */
+    if (tm == 0) { t[0] = je32[1]; t[1] = je32[2]; t[2] = je32[3]; }
+    else if (tm == 1) { t[0] = t[1] = t[2] = 0; }
+    else if (tm == 2 || !interp) {
+        const int16_t *p = reinterpret_cast<const int16_t *>(pool + to + (tm == 3 ? s0 : 0) * 6);
+        t[0] = (int32_t)p[0] << tShift;
+        t[1] = (int32_t)p[1] << tShift;
+        t[2] = (int32_t)p[2] << tShift;
+    } else if (tQ12 == 2048) {
+        const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6);
+        const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6);
+        t[0] = ((int32_t)p0[0] + (int32_t)p1[0]) << (tShift - 1u);
+        t[1] = ((int32_t)p0[1] + (int32_t)p1[1]) << (tShift - 1u);
+        t[2] = ((int32_t)p0[2] + (int32_t)p1[2]) << (tShift - 1u);
+    } else {
+        const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6);
+        const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6);
+        const int32_t a0 = (int32_t)p0[0] << tShift, b0 = (int32_t)p1[0] << tShift;
+        const int32_t a1 = (int32_t)p0[1] << tShift, b1 = (int32_t)p1[1] << tShift;
+        const int32_t a2 = (int32_t)p0[2] << tShift, b2 = (int32_t)p1[2] << tShift;
+        t[0] = a0 + (int32_t)(((int64_t)(b0 - a0) * tQ12) >> 12);
+        t[1] = a1 + (int32_t)(((int64_t)(b1 - a1) * tQ12) >> 12);
+        t[2] = a2 + (int32_t)(((int64_t)(b2 - a2) * tQ12) >> 12);
+    }
+    /* Scale (adaptive Q(12-sShift) -> Q12) */
+    if (sm == 0) { sc[0] = je32[13]; sc[1] = je32[14]; sc[2] = je32[15]; }
+    else if (sm == 1) { sc[0] = sc[1] = sc[2] = 4096; }
+    else if (sm == 2 || !interp) {
+        const int16_t *p = reinterpret_cast<const int16_t *>(pool + so + (sm == 3 ? s0 : 0) * 6);
+        sc[0] = (int32_t)p[0] << sShift;
+        sc[1] = (int32_t)p[1] << sShift;
+        sc[2] = (int32_t)p[2] << sShift;
+    } else if (tQ12 == 2048) {
+        const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6);
+        const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6);
+        sc[0] = (((int32_t)p0[0] + (int32_t)p1[0]) << sShift) >> 1;
+        sc[1] = (((int32_t)p0[1] + (int32_t)p1[1]) << sShift) >> 1;
+        sc[2] = (((int32_t)p0[2] + (int32_t)p1[2]) << sShift) >> 1;
+    } else {
+        const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6);
+        const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6);
+        const int32_t a0 = (int32_t)p0[0] << sShift, b0 = (int32_t)p1[0] << sShift;
+        const int32_t a1 = (int32_t)p0[1] << sShift, b1 = (int32_t)p1[1] << sShift;
+        const int32_t a2 = (int32_t)p0[2] << sShift, b2 = (int32_t)p1[2] << sShift;
+        sc[0] = a0 + (int32_t)(((int64_t)(b0 - a0) * tQ12) >> 12);
+        sc[1] = a1 + (int32_t)(((int64_t)(b1 - a1) * tQ12) >> 12);
+        sc[2] = a2 + (int32_t)(((int64_t)(b2 - a2) * tQ12) >> 12);
+    }
+    /* Rotation (Q14 unit quaternion (w, x, y, z) -> Q12 3x3 rows) */
+    if (rm == 0) { for (int k = 0; k < 9; k++) r[k] = je32[4 + k]; }
+    else if (rm == 1) { r[0] = r[4] = r[8] = 4096; r[1] = r[2] = r[3] = r[5] = r[6] = r[7] = 0; }
+    else if (rm == 2 || rm == 3) {
+        const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + ro + (rm == 3 ? s0 : 0) * 8);
+        int32_t qw = p0[0], qx = p0[1], qy = p0[2], qz = p0[3];
+        if (rm == 3 && interp) {
+            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + ro + s1 * 8);
+            int32_t w1 = p1[0], x1 = p1[1], y1 = p1[2], z1 = p1[3];
+            const int32_t dot = (qw * w1 + qx * x1 + qy * y1 + qz * z1) >> 14;
+            if (dot < 0) { w1 = -w1; x1 = -x1; y1 = -y1; z1 = -z1; }
+            if (tQ12 == 2048) {
+                qw = (qw + w1) >> 1; qx = (qx + x1) >> 1; qy = (qy + y1) >> 1; qz = (qz + z1) >> 1;
+            } else {
+                qw += ((w1 - qw) * tQ12) >> 12;
+                qx += ((x1 - qx) * tQ12) >> 12;
+                qy += ((y1 - qy) * tQ12) >> 12;
+                qz += ((z1 - qz) * tQ12) >> 12;
+            }
+            const int32_t l2q14 = (qw * qw + qx * qx + qy * qy + qz * qz) >> 14;
+            if (l2q14 > 4096 && l2q14 < 16384) {
+                const int32_t inv = (49152 - l2q14) >> 1;
+                qw = (qw * inv) >> 14;
+                qx = (qx * inv) >> 14;
+                qy = (qy * inv) >> 14;
+                qz = (qz * inv) >> 14;
+            }
+        }
+        quatToRowsQ12(qw, qx, qy, qz, r);
+    } else {
+        const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + ro + (rm == 5 ? s0 : 0) * 18);
+        if (rm == 5 && interp) {
+            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + ro + s1 * 18);
+            if (tQ12 == 2048) {
+                for (int k = 0; k < 9; k++) r[k] = ((int32_t)p0[k] + (int32_t)p1[k]) >> 1;
+            } else {
+                for (int k = 0; k < 9; k++) r[k] = (int32_t)p0[k] + ((((int32_t)p1[k] - (int32_t)p0[k]) * tQ12) >> 12);
+            }
+        } else {
+            for (int k = 0; k < 9; k++) r[k] = p0[k];
+        }
+    }
+}
+
+static inline void normRowQ12(int32_t *v) {
+    const int32_t a = v[0] >> 2, b = v[1] >> 2, c = v[2] >> 2;
+    const uint32_t l = isqrt32((uint32_t)(a * a + b * b + c * c)) << 2;
+    if (l == 0) return;
+    v[0] = (int32_t)(((int64_t)v[0] << 12) / (int32_t)l);
+    v[1] = (int32_t)(((int64_t)v[1] << 12) / (int32_t)l);
+    v[2] = (int32_t)(((int64_t)v[2] << 12) / (int32_t)l);
+}
+
+/* Pose animId at frameInt into s_world; when blendAnim >= 0 every joint is first mixed with blendAnim at
+ * blendFrame by ratioQ12 (DC dcp_model_step + blend_locals: old + (new - old) * ratio, rows 0 and 1 normalised,
+ * row 2 = row 0 x row 1), joint by joint before propagation, so no second pose buffer is needed. */
+void evalDaniLocalPose(int animId, int frameInt, int blendAnim = -1, int blendFrame = 0, int32_t ratioQ12 = 4096) {
+    const Section *mj = sec("MJNT");
+    const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
+    int32_t acc[64][3], invAcc[64][3]; bool one[64];
+    const DaniCursor cur = daniCursor(animId, frameInt);
+    const bool blend = blendAnim >= 0 && ratioQ12 < 4096;
+    const DaniCursor old = blend ? daniCursor(blendAnim, blendFrame) : DaniCursor{};
     for (unsigned j = 0; j < nj; j++) {
         const uint8_t *je = mj->data + (s_h.fj + j) * 64;
         const int32_t *je32 = reinterpret_cast<const int32_t *>(je);
         const int parent = *(const int16_t *)je;
         int32_t t[3], r[9], sc[3];
-        unsigned tm = 0, rm = 0, sm = 0, tShift = 1, sShift = 0;
-        uint32_t to = 0, ro = 0, so = 0;
-        if (chBase && j < aJoints) {
-            const uint8_t *ch = chBase + j * 16;
-            tm = ch[0]; rm = ch[1]; sm = ch[2];
-            tShift = (unsigned)(ch[3] & 0x0Fu) + 1u;
-            sShift = (unsigned)((ch[3] >> 4) & 0x0Fu);
-            to = le32(ch + 4); ro = le32(ch + 8); so = le32(ch + 12);
-        }
-        /* Translation (adaptive Q(12-tShift) -> Q12) */
-        if (tm == 0) { t[0] = je32[1]; t[1] = je32[2]; t[2] = je32[3]; }
-        else if (tm == 1) { t[0] = t[1] = t[2] = 0; }
-        else if (tm == 2 || !interp) {
-            const int16_t *p = reinterpret_cast<const int16_t *>(pool + to + (tm == 3 ? s0 : 0) * 6);
-            t[0] = (int32_t)p[0] << tShift;
-            t[1] = (int32_t)p[1] << tShift;
-            t[2] = (int32_t)p[2] << tShift;
-        } else if (tQ12 == 2048) {
-            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6);
-            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6);
-            t[0] = ((int32_t)p0[0] + (int32_t)p1[0]) << (tShift - 1u);
-            t[1] = ((int32_t)p0[1] + (int32_t)p1[1]) << (tShift - 1u);
-            t[2] = ((int32_t)p0[2] + (int32_t)p1[2]) << (tShift - 1u);
-        } else {
-            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6);
-            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6);
-            const int32_t a0 = (int32_t)p0[0] << tShift, b0 = (int32_t)p1[0] << tShift;
-            const int32_t a1 = (int32_t)p0[1] << tShift, b1 = (int32_t)p1[1] << tShift;
-            const int32_t a2 = (int32_t)p0[2] << tShift, b2 = (int32_t)p1[2] << tShift;
-            t[0] = a0 + (int32_t)(((int64_t)(b0 - a0) * tQ12) >> 12);
-            t[1] = a1 + (int32_t)(((int64_t)(b1 - a1) * tQ12) >> 12);
-            t[2] = a2 + (int32_t)(((int64_t)(b2 - a2) * tQ12) >> 12);
-        }
-        /* Scale (adaptive Q(12-sShift) -> Q12) */
-        if (sm == 0) { sc[0] = je32[13]; sc[1] = je32[14]; sc[2] = je32[15]; }
-        else if (sm == 1) { sc[0] = sc[1] = sc[2] = 4096; }
-        else if (sm == 2 || !interp) {
-            const int16_t *p = reinterpret_cast<const int16_t *>(pool + so + (sm == 3 ? s0 : 0) * 6);
-            sc[0] = (int32_t)p[0] << sShift;
-            sc[1] = (int32_t)p[1] << sShift;
-            sc[2] = (int32_t)p[2] << sShift;
-        } else if (tQ12 == 2048) {
-            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6);
-            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6);
-            sc[0] = (((int32_t)p0[0] + (int32_t)p1[0]) << sShift) >> 1;
-            sc[1] = (((int32_t)p0[1] + (int32_t)p1[1]) << sShift) >> 1;
-            sc[2] = (((int32_t)p0[2] + (int32_t)p1[2]) << sShift) >> 1;
-        } else {
-            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6);
-            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6);
-            const int32_t a0 = (int32_t)p0[0] << sShift, b0 = (int32_t)p1[0] << sShift;
-            const int32_t a1 = (int32_t)p0[1] << sShift, b1 = (int32_t)p1[1] << sShift;
-            const int32_t a2 = (int32_t)p0[2] << sShift, b2 = (int32_t)p1[2] << sShift;
-            sc[0] = a0 + (int32_t)(((int64_t)(b0 - a0) * tQ12) >> 12);
-            sc[1] = a1 + (int32_t)(((int64_t)(b1 - a1) * tQ12) >> 12);
-            sc[2] = a2 + (int32_t)(((int64_t)(b2 - a2) * tQ12) >> 12);
-        }
-        /* Rotation (Q14 unit quaternion (w, x, y, z) -> Q12 3x3 rows) */
-        if (rm == 0) { for (int k = 0; k < 9; k++) r[k] = je32[4 + k]; }
-        else if (rm == 1) { r[0] = r[4] = r[8] = 4096; r[1] = r[2] = r[3] = r[5] = r[6] = r[7] = 0; }
-        else if (rm == 2 || rm == 3) {
-            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + ro + (rm == 3 ? s0 : 0) * 8);
-            int32_t qw = p0[0], qx = p0[1], qy = p0[2], qz = p0[3];
-            if (rm == 3 && interp) {
-                const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + ro + s1 * 8);
-                int32_t w1 = p1[0], x1 = p1[1], y1 = p1[2], z1 = p1[3];
-                const int32_t dot = (qw * w1 + qx * x1 + qy * y1 + qz * z1) >> 14;
-                if (dot < 0) { w1 = -w1; x1 = -x1; y1 = -y1; z1 = -z1; }
-                if (tQ12 == 2048) {
-                    qw = (qw + w1) >> 1; qx = (qx + x1) >> 1; qy = (qy + y1) >> 1; qz = (qz + z1) >> 1;
-                } else {
-                    qw += ((w1 - qw) * tQ12) >> 12;
-                    qx += ((x1 - qx) * tQ12) >> 12;
-                    qy += ((y1 - qy) * tQ12) >> 12;
-                    qz += ((z1 - qz) * tQ12) >> 12;
-                }
-                const int32_t l2q14 = (qw * qw + qx * qx + qy * qy + qz * qz) >> 14;
-                if (l2q14 > 4096 && l2q14 < 16384) {
-                    const int32_t inv = (49152 - l2q14) >> 1;
-                    qw = (qw * inv) >> 14;
-                    qx = (qx * inv) >> 14;
-                    qy = (qy * inv) >> 14;
-                    qz = (qz * inv) >> 14;
-                }
+        daniSampleJoint(cur, j, je32, t, r, sc);
+        if (blend) {
+            int32_t ot[3], orr[9], os[3];
+            daniSampleJoint(old, j, je32, ot, orr, os);
+            for (int k = 0; k < 3; k++) {
+                t[k] = ot[k] + (int32_t)(((int64_t)(t[k] - ot[k]) * ratioQ12) >> 12);
+                sc[k] = os[k] + (int32_t)(((int64_t)(sc[k] - os[k]) * ratioQ12) >> 12);
             }
-            quatToRowsQ12(qw, qx, qy, qz, r);
-        } else {
-            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + ro + (rm == 5 ? s0 : 0) * 18);
-            if (rm == 5 && interp) {
-                const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + ro + s1 * 18);
-                if (tQ12 == 2048) {
-                    for (int k = 0; k < 9; k++) r[k] = ((int32_t)p0[k] + (int32_t)p1[k]) >> 1;
-                } else {
-                    for (int k = 0; k < 9; k++) r[k] = (int32_t)p0[k] + ((((int32_t)p1[k] - (int32_t)p0[k]) * tQ12) >> 12);
-                }
-            } else {
-                for (int k = 0; k < 9; k++) r[k] = p0[k];
-            }
+            for (int k = 0; k < 9; k++) r[k] = orr[k] + (int32_t)(((int64_t)(r[k] - orr[k]) * ratioQ12) >> 12);
+            normRowQ12(&r[0]);
+            normRowQ12(&r[3]);
+            r[6] = (int32_t)(((int64_t)r[1] * r[5] - (int64_t)r[2] * r[4]) >> 12);
+            r[7] = (int32_t)(((int64_t)r[2] * r[3] - (int64_t)r[0] * r[5]) >> 12);
+            r[8] = (int32_t)(((int64_t)r[0] * r[4] - (int64_t)r[1] * r[3]) >> 12);
         }
         propagateJoint(j, parent, t, r, sc, acc, invAcc, one, nj, nullptr);
     }
+}
+
+/* The player's current pose, blended with the previous animation while a DC blend runs (no pose caching then). */
+static inline bool plBlending() { return (s_pl.parts0 & 0x40) && s_pl.blendAnim >= 0; }
+static void evalPlayerPose(int frameInt) {
+    const bool blending = (s_pl.parts0 & 0x40) && s_pl.blendAnim >= 0;
+    if (blending) evalDaniLocalPose(s_pl.jntAnim, frameInt, s_pl.blendAnim, s_pl.blendFrame >> 12, s_pl.ratio);
+    else evalDaniLocalPose(s_pl.jntAnim, frameInt);
 }
 
 /* 1:1 Dreamcast dca_visibility() on raw son.dcv (DCA1 kind 2). */
@@ -1004,7 +1064,20 @@ void pm1PlayerSetAnim(DcPlayer *p, int32_t anim) {
     if (res != s_pl.curRes) {
         s_pl.curRes = res;
         s_pl.visAnim = -1;
+        s_pl.blendAnim = -1;
         p->disp_flags &= ~0x400;
+    }
+    /* DC dcp_model_set_anim: model+0x10C bit 0x40 <- the player's 0x400 blend request; the old animation keeps
+     * its frame (frozen) and the ratio starts at 0 */
+    if (p->disp_flags & 0x400) s_pl.parts0 |= 0x40;
+    else s_pl.parts0 &= ~0x40u;
+    if ((s_pl.parts0 & 0x40) && s_pl.jntAnim >= 0) {
+        s_pl.parts0 &= ~0x80u;
+        s_pl.blendAnim = s_pl.jntAnim;
+        s_pl.blendFrame = s_pl.jntFrame;
+        s_pl.ratio = 0;
+    } else {
+        s_pl.blendAnim = -1;
     }
     s_pl.jntAnim = tabJnt[a];
     s_pl.jntFrame = 0;
@@ -1033,8 +1106,18 @@ void pm1PlayerStep(DcPlayer *p, int paused) {
     flags &= ~8u;
     if (!(flags & 0x1000)) {
         const int32_t spd = (s_pl.speed * ts) >> 8;
+        const int32_t bspd = (0x200 * ts) >> 8; /* blend speed: Player_InitState unk12C = 0x200 */
         s_pl.parts0 &= ~2u;
         s_pl.parts4 &= ~2u;
+        if ((s_pl.parts0 & 0x40) && s_pl.blendAnim >= 0) {
+            if (!(s_pl.parts0 & 0x80)) s_pl.ratio += bspd;
+            if (0x1000 - s_pl.ratio <= 0) {
+                s_pl.ratio = 0x1000;
+                s_pl.parts0 &= ~0x40u;
+                s_pl.parts0 |= 0x80u;
+                s_pl.blendAnim = -1;
+            }
+        }
         const int32_t d = (flags & 0x10) ? 0 : fxMul12(spd, s_pl.slotSpeed);
         if (s_pl.jntAnim >= 0 && (unsigned)s_pl.jntAnim < s_pl.nAnims) {
             const uint32_t off = le32(s_pl.dani + 4 + s_pl.jntAnim * 4);
@@ -1052,6 +1135,7 @@ void pm1PlayerStep(DcPlayer *p, int paused) {
             }
         }
     }
+    if (s_pl.parts0 & 0x80) flags &= ~0x400u; /* blend finished */
     if (s_pl.parts0 & 2) {
         flags &= ~0x400u;
         flags |= 8u;
@@ -1106,12 +1190,12 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
                             ((uint32_t)(uint8_t)p->rot3 << 8) |
                             (uint32_t)rz;
     bool useCachedGte = false;
-    if (s_gteCacheValid && s_poseRes == s_pl.curRes && s_poseAnim == s_pl.jntAnim &&
+    if (!plBlending() && s_gteCacheValid && s_poseRes == s_pl.curRes && s_poseAnim == s_pl.jntAnim &&
         s_poseFrame == frameInt && s_gteCacheRot == rotKey) {
         useCachedGte = true;
     } else {
-        if (s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
-            evalDaniLocalPose(s_pl.jntAnim, frameInt);
+        if (plBlending() || s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
+            evalPlayerPose(frameInt);
             s_poseRes = s_pl.curRes;
             s_poseAnim = s_pl.jntAnim;
             s_poseFrame = frameInt;
@@ -1291,8 +1375,8 @@ constexpr unsigned kSubOtNodes = 701; /* limb buckets 160..860 */
 
 static void posePlayerCurrent() {
     const int frameInt = s_pl.jntFrame >> 12;
-    if (s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
-        evalDaniLocalPose(s_pl.jntAnim, frameInt);
+    if (plBlending() || s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
+        evalPlayerPose(frameInt);
         s_poseRes = s_pl.curRes;
         s_poseAnim = s_pl.jntAnim;
         s_poseFrame = frameInt;
@@ -1390,8 +1474,8 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
 
     /* Evaluate joint pose & visibility (reusing pose/vis caches!) */
     const int frameInt = s_pl.jntFrame >> 12;
-    if (s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
-        evalDaniLocalPose(s_pl.jntAnim, frameInt);
+    if (plBlending() || s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
+        evalPlayerPose(frameInt);
         s_poseRes = s_pl.curRes;
         s_poseAnim = s_pl.jntAnim;
         s_poseFrame = frameInt;

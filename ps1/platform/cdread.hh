@@ -14,6 +14,9 @@ extern volatile uint32_t g_ps1CdReadStray;
 /* blocking-read census: reads, sectors, vertical blanks spent waiting (load-time evidence) */
 extern volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks;
 
+/* One 2 KiB sector scratch for short one-shot blocking reads (never held across a frame). */
+extern uint8_t g_srSector2k[2048];
+
 /* Register FILES.TBL copy in persistent .bss (called once at boot after FILES.TBL is verified). */
 void sr_ftbBind(const uint8_t *ftb, uint32_t files);
 /* Look up an uppercase filename in FILES.TBL with zero CD directory seeks. */

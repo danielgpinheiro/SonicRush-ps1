@@ -30,6 +30,7 @@ extern psyqo::CDRomDevice *g_ps1CDRom; /* main.cpp */
 volatile uint32_t g_ps1CdReadStray;
 /* blocking-read census (reads, sectors, vertical blanks spent waiting): load-time evidence */
 volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks;
+alignas(4) uint8_t g_srSector2k[2048];
 #include <psyqo/gpu.hh>
 extern psyqo::GPU *g_ps1GPU;
 

@@ -1,6 +1,7 @@
 /* P08/P09: 1:1 Dreamcast Sonic Rush gameplay core on PS1 (in-place Z11/Z12.PAK binding,
  * full Dreamcast player/camera/zonefx/objects/ui engines, real BAC sprites, 3D GTE Sonic & Blaze). */
 #include "game/core.hh"
+extern "C" char __bss_end; /* the heap runs from here to the overlay slot (ps1/heapcap.ld) */
 #include "srbuild.h"
 
 #include <stdint.h>
@@ -706,6 +707,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
 #endif
         ui_set_paths("/cd/ui", "/cd/sprites");
         s_hasUi = (ui_init() == 0);
+        if (!s_hasUi) printf("SRUSH core: ui_init FAILED\n");
         if (s_hasUi) {
             ui_hud_layout(1, 16, 12, 304, 228);
 #if SR_AUDIO
@@ -1055,6 +1057,12 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         ui_set_paths("/cd/ui", "/cd/sprites");
         zonefx_load_data("/cd/zonefx/zonefx.bin");
         s_hasObj = (objects_init(&s_map, reinterpret_cast<const uint8_t *>(s_hdr)) == 0);
+        if (!s_hasObj) {
+            /* never run a stage without its objects silently (a heap that has shrunk below the object pools'
+             * need did exactly that: no rings, enemies or camera, RV-13) */
+            printf("SRUSH core: objects_init FAILED (heap %u B below the overlay slot)\n",
+                   (unsigned)(0x801C0000u - (uint32_t)(uintptr_t)&::__bss_end));
+        }
         if (s_hasObj) {
             objects_add_player(&s_player);
             objects_set_view_count(3);
@@ -1158,7 +1166,7 @@ static int32_t s_dbgAutoClear = -1;
 static void readDebugTxt() {
     uint32_t lba = 0, sz = 0;
     if (!sr_ftbFind("SRDEBUG.TXT", &lba, &sz) || sz == 0 || sz > 2047) return;
-    static uint8_t sec[2048];
+    uint8_t *sec = g_srSector2k;
     if (!sr_cdReadBlocking(lba, 1, sec)) return;
     sec[sz] = 0;
     const char *c = reinterpret_cast<const char *>(sec);
