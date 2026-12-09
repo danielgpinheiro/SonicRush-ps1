@@ -31,6 +31,12 @@ void pm1PlayerSetSlotSpeed(int32_t fx12);
 void pm1PlayerStep(DcPlayer *p, int paused);
 void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY);
 void pm1PlayerDrawBoss(const DcPlayer *p);
+/* Title-card close-up (DC StageTitleCardPlayer_Draw / dcp_model_titlecard_view) and the results model
+ * (draw_results_model), each in its own sub-ordering table spliced into OT bucket `bucket`. */
+void pm1PlayerDrawTitleCard(const DcPlayer *p, const int32_t eye[3], const int32_t at[3], int32_t mx, int32_t my,
+                            int zoom, int32_t lightQ12, int bucket);
+void pm1PlayerDrawResults(const int32_t pos[3], int32_t scaleQ12, uint16_t rotY, int32_t jnt, int32_t vis,
+                          int32_t frameFx, int bucket);
 void pm1GetPlayerDani(const uint8_t **out, uint32_t *outSz);
 void pm1GetPlayerDvis(const uint8_t **out, uint32_t *outSz);
 bool pm1LoadGmkFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,

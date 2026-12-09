@@ -599,7 +599,8 @@ void evalVisibility(int visAnim, int frameInt) {
 
 /* Emit all visible limbs of currently selected model s_h using s_palette (or baked MPOS / cached s_gtePal). */
 void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t cz, const int32_t *bakedM,
-                      bool useCachedGtePal = false, uint32_t asmZShift = 8u) {
+                      bool useCachedGtePal = false, uint32_t asmZShift = 8u, uint32_t *otOverride = nullptr,
+                      int otBias = 0, uint32_t tint = 0x00808080u) {
     const Section *pal = sec("MPAL"), *lim = sec("MLIM"), *vtx = sec("MVTX"), *fac = sec("MFAC"),
                   *mat = sec("MMAT"), *tex = sec("MTEX");
     s_cx = screenX; s_cy = screenY; s_cz = cz; s_zShift = zShift;
@@ -619,14 +620,16 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
     chainFastBegin(cf);
     SrLimbDrawArgs da;
     da.arena = cf.arena;
-    /* Bias 3D boss player 6 OT buckets closer to camera so large floor quads never Z-fight Sonic's feet. */
-    da.ot = useCachedGtePal ? (cf.ot - 6) : cf.ot;
+    /* otBias: the 3D boss player sits 6 buckets closer so large floor quads never Z-fight his feet (boss only:
+     * it used to follow useCachedGtePal, which also moved the stage player on every pose-cache hit, RV-41).
+     * otOverride: a sub-ordering table (title card / results close-up), indexed like the main one (160..860). */
+    da.ot = otOverride ? otOverride : (cf.ot - otBias);
     da.used = cf.used;
     da.cap = cf.cap;
     da.prims = 0;
     da.words = 0;
     da.zShift = asmZShift;
-    da.tintRgb = 0x00808080u;
+    da.tintRgb = tint;
 #endif
     uint32_t lastPi = 0xffffffffu;
     const bool hidePlayerAlts = !s_useVisBits && (s_h.nj == 36 && s_h.np >= 18 && s_h.np <= 24);
@@ -1142,88 +1145,19 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
     emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr, useCachedGte);
 }
 
-void pm1PlayerDrawBoss(const DcPlayer *p) {
-#if SR_MODEL_BENCH
-    if (!p || !s_pl.ok || (p->disp_flags & 0x20)) return;
-    if (s_pl.curRes >= (int)s_nmodels) return;
-    s_h = s_models[s_pl.curRes];
-
-    /* Evaluate joint pose & visibility (reusing pose/vis caches!) */
-    const int frameInt = s_pl.jntFrame >> 12;
-    if (s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
-        evalDaniLocalPose(s_pl.jntAnim, frameInt);
-        s_poseRes = s_pl.curRes;
-        s_poseAnim = s_pl.jntAnim;
-        s_poseFrame = frameInt;
-    }
-    const int visFrameInt = s_pl.visFrame >> 12;
-    if (s_visCacheRes != s_pl.curRes || s_visCacheAnim != s_pl.visAnim || s_visCacheFrame != visFrameInt) {
-        if (s_pl.curRes == 0 && s_pl.visAnim >= 0) evalVisibility(s_pl.visAnim, visFrameInt);
-        else { memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj); s_useVisBits = true; }
-        s_visCacheRes = s_pl.curRes;
-        s_visCacheAnim = s_pl.visAnim;
-        s_visCacheFrame = visFrameInt;
-    }
-    s_gteCacheValid = false;
-
-    /* Build world model matrix M12 (row vectors, Q12 DS pixel units), 1:1 with Dreamcast main.c:337-353. */
-    constexpr int32_t kPmScale = 0x34cc; /* 3.299805 */
-    int32_t rot[9], trans[3];
-    s32 bt[3], br[9];
-    if (boss_player_model(bt, br)) {
-        /* Circular arenas (Boss 2/3/4, arena_len > 0): boss already baked facing (0x4000/0xc000) + ang into br.
-         * BossF HandRide (arena_len == 0): boss_final.c subtracted 0x4000, so pre-multiply ry(0x4000) * br. */
-        if (bossArenaIsCircular()) {
-            memcpy(rot, br, sizeof(rot));
-        } else {
-            int32_t ry[9] = { 0, 0, -4096,  0, 4096, 0,  4096, 0, 0 };
-            mul3x3(rot, ry, br);
-        }
-        trans[0] = bt[0] + ((-16 * rot[3]));
-        trans[1] = bt[1] + ((-16 * rot[4]));
-        trans[2] = bt[2] + ((-16 * rot[5]));
-    } else {
-        const u16 facing = (p->disp_flags & 1) ? 0xc000u : 0x4000u;
-        const int32_t fs = dcp_sin(facing), fc = dcp_cos(facing);
-        rot[0] = fc; rot[1] = 0;    rot[2] = -fs;
-        rot[3] = 0;  rot[4] = 4096; rot[5] = 0;
-        rot[6] = fs; rot[7] = 0;    rot[8] = fc;
-        int32_t t[9];
-        if (p->rot2 != 0) {
-            const u16 aX = (u16)(-(int32_t)(p->rot2) << 8);
-            const int32_t s = dcp_sin(aX), c = dcp_cos(aX);
-            t[0] = 4096; t[1] = 0; t[2] = 0; t[3] = 0; t[4] = c; t[5] = s; t[6] = 0; t[7] = -s; t[8] = c;
-            mul3x3(rot, rot, t);
-        }
-        if (p->rot3 != 0) {
-            const u16 aY = (u16)(-(int32_t)(p->rot3) << 8);
-            const int32_t s = dcp_sin(aY), c = dcp_cos(aY);
-            t[0] = c; t[1] = 0; t[2] = -s; t[3] = 0; t[4] = 4096; t[5] = 0; t[6] = s; t[7] = 0; t[8] = c;
-            mul3x3(rot, rot, t);
-        }
-        const uint8_t rz = (uint8_t)(p->angle + p->grav_rot);
-        if (rz != 0) {
-            const u16 aZ = (u16)(-(int32_t)rz << 8);
-            const int32_t s = dcp_sin(aZ), c = dcp_cos(aZ);
-            t[0] = c; t[1] = s; t[2] = 0; t[3] = -s; t[4] = c; t[5] = 0; t[6] = 0; t[7] = 0; t[8] = 4096;
-            mul3x3(rot, rot, t);
-        }
-        trans[0] = (p->x << 4) + (-16 * rot[3]);
-        trans[1] = -(p->y << 4) + (-16 * rot[4]);
-        trans[2] = (p->z << 4) + (-16 * rot[5]);
-    }
-
+/* The posed player (s_world + visibility ready) through a camera: model = v * S(scaleQ12) * rot + trans (Q12 DS px,
+ * y up), view = camRot (Q12, DC dcm_camera view.m layout: columns x, y, z of the camera) at camEye (Q12), GTE
+ * H / OFX / OFY. Shared by the 3D boss arenas, the title-card close-up and the results model (DC dcp_model_draw). */
+void drawPoseInView(const int32_t rot[9], int32_t scaleQ12, const int32_t trans[3], const int32_t camRot[9],
+                    const int32_t camEye[3], int camH, int camOfx, int camOfy, uint32_t *otOverride, int otBias,
+                    uint32_t tint) {
     int32_t M12[12];
-    for (int i = 0; i < 9; i++) M12[i] = (int32_t)(((int64_t)rot[i] * kPmScale) >> 12);
+    for (int i = 0; i < 9; i++) M12[i] = (int32_t)(((int64_t)rot[i] * scaleQ12) >> 12);
     M12[9] = trans[0]; M12[10] = trans[1]; M12[11] = trans[2];
 
-    /* Get active boss 3D camera (same kBossZScaleBits = 3 GTE coordinate space as boss_ps1.cpp!) */
-    int32_t camRot[9], camEye[3];
-    int camH = 208, camOfx = 160, camOfy = 120;
-    bossCamGet(camRot, camEye, &camH, &camOfx, &camOfy);
 
     int32_t V12[12];
-    memcpy(V12, camRot, sizeof(camRot));
+    memcpy(V12, camRot, 9 * sizeof(int32_t));
     V12[9]  = -(int32_t)(((int64_t)camEye[0] * camRot[0] + (int64_t)camEye[1] * camRot[3] + (int64_t)camEye[2] * camRot[6]) >> 12);
     V12[10] = -(int32_t)(((int64_t)camEye[0] * camRot[1] + (int64_t)camEye[1] * camRot[4] + (int64_t)camEye[2] * camRot[7]) >> 12);
     V12[11] = -(int32_t)(((int64_t)camEye[0] * camRot[2] + (int64_t)camEye[1] * camRot[5] + (int64_t)camEye[2] * camRot[8]) >> 12);
@@ -1323,7 +1257,206 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
     }
 
     /* Emit Sonic/Blaze using emitCurrentModel with useCachedGtePal = true and exact zShift! */
-    emitCurrentModel(camOfx - 160, camOfy - 120, camH, 0, 0, nullptr, true, (uint32_t)(8 + (zScale - 3)));
+    emitCurrentModel(camOfx - 160, camOfy - 120, camH, 0, 0, nullptr, true, (uint32_t)(8 + (zScale - 3)), otOverride,
+                     otBias, tint);
+}
+
+/* DC G3i_LookAt_ (dcp_model_titlecard_view): z = normalize(eye - at), x = normalize(up x z) with up = (0,1,0),
+ * y = z x x; camRot[i*3+j] = view.m[i][j] (columns x, y, z). eye / at in Q12 DS units. */
+static void lookAtRot(const int32_t eye[3], const int32_t at[3], int32_t camRot[9]) {
+    int32_t z[3], x[3], y[3];
+    int32_t d[3] = {(eye[0] - at[0]) >> 6, (eye[1] - at[1]) >> 6, (eye[2] - at[2]) >> 6}; /* Q6: squares fit */
+    uint32_t l = isqrt32((uint32_t)(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+    if (l == 0) l = 1;
+    for (int i = 0; i < 3; i++) z[i] = (int32_t)(((int64_t)d[i] << 12) / (int32_t)l);
+    x[0] = z[2]; x[1] = 0; x[2] = -z[0];
+    uint32_t lx = isqrt32((uint32_t)((x[0] >> 2) * (x[0] >> 2) + (x[2] >> 2) * (x[2] >> 2))) << 2;
+    if (lx == 0) lx = 1;
+    x[0] = (int32_t)(((int64_t)x[0] << 12) / (int32_t)lx);
+    x[2] = (int32_t)(((int64_t)x[2] << 12) / (int32_t)lx);
+    y[0] = (z[1] * x[2] - z[2] * x[1]) >> 12;
+    y[1] = (z[2] * x[0] - z[0] * x[2]) >> 12;
+    y[2] = (z[0] * x[1] - z[1] * x[0]) >> 12;
+    for (int i = 0; i < 3; i++) {
+        camRot[i * 3 + 0] = x[i];
+        camRot[i * 3 + 1] = y[i];
+        camRot[i * 3 + 2] = z[i];
+    }
+}
+
+/* The 30-degree title-card / results camera (TC_FOVY 0x1555 half angle, DS 96 px half height = PS1 120 lines):
+ * H = 120 * cot(30 deg) = 207.85. */
+constexpr int kTcH = 208;
+constexpr unsigned kSubOtNodes = 701; /* limb buckets 160..860 */
+
+static void posePlayerCurrent() {
+    const int frameInt = s_pl.jntFrame >> 12;
+    if (s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
+        evalDaniLocalPose(s_pl.jntAnim, frameInt);
+        s_poseRes = s_pl.curRes;
+        s_poseAnim = s_pl.jntAnim;
+        s_poseFrame = frameInt;
+    }
+    const int visFrameInt = s_pl.visFrame >> 12;
+    if (s_visCacheRes != s_pl.curRes || s_visCacheAnim != s_pl.visAnim || s_visCacheFrame != visFrameInt) {
+        if (s_pl.curRes == 0 && s_pl.visAnim >= 0) evalVisibility(s_pl.visAnim, visFrameInt);
+        else { memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj); s_useVisBits = true; }
+        s_visCacheRes = s_pl.curRes;
+        s_visCacheAnim = s_pl.visAnim;
+        s_visCacheFrame = visFrameInt;
+    }
+    s_gteCacheValid = false;
+}
+
+void pm1PlayerDrawTitleCard(const DcPlayer *p, const int32_t eye[3], const int32_t at[3], int32_t mx, int32_t my,
+                            int zoom, int32_t lightQ12, int bucket) {
+    if (!p || !s_pl.ok || s_pl.curRes >= (int)s_nmodels) return;
+    s_h = s_models[s_pl.curRes];
+    posePlayerCurrent();
+    /* dcp_model_titlecard_view: RotY(facing) * RotX(-rot2) * RotY(-rot3) * RotZ(-grav_rot), no ground angle */
+    int32_t rot[9], t[9];
+    {
+        const u16 f = (p->disp_flags & 1) ? 0xc000u : 0x4000u;
+        const int32_t fs = dcp_sin(f), fc = dcp_cos(f);
+        rot[0] = fc; rot[1] = 0; rot[2] = -fs; rot[3] = 0; rot[4] = 4096; rot[5] = 0; rot[6] = fs; rot[7] = 0; rot[8] = fc;
+    }
+    if (p->rot2) {
+        const u16 a = (u16)(-(int32_t)p->rot2 << 8);
+        const int32_t sn = dcp_sin(a), c = dcp_cos(a);
+        t[0] = 4096; t[1] = 0; t[2] = 0; t[3] = 0; t[4] = c; t[5] = sn; t[6] = 0; t[7] = -sn; t[8] = c;
+        mul3x3(rot, rot, t);
+    }
+    if (p->rot3) {
+        const u16 a = (u16)(-(int32_t)p->rot3 << 8);
+        const int32_t sn = dcp_sin(a), c = dcp_cos(a);
+        t[0] = c; t[1] = 0; t[2] = -sn; t[3] = 0; t[4] = 4096; t[5] = 0; t[6] = sn; t[7] = 0; t[8] = c;
+        mul3x3(rot, rot, t);
+    }
+    if (p->grav_rot) {
+        const u16 a = (u16)(-(int32_t)(uint8_t)p->grav_rot << 8);
+        const int32_t sn = dcp_sin(a), c = dcp_cos(a);
+        t[0] = c; t[1] = sn; t[2] = 0; t[3] = -sn; t[4] = c; t[5] = 0; t[6] = 0; t[7] = 0; t[8] = 4096;
+        mul3x3(rot, rot, t);
+    }
+    /* finish(): translation (tx, ty, 0) + PM_OFS_Y (-16) along the rotated y axis. zoom: the model stays at the
+     * screen centre (128, -96) and the off-axis frustum moves its image to (mx, -my): a GTE OFX / OFY shift. */
+    const int32_t tx = zoom ? (128 << 12) : mx, ty = zoom ? -(96 << 12) : my;
+    const int32_t trans[3] = {tx - 16 * rot[3], ty - 16 * rot[4], -16 * rot[5]};
+    int ofx = 160, ofy = 120;
+    if (zoom) {
+        ofx += (int)((((mx >> 12) - 128) * 5) >> 2);
+        ofy += (int)((((-my) >> 12) - 96) * 5 >> 2);
+    }
+    int32_t camRot[9];
+    lookAtRot(eye, at, camRot);
+    uint32_t *sub = chainSubOtBegin(kSubOtNodes);
+    if (!sub) return;
+    int32_t lv = (0x80 * lightQ12) >> 12;
+    if (lv < 0) lv = 0; else if (lv > 0x80) lv = 0x80;
+    const uint32_t tint = (uint32_t)lv | ((uint32_t)lv << 8) | ((uint32_t)lv << 16);
+    drawPoseInView(rot, 0x34cc, trans, camRot, eye, kTcH, ofx, ofy, sub - 160, 0, tint);
+    chainSubOtEnd(sub, kSubOtNodes, bucket);
+}
+
+void pm1PlayerDrawResults(const int32_t pos[3], int32_t scaleQ12, uint16_t rotY, int32_t jnt, int32_t vis,
+                          int32_t frameFx, int bucket) {
+    if (!s_pl.ok || s_nmodels == 0) return;
+    s_h = s_models[0];
+    /* draw_results_model: dca_sample(jnt, frame) / dca_visibility(vis, frame) of the body model */
+    evalDaniLocalPose(jnt, frameFx >> 12);
+    if (vis >= 0) evalVisibility(vis, frameFx >> 12);
+    else { memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj); s_useVisBits = true; }
+    s_poseRes = -1;          /* the stage player's caches are stale now */
+    s_visCacheRes = -1;
+    s_gteCacheValid = false;
+    /* dcm_stage_model_matrix(scale, rotY, 0, pos): v * S * RotY(rotY) + pos */
+    const int32_t sn = dcp_sin(rotY), c = dcp_cos(rotY);
+    const int32_t rot[9] = {c, 0, -sn, 0, 4096, 0, sn, 0, c};
+    /* ClearDemo_DrawModel's eye / at */
+    static const int32_t eye[3] = {0x80000, -0x86666, 0x1bb6 * 0x60}, at[3] = {0x80000, -0x60000, 0};
+    int32_t camRot[9];
+    lookAtRot(eye, at, camRot);
+    uint32_t *sub = chainSubOtBegin(kSubOtNodes);
+    if (!sub) return;
+    drawPoseInView(rot, scaleQ12, pos, camRot, eye, kTcH, 160, 120, sub - 160, 0, 0x00808080u);
+    chainSubOtEnd(sub, kSubOtNodes, bucket);
+}
+
+void pm1PlayerDrawBoss(const DcPlayer *p) {
+#if SR_MODEL_BENCH
+    if (!p || !s_pl.ok || (p->disp_flags & 0x20)) return;
+    if (s_pl.curRes >= (int)s_nmodels) return;
+    s_h = s_models[s_pl.curRes];
+
+    /* Evaluate joint pose & visibility (reusing pose/vis caches!) */
+    const int frameInt = s_pl.jntFrame >> 12;
+    if (s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
+        evalDaniLocalPose(s_pl.jntAnim, frameInt);
+        s_poseRes = s_pl.curRes;
+        s_poseAnim = s_pl.jntAnim;
+        s_poseFrame = frameInt;
+    }
+    const int visFrameInt = s_pl.visFrame >> 12;
+    if (s_visCacheRes != s_pl.curRes || s_visCacheAnim != s_pl.visAnim || s_visCacheFrame != visFrameInt) {
+        if (s_pl.curRes == 0 && s_pl.visAnim >= 0) evalVisibility(s_pl.visAnim, visFrameInt);
+        else { memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj); s_useVisBits = true; }
+        s_visCacheRes = s_pl.curRes;
+        s_visCacheAnim = s_pl.visAnim;
+        s_visCacheFrame = visFrameInt;
+    }
+    s_gteCacheValid = false;
+
+    /* Build world model matrix M12 (row vectors, Q12 DS pixel units), 1:1 with Dreamcast main.c:337-353. */
+    constexpr int32_t kPmScale = 0x34cc; /* 3.299805 */
+    int32_t rot[9], trans[3];
+    s32 bt[3], br[9];
+    if (boss_player_model(bt, br)) {
+        /* Circular arenas (Boss 2/3/4, arena_len > 0): boss already baked facing (0x4000/0xc000) + ang into br.
+         * BossF HandRide (arena_len == 0): boss_final.c subtracted 0x4000, so pre-multiply ry(0x4000) * br. */
+        if (bossArenaIsCircular()) {
+            memcpy(rot, br, sizeof(rot));
+        } else {
+            int32_t ry[9] = { 0, 0, -4096,  0, 4096, 0,  4096, 0, 0 };
+            mul3x3(rot, ry, br);
+        }
+        trans[0] = bt[0] + ((-16 * rot[3]));
+        trans[1] = bt[1] + ((-16 * rot[4]));
+        trans[2] = bt[2] + ((-16 * rot[5]));
+    } else {
+        const u16 facing = (p->disp_flags & 1) ? 0xc000u : 0x4000u;
+        const int32_t fs = dcp_sin(facing), fc = dcp_cos(facing);
+        rot[0] = fc; rot[1] = 0;    rot[2] = -fs;
+        rot[3] = 0;  rot[4] = 4096; rot[5] = 0;
+        rot[6] = fs; rot[7] = 0;    rot[8] = fc;
+        int32_t t[9];
+        if (p->rot2 != 0) {
+            const u16 aX = (u16)(-(int32_t)(p->rot2) << 8);
+            const int32_t s = dcp_sin(aX), c = dcp_cos(aX);
+            t[0] = 4096; t[1] = 0; t[2] = 0; t[3] = 0; t[4] = c; t[5] = s; t[6] = 0; t[7] = -s; t[8] = c;
+            mul3x3(rot, rot, t);
+        }
+        if (p->rot3 != 0) {
+            const u16 aY = (u16)(-(int32_t)(p->rot3) << 8);
+            const int32_t s = dcp_sin(aY), c = dcp_cos(aY);
+            t[0] = c; t[1] = 0; t[2] = -s; t[3] = 0; t[4] = 4096; t[5] = 0; t[6] = s; t[7] = 0; t[8] = c;
+            mul3x3(rot, rot, t);
+        }
+        const uint8_t rz = (uint8_t)(p->angle + p->grav_rot);
+        if (rz != 0) {
+            const u16 aZ = (u16)(-(int32_t)rz << 8);
+            const int32_t s = dcp_sin(aZ), c = dcp_cos(aZ);
+            t[0] = c; t[1] = s; t[2] = 0; t[3] = -s; t[4] = c; t[5] = 0; t[6] = 0; t[7] = 0; t[8] = 4096;
+            mul3x3(rot, rot, t);
+        }
+        trans[0] = (p->x << 4) + (-16 * rot[3]);
+        trans[1] = -(p->y << 4) + (-16 * rot[4]);
+        trans[2] = (p->z << 4) + (-16 * rot[5]);
+    }
+
+    int32_t camRot[9], camEye[3];
+    int camH = 208, camOfx = 160, camOfy = 120;
+    bossCamGet(camRot, camEye, &camH, &camOfx, &camOfy);
+    drawPoseInView(rot, 0x34cc, trans, camRot, camEye, camH, camOfx, camOfy, nullptr, 6, 0x00808080u);
 #else
     (void)p;
 #endif

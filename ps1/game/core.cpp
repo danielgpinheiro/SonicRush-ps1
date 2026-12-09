@@ -1616,6 +1616,27 @@ bool coreIsBoss30Hz() {
 #endif
 }
 
+/* DC draw_player_model: the results model, else the title-card close-up, replace the player's own draw; both sit in
+ * bucket 13, between the card / tally background (16) and their sprites (10) (ps1UiDraw). */
+static void drawPlayerModel(bool boss) {
+    if (s_hasUi) {
+        s32 pos[3], scale = 0, jnt = 0, vis = 0, frame = 0;
+        u16 ry = 0;
+        if (ui_results_model(pos, &scale, &ry, &jnt, &vis, &frame)) {
+            pm1PlayerDrawResults(pos, scale, ry, jnt, vis, frame, 13);
+            return;
+        }
+        s32 tsp = 0, eye[3], at[3], ax = 0, ay = 0;
+        int zoom = 0;
+        if (ui_titlecard_player_draw(&tsp, eye, at, &ax, &ay, &zoom)) {
+            pm1PlayerDrawTitleCard(&s_player, eye, at, ax, ay, zoom, ui_titlecard_light_scale(), 13);
+            return;
+        }
+    }
+    if (boss) pm1PlayerDrawBoss(&s_player);
+    else pm1PlayerDraw(&s_player, s_camX, s_camY);
+}
+
 bool coreDraw() {
     if (!s_ready) return false;
 #if SR_MODEL_BENCH
@@ -1636,7 +1657,7 @@ bool coreDraw() {
         uint16_t t1 = lines();
         if (s_hasObj) ps1ObjectsDrawBoss();
         uint16_t t2 = lines();
-        if (s_hasModel) pm1PlayerDrawBoss(&s_player);
+        if (s_hasModel) drawPlayerModel(true);
         uint16_t t3 = lines();
         bossPs1DrawAll();
 #if SR_DEBUG_OVERLAY || SR_PERF
@@ -1662,7 +1683,7 @@ bool coreDraw() {
     uint16_t t2 = lines();
     g_srDrawSplit[1] = (uint16_t)(t2 - t1);
     if (s_hasModel) {
-        pm1PlayerDraw(&s_player, s_camX, s_camY);
+        drawPlayerModel(false);
         uint16_t t3 = lines();
         g_srDrawSplit[2] = (uint16_t)(t3 - t2);
         pm1DrawObjectModels(&s_player, s_camX, s_camY);
@@ -1678,7 +1699,7 @@ bool coreDraw() {
 #if SR_MODEL_BENCH
     if (s_hasObj) ps1ObjectsDraw(s_camX, s_camY);
     if (s_hasModel) {
-        pm1PlayerDraw(&s_player, s_camX, s_camY);
+        drawPlayerModel(false);
         pm1DrawObjectModels(&s_player, s_camX, s_camY);
     }
     if (s_hasUi) ps1UiDraw(s_screenFlash);

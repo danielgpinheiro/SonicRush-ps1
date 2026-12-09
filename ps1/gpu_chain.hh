@@ -46,6 +46,11 @@ struct ChainFast {
 void chainFastBegin(ChainFast &cf);
 void chainFastEnd(const ChainFast &cf);
 
+/* A sub-ordering table of n link-only nodes in this frame's arena, spliced into bucket z of the main one: the GPU
+ * walks it from node n-1 down to node 0, then goes on with what bucket z held. nullptr when the arena is full. */
+uint32_t *chainSubOtBegin(unsigned n);
+void chainSubOtEnd(uint32_t *sub, unsigned n, int z);
+
 uint32_t chainCrc();                   /* CRC-32 of the words queued since chainBegin (CHAINCRC builds) */
 void chainSubmit();                    /* DMA it and poll until the GPU took it */
 void chainKickPending();               /* P11: kick previous frame's double-buffered OT onto DMA2 (non-blocking) */

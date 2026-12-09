@@ -662,10 +662,15 @@ void ps1UiDraw(int screenFlash) {
     /* Push UI quads in reverse (front-to-back) into OT bucket 20:
      * chainPrim prepends to the bucket head, so i=0 (background) ends up at head (drawn first)
      * and i=n-1 (foreground) ends up at tail (drawn last) — exact painter's order for any n! */
+    /* The title-card / results background and everything sorted behind it go to bucket 16, so the 3D close-up
+     * (bucket 13, core.cpp drawPlayerModel) lands between them and the card's sprites (10), as on the DC. */
+    int lastBg = -1;
+    for (int i = 0; i < n; i++)
+        if (sorted[i] && (sorted[i]->tex == UI_RES_TCBG || sorted[i]->tex == UI_RES_CLDMBG)) lastBg = i;
     for (int i = n - 1; i >= 0; i--) {
         const UiQuad *q = sorted[i];
         if (!q) continue;
-        const int otZ = 10;
+        const int otZ = i <= lastBg ? 16 : 10;
 
         /* UiQuad coordinates are already in 320x240 PS1 screen px (integer, zero float) */
         const int x0 = (int)q->x;

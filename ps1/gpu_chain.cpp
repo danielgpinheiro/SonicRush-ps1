@@ -142,6 +142,27 @@ void sr::chainFastEnd(const ChainFast &cf) {
     g_srChainWords = g_srChainWords + cf.words;
 }
 
+uint32_t *sr::chainSubOtBegin(unsigned n) {
+    if (n < 2 || s_used + n > s_curCap) {
+        g_srChainOverflows = g_srChainOverflows + 1;
+        return nullptr;
+    }
+    uint32_t *o = &curArena()[s_used];
+    s_used += n;
+    o[0] = 0xffffffu;
+    for (unsigned i = 1; i < n; i++) o[i] = (uint32_t)((uintptr_t)&o[i - 1] & 0xffffff);
+    return o;
+}
+
+void sr::chainSubOtEnd(uint32_t *sub, unsigned n, int z) {
+    if (!sub || n < 2) return;
+    if (z < 0) z = 0;
+    if (z > (int)kOtBuckets - 1) z = (int)kOtBuckets - 1;
+    auto *table = curOt() + 1;
+    sub[0] = table[z].head;                                     /* then whatever bucket z already held */
+    table[z].head = (uint32_t)((uintptr_t)&sub[n - 1] & 0xffffff);
+}
+
 uint32_t sr::chainCrc() {
     uint32_t crc = 0xffffffffu;
     const uint32_t *ar = curArena();
