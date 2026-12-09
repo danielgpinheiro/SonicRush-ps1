@@ -12,7 +12,8 @@
 /* completes dropped before a read's own Pause: only the stock PCSX-Redux app sends them */
 extern volatile uint32_t g_ps1CdReadStray;
 /* blocking-read census: reads, sectors, vertical blanks spent waiting (load-time evidence) */
-extern volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks;
+extern volatile uint32_t g_srCdDropTest; /* debug/test: drop the READN of the Nth read from now */
+extern volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks, g_srCdRetries, g_srCdAborts, g_srCdGiveUps;
 
 /* One 2 KiB sector scratch for short one-shot blocking reads (never held across a frame). */
 extern uint8_t g_srSector2k[2048];

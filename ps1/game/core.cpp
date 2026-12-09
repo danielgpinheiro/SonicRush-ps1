@@ -385,8 +385,9 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     g_srCoreOk = 1;
     g_srMenusActive = 1;
     {
-        printf("SRUSH cd: %u reads %u sectors %u vblanks\n", (unsigned)g_srCdReads, (unsigned)g_srCdSectors,
-               (unsigned)g_srCdVblanks);
+        printf("SRUSH cd: %u reads %u sectors %u vblanks, retries %u aborts %u give-ups %u\n", (unsigned)g_srCdReads,
+               (unsigned)g_srCdSectors, (unsigned)g_srCdVblanks, (unsigned)g_srCdRetries, (unsigned)g_srCdAborts,
+               (unsigned)g_srCdGiveUps);
     }
     printf("SRUSH menus: ready! ovl=%uK heap=%uK lang=%d resume=%d scene=%s\n",
            (unsigned)(ovlAligned >> 10), (unsigned)(heapBytes >> 10), s_menuLang, (int)resumeFromStage,
@@ -1176,6 +1177,12 @@ static void readDebugTxt() {
             for (c += 10; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
             s_dbgAutoClear = v;
             printf("SRUSH debug: autoclear at stage frame %d\n", (int)v);
+        }
+        if (strncmp(c, "cddrop=", 7) == 0) {
+            uint32_t v = 0;
+            for (c += 7; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
+            g_srCdDropTest = v;
+            printf("SRUSH debug: CD read %u from now loses its READN\n", (unsigned)v);
         }
         while (*c && *c != '\n') c++;
         if (*c) c++;

@@ -21,7 +21,9 @@
 #include <psyqo/kernel.hh>
 #include <psyqo/msf.hh>
 
+#include "srbuild.h"
 #include "platform/cdread.hh"
+#include "platform/perf.hh"
 
 #include <psyqo/kernel.hh>
 
@@ -29,10 +31,12 @@ extern psyqo::CDRomDevice *g_ps1CDRom; /* main.cpp */
 
 volatile uint32_t g_ps1CdReadStray;
 /* blocking-read census (reads, sectors, vertical blanks spent waiting): load-time evidence */
-volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks;
+volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks, g_srCdRetries, g_srCdAborts, g_srCdGiveUps;
+/* ~3 s plus one 2x-speed sector time (1/150 s = 105 lines) per sector of the read */
+constexpr uint32_t kCdWaitHbl = 3u * 15734u, kCdSectorHbl = 105u;
+static uint32_t s_waitHbl;
+volatile uint32_t g_srCdDropTest;
 alignas(4) uint8_t g_srSector2k[2048];
-#include <psyqo/gpu.hh>
-extern psyqo::GPU *g_ps1GPU;
 
 namespace {
 
@@ -58,13 +62,34 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
         m_count = count;
         m_ptr = reinterpret_cast<uint8_t *>(buffer);
         m_mode = device->isDoubleSpeed() ? 0x80 : 0;
+        m_abort = false;
         eastl::atomic_signal_fence(eastl::memory_order_release);
         psyqo::MSF msf(sector + 150);
         uint8_t bcd[3];
         msf.toBCD(bcd);
         psyqo::Hardware::CDRom::Command.send(psyqo::Hardware::CDRom::CDL::SETLOC, bcd[0], bcd[1], bcd[2]);
     }
+    /* docs/ports/rsdk-common/40: from the main loop when the drive has not answered in time. PAUSE always answers;
+     * the next response of any kind ends the action with success false through psyqo's own IRQ path. */
+    void abort() {
+        psyqo::Kernel::fastEnterCriticalSection();
+        m_abort = true;
+        psyqo::Hardware::CDRom::Command.send(psyqo::Hardware::CDRom::CDL::PAUSE);
+        psyqo::Kernel::fastLeaveCriticalSection();
+    }
+    bool aborted() {
+        if (!m_abort) return false;
+        m_abort = false;
+        setSuccess(false);
+        return true;
+    }
     bool dataReady(const psyqo::CDRomDevice::Response &) override {
+        if (m_abort) {
+            psyqo::Hardware::CDRom::Ctrl.throwAway();
+            psyqo::Hardware::CDRom::DataRequest = 0;
+            psyqo::Hardware::CDRom::InterruptControl.throwAway();
+            return aborted();
+        }
         // A sector can land behind the Pause when the last interrupt was served late.
         if (getState() == SrReadState::PAUSE || getState() == SrReadState::PAUSE_ACK) {
             psyqo::Hardware::CDRom::Ctrl.throwAway();
@@ -92,6 +117,7 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
         return false;
     }
     bool complete(const psyqo::CDRomDevice::Response &) override {
+        if (aborted()) return true;
         // P16 WP3.5: the old PCSX-Redux model's stray, before the read's own Pause. Dropped: the read's sectors
         // still come and its Pause's Complete, in PAUSE_ACK, finishes it.
         if (getState() != SrReadState::PAUSE_ACK) {
@@ -102,6 +128,7 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
         return true;
     }
     bool acknowledge(const psyqo::CDRomDevice::Response &) override {
+        if (aborted()) return true;
         switch (getState()) {
             case SrReadState::SETLOC:
                 setState(SrReadState::SETMODE);
@@ -109,6 +136,10 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
                 break;
             case SrReadState::SETMODE:
                 setState(SrReadState::READ);
+#if SR_DEBUG_OVERLAY || SR_TEST
+                /* test aid (SRDEBUG.TXT cddrop=N): read N loses its READN, as a drive that drops a command */
+                if (g_srCdDropTest && --g_srCdDropTest == 0) break;
+#endif
                 psyqo::Hardware::CDRom::Command.send(psyqo::Hardware::CDRom::CDL::READN);
                 break;
             case SrReadState::READ:
@@ -118,8 +149,9 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
                 setState(SrReadState::PAUSE_ACK);
                 break;
             default:
-                psyqo::Kernel::abort("SrReadAction got CDROM acknowledge in wrong state");
-                break;
+                /* an answer the read did not ask for: end it as a failure (sr_cdReadBlocking retries) */
+                setSuccess(false);
+                return true;
         }
         return false;
     }
@@ -128,6 +160,7 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
     uint32_t m_count = 0;
     uint8_t *m_ptr = nullptr;
     uint8_t m_mode = 0x80;
+    volatile bool m_abort = false;
 };
 
 SrReadAction s_read;
@@ -202,19 +235,48 @@ void sr_cdReadSectors(uint32_t lba, uint32_t count, void *dst, eastl::function<v
 }
 
 bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst) {
-    bool done = false, success = false;
-    const uint32_t v0 = g_ps1GPU ? g_ps1GPU->getFrameCount() : 0;
     g_srCdReads = g_srCdReads + 1;
     g_srCdSectors = g_srCdSectors + count;
-    sr_cdReadSectors(lba, count, dst, [&done, &success](bool ok) {
-        success = ok;
-        done = true;
-    });
-    while (!done) psyqo::Kernel::Internal::pumpCallbacks();
-    /* The Pause Complete can arrive before the last sector's CD DMA has drained; a following read that
-     * reprograms CD DMA while channel 3 is busy dies in its first dataReady (bench, 2026-12-01). */
-    while (DMA_CTRL[DMA_CDROM].CHCR & 0x01000000) {
+    /* docs/ports/rsdk-common/40: every CD wait is bounded. A read the drive does not finish in ~3 s is aborted (a
+     * PAUSE always answers), and one that does not even answer that is given up; then the read is issued again,
+     * up to three times, before the caller sees a failure. */
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (attempt) g_srCdRetries = g_srCdRetries + 1;
+        volatile bool done = false;
+        bool success = false;
+        sr_cdReadSectors(lba, count, dst, [&done, &success](bool ok) {
+            success = ok;
+            done = true;
+        });
+        uint32_t last = sr::lines(), waited = 0;
+        bool abortSent = false, gaveUp = false;
+        while (!done) {
+            psyqo::Kernel::Internal::pumpCallbacks();
+            const uint32_t now = sr::lines();
+            const uint32_t d = (now - last) & 0xFFFFu;
+            waited += d;
+            s_waitHbl += d;
+            last = now;
+            if (waited > kCdWaitHbl + count * kCdSectorHbl) {
+                waited = 0;
+                if (!abortSent) {
+                    abortSent = true;
+                    g_srCdAborts = g_srCdAborts + 1;
+                    s_read.abort();
+                } else {
+                    g_srCdGiveUps = g_srCdGiveUps + 1;
+                    gaveUp = true;
+                    break;
+                }
+            }
+        }
+        /* The Pause Complete can arrive before the last sector's CD DMA has drained; a following read that
+         * reprograms CD DMA while channel 3 is busy dies in its first dataReady (bench, 2026-12-01). */
+        for (uint32_t spin = 0; (DMA_CTRL[DMA_CDROM].CHCR & 0x01000000) && spin < 0x100000u; spin++) {
+        }
+        g_srCdVblanks = s_waitHbl / 263u; /* total wait in NTSC frames (load-time evidence) */
+        if (gaveUp) return false; /* the device still holds the action: retrying would assert */
+        if (success) return true;
     }
-    if (g_ps1GPU) g_srCdVblanks = g_srCdVblanks + (g_ps1GPU->getFrameCount() - v0);
-    return success;
+    return false;
 }
