@@ -51,6 +51,8 @@ uint32_t stageBackdropBgr();
 void stageZoneFxAttach(int zone, int act);
 void stageZoneFxSync(const StagePack &pack);
 void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame);
+/* lend the block-cache page (768,0) to the UI backgrounds while the title card / results cover the stage */
+void stageLendUiPage(bool lend);
 
 /* section lookup (null when absent) */
 const StageSection *stageSection(const StagePack &pack, const char *tag);

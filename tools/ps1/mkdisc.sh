@@ -175,7 +175,7 @@ if [ "$IS_MENU" = 1 ]; then
 <file name=\"MUSIC05.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC05.XA\" date=\"$DATE\"/>
 <file name=\"MUSIC07.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC07.XA\" date=\"$DATE\"/>
 <file name=\"MUSIC08.XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/MUSIC08.XA\" date=\"$DATE\"/>"
-    elif [ "$KIND" = playmenudbg ]; then
+    elif [ "$KIND" = playmenupart ]; then   # (zone 1 only; playmenudbg is the full disc + debug overlay)
         cp build/ps1/packs/z12.PAK "$ISO/Z12.PAK"
         cp build/ps1/packs/z13.PAK "$ISO/Z13.PAK"
         cp "$BIN_OUT/Overlay.boss1ovl" "$ISO/BOSS1.OVL"
@@ -230,7 +230,7 @@ if [ "$IS_MENU" = 1 ]; then
         cp build/ps1/packs/BSPR.PAK "$ISO/BSPR.PAK"
         PAK_LINE="$PAK_LINE
 <file name=\"BSPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/BSPR.PAK\" date=\"$DATE\"/>"
-        for STG in z12 z13 z21 z22 z23 z31 z32 z33 z41 z42 z43 z51 z52 z53 z61 z62 z63 z71 z72 z73 zf3; do
+        for STG in z12 z13 z21 z22 z23 z31 z32 z33 z41 z42 z43 z51 z52 z53 z61 z62 z63 z71 z72 z73 z81 z82 zf3 z91 z92; do
             UP=$(echo "${STG}.PAK" | tr 'a-z' 'A-Z')
             cp "build/ps1/packs/${STG}.PAK" "$ISO/$UP"
             PAK_LINE="$PAK_LINE
@@ -410,6 +410,30 @@ if [ "$KIND" = model ]; then
     python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" --model son \
         --anim "$ROOT/build/dreamcast/models/narc__player_lz7__son.dca:com_walk1:son" >/dev/null
     PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
+fi
+# Test aid: SRDEBUG="autoclear=600" tools/ps1/mkdisc.sh <kind> puts SRDEBUG.TXT on a debug/test disc (core.cpp)
+if [ -n "${SRDEBUG:-}" ]; then
+    case "$KIND" in *dbg|test|core*|menusoak) ;; *) echo "mkdisc.sh: SRDEBUG is for debug/test kinds" >&2; exit 4 ;; esac
+    printf '%s\n' $SRDEBUG >"$ISO/SRDEBUG.TXT"
+    DBG_LINE="<file name=\"SRDEBUG.TXT\" type=\"data\" source=\"$ROOT/$ISO/SRDEBUG.TXT\" date=\"$DATE\"/>"
+    case "$PAK_LINE" in
+    "<dir name=\"DATA\">"*) PAK_LINE="${PAK_LINE%</dir>}$DBG_LINE
+</dir>" ;;
+    *) PAK_LINE="$PAK_LINE
+$DBG_LINE" ;;
+    esac
+fi
+# Title-card / results backgrounds (DC ui/ui_bg.c), loaded when the card or the tally starts (ps1_spr.cpp)
+if [ "$IS_CORE" = 1 ] || [ "$IS_MENU" = 1 ]; then
+    [ -f build/ps1/packs/UIBG.BIN ] || python3 -I tools/ps1/pack_uibg.py build/ps1/packs/UIBG.BIN >/dev/null
+    cp build/ps1/packs/UIBG.BIN "$ISO/UIBG.BIN"
+    UIBG_LINE="<file name=\"UIBG.BIN\" type=\"data\" source=\"$ROOT/$ISO/UIBG.BIN\" date=\"$DATE\"/>"
+    case "$PAK_LINE" in
+    "<dir name=\"DATA\">"*) PAK_LINE="${PAK_LINE%</dir>}$UIBG_LINE
+</dir>" ;;
+    *) PAK_LINE="$PAK_LINE
+$UIBG_LINE" ;;
+    esac
 fi
 python3 -I tools/ps1/filetable.py blank "$ISO/FILES.TBL"
 python3 - "$ISO/PAD.BIN" <<'PY'

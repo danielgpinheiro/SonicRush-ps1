@@ -823,9 +823,13 @@ static void texSetSlot(unsigned slot, unsigned id) {
     if (id < 2048u) s_blockSlot[id] = (uint8_t)slot;
 }
 
+/* Slots lent to the UI (stageLendUiPage): never allocated while lent. */
+static uint32_t s_lentMask;
+
 static unsigned texAlloc(unsigned id, uint32_t pinMask) {
     for (unsigned i = 0; i < kVramSlots; i++)
-        if (!s_texKey[i]) { texSetSlot(i, id); return i; }
+        if (!s_texKey[i] && !(s_lentMask & (1u << i))) { texSetSlot(i, id); return i; }
+    pinMask |= s_lentMask;
     for (unsigned tries = 0; tries < kVramSlots; tries++) {
         const unsigned i = s_texNext++ & (kVramSlots - 1);
         if ((pinMask & (1u << i)) == 0) {
@@ -833,9 +837,33 @@ static unsigned texAlloc(unsigned id, uint32_t pinMask) {
             return i;
         }
     }
-    const unsigned i = s_texNext++ & (kVramSlots - 1);
-    texSetSlot(i, id);
-    return i;
+    /* every slot pinned this frame: take any slot that is not lent */
+    for (unsigned tries = 0; tries < kVramSlots; tries++) {
+        const unsigned i = s_texNext++ & (kVramSlots - 1);
+        if (!(s_lentMask & (1u << i))) {
+            texSetSlot(i, id);
+            return i;
+        }
+    }
+    return 0;
+}
+
+/* The title card and the results cover the stage: they borrow the block-cache cells of x 768..831, y 0..255
+ * (slots 0,1,4,5,8,9,12,13 = one 4bpp texture page at (768,0)) for their background art (ps1_spr.cpp). */
+void stageLendUiPage(bool lend) {
+    constexpr uint32_t kUiMask = (1u << 0) | (1u << 1) | (1u << 4) | (1u << 5) | (1u << 8) | (1u << 9) |
+                                 (1u << 12) | (1u << 13);
+    if (lend) {
+        for (unsigned i = 0; i < kVramSlots; i++) {
+            if (!(kUiMask & (1u << i)) || !s_texKey[i]) continue;
+            const uint16_t prev = s_texKey[i];
+            if ((unsigned)(prev - 1) < 2048u) s_blockSlot[prev - 1] = 0xFFu;
+            s_texKey[i] = 0;
+        }
+        s_lentMask = kUiMask;
+    } else {
+        s_lentMask = 0;
+    }
 }
 
 /* Compose the block directly into s_texWords using 32-bit word ops (little-endian PS1: 4 pixels/word). */

@@ -38,3 +38,8 @@ extern "C" {
 int ps1_vfs_load(const char *path, uint8_t **out, uint32_t *size);
 int ps1_vfs_owns(const void *p);
 }
+
+/* Title-card / results backgrounds (UIBG.BIN, ps1_spr.cpp): forget the loaded one (new stage), and the boss flag
+ * that moves their page from the lent block-cache cells (768,0) to the free boss page (960,256). */
+extern "C" void ps1UiBgForget(void);
+extern "C" bool g_ps1UiBgBoss;

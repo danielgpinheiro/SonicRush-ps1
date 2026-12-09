@@ -61,6 +61,45 @@ void ui_stage_end(void) {
     ui_face_release();
 }
 
+#ifdef __mips__
+/* PS1 (ui_f = integer px): the same planes with integer scroll and the fill column w - 2 (DC w - 1.5) */
+static s32 fmodp_i(s32 v, s32 m) {
+    s32 r = v % m;
+    return r < 0 ? r + m : r;
+}
+
+void ui_tcbg_draw(s32 scroll_x, s32 scroll_y) {
+    const UiRes *r = &g_ui_res[UI_RES_TCBG];
+    int chara = G.character == 1 ? 1 : 0, zz = 1 + chara;
+    const UiImage *pz;
+    s32 sx = scroll_x >> 12, sy = scroll_y >> 12, ph, x0, y;
+    if (!r->blob || r->n_images < 3)
+        return;
+    pz = &r->images[zz];
+    ph = pz->h;
+    g_ui_screen = 1;
+    ui_emit_image(UI_RES_TCBG, 0, UI_SP_SCREEN, 0, 0, 0, 0, 256, 192, 0xffffffff);
+    g_ui_screen = 0;
+    if (s_tc_boss) {
+        x0 = -fmodp_i(sx, 256);
+        for (y = -fmodp_i(sy, ph); y < 192; y += ph) {
+            s32 x;
+            for (x = x0; x < 256; x += 256)
+                ui_emit_image(UI_RES_TCBG, zz, UI_SP_SCREEN, x, y, 0x38, 0, 0xc0, 192, 0xffffffff);
+        }
+        return;
+    }
+    x0 = -fmodp_i(sx, 512);
+    for (y = -fmodp_i(sy, ph); y < 192; y += ph) {
+        s32 x;
+        for (x = x0; x < 256; x += 512) {
+            ui_emit_image_part(UI_RES_TCBG, zz, UI_SP_SCREEN, x, y, 64, ph, 0, 0, 64, ph, 0, 0, 256, 192, 0xffffffff);
+            ui_emit_image_part(UI_RES_TCBG, zz, UI_SP_SCREEN, x + 64, y, 448, ph, pz->w - 2, 0, 1, ph, 0, 0, 256,
+                               192, 0xffffffff);
+        }
+    }
+}
+#else
 static float fmodp(float v, float m) {
     float r = v - (float)((int)(v / m)) * m;
     return r < 0 ? r + m : r;
@@ -104,6 +143,8 @@ void ui_tcbg_draw(s32 scroll_x, s32 scroll_y) {
     }
 }
 
+#endif /* __mips__ */
+
 /* ---------------------------------------------------------------- results */
 void ui_cdbg_load(void) {
     char dir[128], id[32];
@@ -129,22 +170,33 @@ void ui_cdbg_prefetch(void) {
 void ui_cdbg_draw(s32 unk4, s32 unk8, int win_on, int win_x2) {
     const UiRes *r = &g_ui_res[UI_RES_CLDMBG];
     const UiImage *pt;
-    float y2;
+    ui_f y2 = 0;
     if (!r->blob || r->n_images < 2)
         return;
     pt = &r->images[1];
     /* BG1 cldm_far: inside window 0 while it is on, everywhere after */
     if (win_on)
-        ui_emit_image(UI_RES_CLDMBG, 0, UI_SP_SCREEN, 0, 0, 0, 33, (float)win_x2, 35, 0xffffffff);
+        ui_emit_image(UI_RES_CLDMBG, 0, UI_SP_SCREEN, 0, 0, 0, 33, (ui_f)win_x2, 35, 0xffffffff);
     else
         ui_emit_image(UI_RES_CLDMBG, 0, UI_SP_SCREEN, 0, 0, 0, 0, 256, 192, 0xffffffff);
     /* BG2 (affine, no wrap: its 256x256 plane starts at screen y = -(unk8 >> 12)) and
      * BG3 (text, wraps, y = unk4 >> 12): the cldm_bg plane is one tile repeated
      * (tools/uibg.py: period 1x1, a uniform colour), so each is one stretched quad */
     (void)unk4;
-    y2 = (float)(-(unk8 >> 12));
+#ifdef __mips__
+    {
+        const s32 yi = -(unk8 >> 12);
+        ui_emit_image_part(UI_RES_CLDMBG, 1, UI_SP_SCREEN, 0, 0, 256, 192, pt->w / 2, pt->h / 2, 0, 0, 0, 0, 256,
+                           192, 0xffffffff);
+        ui_emit_image_part(UI_RES_CLDMBG, 1, UI_SP_SCREEN, 0, yi, 256, 256, pt->w / 2, pt->h / 2, 0, 0, 0, 0, 256,
+                           192, 0xffffffff);
+        (void)y2;
+    }
+#else
+    y2 = (ui_f)(-(unk8 >> 12));
     ui_emit_image_part(UI_RES_CLDMBG, 1, UI_SP_SCREEN, 0, 0, 256, 192, pt->w * 0.5f, pt->h * 0.5f, 0, 0, 0, 0, 256,
                        192, 0xffffffff);
     ui_emit_image_part(UI_RES_CLDMBG, 1, UI_SP_SCREEN, 0, y2, 256, 256, pt->w * 0.5f, pt->h * 0.5f, 0, 0, 0, 0, 256,
                        192, 0xffffffff);
+#endif
 }

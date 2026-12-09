@@ -792,6 +792,27 @@ def main():
             total_anim_cluts += 1
         res_entries += struct.pack("<IHHHH", fnv1a(bid), first_img, len(imgs), first_ac, len(anim_pal))
 
+    # Title-card / results backgrounds (DC ui/ui_bg.c): not resident in VRAM. Their frames.bin go to VFS0 and their
+    # images to STBL on the time-shared UI page 14 with CLUT 119 (tcbg) / 118 (cldm); tools/ps1/pack_uibg.py writes
+    # the pixels (UIBG.BIN) that ps1_spr.cpp loads when the card or the tally starts.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from pack_uibg import ENTRY_IDS as UIBG_IDS, entry_clut as uibg_clut, image_rects as uibg_rects, image_palettes as uibg_pals
+    for uid_name in UIBG_IDS:
+        fbp = ui_root / "res" / uid_name / "frames.bin"
+        if not fbp.exists():
+            continue
+        fbb = fbp.read_bytes()
+        vfs_files[f"ui/res/{uid_name}/frames.bin"] = fbb
+        first_img = total_imgs
+        rects = uibg_rects(fbb)
+        upals = uibg_pals(fbp.parent) or [0] * len(rects)
+        for (_pg, ix, iy, w, h), pk in zip(rects, upals):
+            img_entries += struct.pack("<BBBBBBH", 14, ix & 0xFF, iy & 0xFF, max(0, w - 1), max(0, h - 1), 0,
+                                       uibg_clut(uid_name, pk))
+            total_imgs += 1
+        res_entries += struct.pack("<IHHHH", fnv1a(uid_name), first_img, len(rects), total_anim_cluts, 0)
+        loaded_bacs.append((uid_name, [], [], []))
+
     gauge_cluts = []
     base_g = moji_white_clut if moji_white_clut is not None else ([0] + [0xFFFF] * 15)
     for k in range(7):
@@ -799,6 +820,7 @@ def main():
         c16 = [col if c == 0xFFFF else c for c in base_g]
         gauge_cluts.append(intern_clut(c16))
 
+    max_cluts_eff = min(max_cluts_eff, 116)  # CLUT slots 116..119 belong to the UI backgrounds (pack_uibg.py)
     if len(cluts) > max_cluts_eff:
         raise SystemExit(f"pack_zone_spr({tag_name}): overflowed {len(cluts)} > {max_cluts_eff} CLUTs!")
 

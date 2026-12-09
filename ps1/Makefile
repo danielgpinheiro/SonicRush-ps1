@@ -108,12 +108,15 @@ all:
 disc: all
 	@$(ROOT)/tools/ps1/mkdisc.sh $(KIND)
 
+# The shipping game: the playz11 EXE (CORE + MODEL_BENCH + STAGE_ASM + AUDIO, no test/perf/debug) on the full
+# front-end disc (playmenu). KIND=release stays the P03 skeleton.
 dist:
-	@$(MAKE) --no-print-directory TEST=0 PERF=0 DEBUG_OVERLAY=0 disc
-	@if mipsel-none-elf-nm $(ROOT)/build/ps1/release/srush.elf | grep -q -e g_srDbgVisible -e g_srTestBuild -e g_srPerfBuild; then \
-		echo "dist: the release EXE carries a test, perf or debug-overlay symbol"; exit 1; fi
+	@$(MAKE) --no-print-directory TEST=0 PERF=0 DEBUG_OVERLAY=0 CORE=1 MODEL_BENCH=1 STAGE_ASM=1 AUDIO=1 all
+	@if mipsel-none-elf-nm $(ROOT)/build/ps1/playz11/srush.elf | grep -q -e g_srDbgVisible -e g_srTestBuild -e g_srPerfBuild; then \
+		echo "dist: the game EXE carries a test, perf or debug-overlay symbol"; exit 1; fi
+	@$(ROOT)/tools/ps1/mkdisc.sh playmenu
 	@mkdir -p $(ROOT)/build/ps1/dist
-	@cp $(ROOT)/build/ps1/release/game.bin $(ROOT)/build/ps1/release/game.cue $(ROOT)/build/ps1/dist/
+	@cp $(ROOT)/build/ps1/playmenu/game.bin $(ROOT)/build/ps1/playmenu/game.cue $(ROOT)/build/ps1/dist/
 	@echo "dist: build/ps1/dist/game.bin sha256 $$(shasum -a 256 $(ROOT)/build/ps1/dist/game.bin | cut -d' ' -f1)"
 
 check:

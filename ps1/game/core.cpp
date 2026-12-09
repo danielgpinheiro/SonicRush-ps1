@@ -402,7 +402,8 @@ static const char *stagePakForRequest(int zone, int act, char buf[16]) {
         strcpy(buf, "ZF3.PAK");
         return buf;
     }
-    if (zone >= 0 && zone <= 6 && act >= 0 && act <= 2) {
+    /* DC stage_index: zone 0..6 acts 1-3, zone 7 = z81/z82 (+ zf3), zone 8 = z91/z92 (+ the Extra boss) */
+    if ((zone >= 0 && zone <= 6 && act >= 0 && act <= 2) || ((zone == 7 || zone == 8) && act >= 0 && act <= 1)) {
         buf[0] = 'Z';
         buf[1] = (char)('1' + zone);
         buf[2] = (char)('1' + act);
@@ -721,6 +722,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         }
         s_stageName = "bex";
         s_isExtraBoss = true;
+        g_ps1UiBgBoss = true;
         s_ready = true;
         g_srCoreOk = 1;
         printf("SRUSH core: Extra Boss (Egg Salamander) ready! res=%uK ui=%d aud=%d\n",
@@ -752,6 +754,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         }
     }
 
+    g_ps1UiBgBoss = bossSpec != nullptr; /* title-card art page: (960,256) on boss stages, else lent (768,0) */
     /* 0. Load overlay into 0x801C0000: BOSS<N>.OVL on boss stages, else ZONES.OVL on normal stages. */
     if (bossSpec) {
         if (!sr_ftbFind(bossSpec->ovlFile, &lba, &sz) || sz == 0) {
@@ -1148,6 +1151,30 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
 
 }  // namespace
 
+#if SR_DEBUG_OVERLAY || SR_TEST
+/* Test aid (debug/test discs only), after the Dreamcast's /cd/debug switches: SRDEBUG.TXT on the disc holds
+ * "key=value" lines. autoclear=N clears the act (goal / boss defeated) at stage frame N after the title card. */
+static int32_t s_dbgAutoClear = -1;
+static void readDebugTxt() {
+    uint32_t lba = 0, sz = 0;
+    if (!sr_ftbFind("SRDEBUG.TXT", &lba, &sz) || sz == 0 || sz > 2047) return;
+    static uint8_t sec[2048];
+    if (!sr_cdReadBlocking(lba, 1, sec)) return;
+    sec[sz] = 0;
+    const char *c = reinterpret_cast<const char *>(sec);
+    while (*c) {
+        if (strncmp(c, "autoclear=", 10) == 0) {
+            int32_t v = 0;
+            for (c += 10; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
+            s_dbgAutoClear = v;
+            printf("SRUSH debug: autoclear at stage frame %d\n", (int)v);
+        }
+        while (*c && *c != '\n') c++;
+        if (*c) c++;
+    }
+}
+#endif
+
 bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     s_ready = s_hasStage = s_hasModel = s_hasObj = s_hasUi = s_hasAudio = false;
     g_srCoreOk = 0; g_srCoreVcacheOk = 0; g_srCoreTick = 0; g_srCoreSimLines = 0; g_srCoreSimMax = 0;
@@ -1161,6 +1188,9 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     g_arena[kArPool].reset();
     g_arena[kArOverlay].reset();
     if (vcacheSelfTest()) g_srCoreVcacheOk = 1;
+#if SR_DEBUG_OVERLAY || SR_TEST
+    readDebugTxt();
+#endif
 
 #if SR_MODEL_BENCH
     uint32_t lba = 0, sz = 0;
@@ -1309,8 +1339,9 @@ void coreTick(uint32_t padButtons) {
             }
             uint32_t plba = 0, psz = 0;
             if (!sr_ftbFind(pakName, &plba, &psz)) {
-                /* Requested stage not mastered on this test disc -> gracefully fall back to Z11.PAK if present */
-                strcpy(pakName, "Z11.PAK");
+                /* never silently swap in another stage: say so and stay in the menus */
+                printf("SRUSH core: %s is not on this disc\n", pakName);
+                return;
             }
             g_ps1MenusOps->shutdown();
             s_inMenus = false;
@@ -1455,6 +1486,13 @@ void coreTick(uint32_t padButtons) {
         }
         if (s_isBoss) boss_update(&s_player);
         if (s_hasObj) camera_frame_end();
+#if SR_DEBUG_OVERLAY || SR_TEST
+        if (s_dbgAutoClear > 0 && s_hasUi && !ui_titlecard_active() && (int32_t)g_dcp_world.frame == s_dbgAutoClear) {
+            s_dbgAutoClear = -1;
+            if (s_isBoss) bossClearedHook(nullptr);
+            else if (g_obj_hooks.stage_exit) g_obj_hooks.stage_exit(g_obj_hooks.ctx, OBJ_EXIT_CLEAR_DEMO);
+        }
+#endif
     } else {
         if (s_hasModel) pm1PlayerStep(&s_player, 1);
     }

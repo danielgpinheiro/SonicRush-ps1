@@ -10,6 +10,7 @@
 #include "gpu_chain.hh"
 #include "platform/cdread.hh"
 #include "render/boss_ps1.hh"
+#include "render/stage.hh"
 
 extern "C" {
 #include "player/dcp_player.h"
@@ -47,7 +48,14 @@ inline uint32_t fnv1a(const char *s) {
 }
 inline uint32_t xy(int x, int y) { return ((uint32_t)(uint16_t)(int16_t)y << 16) | (uint32_t)(uint16_t)(int16_t)x; }
 inline uint32_t uv(uint32_t u, uint32_t v) { return ((v & 0xffu) << 8) | (u & 0xffu); }
-inline uint32_t pageAttr(unsigned p) { return (uint32_t)(kPageX[p] / 64u) | (kPageY[p] ? (1u << 4) : 0u); }
+/* Page 14: the time-shared UI background page (title card / results art, tools/ps1/pack_uibg.py): the stage block
+ * cache's (768,0) in acts (lent while the art shows), the free boss page (960,256) in boss stages. */
+constexpr unsigned kUiBgPage = 14;
+uint16_t s_uiPageX = 768, s_uiPageY = 0;
+inline uint32_t pageAttr(unsigned p) {
+    const unsigned x = p == kUiBgPage ? s_uiPageX : kPageX[p], y = p == kUiBgPage ? s_uiPageY : kPageY[p];
+    return (uint32_t)(x / 64u) | (y ? (1u << 4) : 0u);
+}
 inline uint32_t clutAttr(unsigned c) {
     const unsigned row = c / kClutsPerRow, col = c % kClutsPerRow;
     return ((uint32_t)(kClutBaseY + row) << 6) | (uint32_t)col;
@@ -271,14 +279,76 @@ void ps1_obj_draw_release(ObjRes *r) {
     if (r) r->atlas = nullptr;
 }
 
+/* UIBG.BIN entry of a title-card / results background id (tools/ps1/pack_uibg.py ENTRY_IDS), -1 for others */
+static int uiBgIndex(const char *id) {
+    if (!id) return -1;
+    if (id[0] == 'c' && id[1] == 'l' && id[2] == 'd' && id[3] == 'm' && id[4] == '_' && id[6] == 0)
+        return (id[5] == '0') ? 18 : (id[5] == '1') ? 19 : -1;
+    if (!(id[0] == 't' && id[1] == 'c' && id[2] == 'b' && id[3] == 'g' && id[4] == '_')) return -1;
+    int n = 0;
+    for (const char *c = id + 5; *c; c++) {
+        if (*c < '0' || *c > '9') return -1;
+        n = n * 10 + (*c - '0');
+    }
+    if (n >= 6 && n <= 14) return n - 6;
+    if (n >= 16 && n <= 24) return n - 16 + 9;
+    return -1;
+}
+
+static int s_uiBgCur = -1;
+/* a new stage's VRAM replaces whatever background was loaded */
+void ps1UiBgForget(void) { s_uiBgCur = -1; sr::stageLendUiPage(false); }
+static uint8_t s_uiBgSector[2048];
+bool g_ps1UiBgBoss = false; /* core.cpp: the stage is a 3D boss stage (art goes to (960,256)) */
+
+/* Load one background into the UI page + its CLUT slots (116..119); false if the disc has no UIBG.BIN. */
+static bool uiBgLoad(int idx, const char *id) {
+    if (idx == s_uiBgCur) return true;
+    uint32_t lba = 0, size = 0;
+    if (!sr_ftbFind("UIBG.BIN", &lba, &size) || size < (uint32_t)(idx + 1) * 32768u) return false;
+    s_uiPageX = g_ps1UiBgBoss ? 960 : 768;
+    s_uiPageY = g_ps1UiBgBoss ? 256 : 0;
+    if (!g_ps1UiBgBoss) sr::stageLendUiPage(true);
+    const bool cldm = id[0] == 'c';
+    const unsigned slot0 = cldm ? 118u : 119u, slot1 = cldm ? 116u : 117u;
+    const uint32_t first = lba + (uint32_t)idx * 16u;
+    for (unsigned sec = 0; sec < 16; sec++) {
+        if (!sr_cdReadBlocking(first + sec, 1, s_uiBgSector)) return false;
+        sr::chainWait(); /* the GPU may still be drawing the previous frame (double-buffered chain) */
+        const uint16_t rows = sec == 15 ? 15 : 16; /* row 255 carries the CLUTs, not texels */
+        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(s_uiBgSector),
+                               {.pos = {{.x = (int16_t)s_uiPageX, .y = (int16_t)(s_uiPageY + sec * 16)}},
+                                .size = {{.w = 64, .h = (int16_t)rows}}});
+        if (sec == 15) {
+            const uint8_t *cl = s_uiBgSector + 15 * 128;
+            const unsigned sl[2] = {slot0, slot1};
+            for (unsigned k = 0; k < 2; k++)
+                g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(cl + 32 * k),
+                                       {.pos = {{.x = (int16_t)((sl[k] % kClutsPerRow) * 16u),
+                                                 .y = (int16_t)(kClutBaseY + sl[k] / kClutsPerRow)}},
+                                        .size = {{.w = 16, .h = 1}}});
+        }
+    }
+    SR_DBG(sr_dbgVramMark((int)s_uiPageX, (int)s_uiPageY, 64, 256));
+    s_uiBgCur = idx;
+    return true;
+}
+
 int ps1_ui_res_upload(UiRes *r) {
     if (!r) return 0;
     r->atlas = const_cast<SprResRec *>(findRes(r->id));
+    const int bg = uiBgIndex(r->id);
+    if (r->atlas && bg >= 0 && !uiBgLoad(bg, r->id)) r->atlas = nullptr;
     return r->atlas != nullptr ? 1 : 0;
 }
 
 void ps1_ui_res_release(UiRes *r) {
-    if (r) r->atlas = nullptr;
+    if (!r) return;
+    if (r->atlas && uiBgIndex(r->id) == s_uiBgCur && s_uiBgCur >= 0) {
+        s_uiBgCur = -1;
+        if (!g_ps1UiBgBoss) sr::stageLendUiPage(false);
+    }
+    r->atlas = nullptr;
 }
 
 }  // extern "C"
@@ -359,6 +429,7 @@ bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint
     s_ready = false;
     s_vfs = nullptr; s_vfsSz = 0;
     s_waterSprOk = -1;
+    ps1UiBgForget();
     if (!resDst || !scratch32k || pakSize < 2048) return false;
     if (!sr_cdReadBlocking(pakLba, 1, scratch32k)) return false;
     if (scratch32k[0] != 'R' || scratch32k[1] != 'P' || scratch32k[2] != 'A' || scratch32k[3] != 'K') return false;
