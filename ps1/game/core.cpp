@@ -1549,9 +1549,12 @@ void coreTick(uint32_t padButtons) {
             objects_frame_begin();
         }
         if (s_isBoss) boss_update_pre(&s_player);
-        uint16_t pKeys = (s_isBoss && !s_userInputSeen) ? 0u : keys;
-        uint16_t pPr = (s_isBoss && !s_userInputSeen) ? 0u : pressed;
-        uint16_t pRl = (s_isBoss && !s_userInputSeen) ? 0u : released;
+        /* test builds only: their scripted run-right input would walk into the boss, so boss acts take no keys until
+         * a real button. Elsewhere the keys always reach the player (an attract demo's recorded pad included, RV-50) */
+        const bool mute = SR_TEST && s_isBoss && !s_userInputSeen;
+        uint16_t pKeys = mute ? 0u : keys;
+        uint16_t pPr = mute ? 0u : pressed;
+        uint16_t pRl = mute ? 0u : released;
         if (s_goalHeld >= 0 && (s_player.pf & 0x200000u)) {
             pKeys = (uint16_t)s_goalHeld;
             pPr = pRl = 0;
