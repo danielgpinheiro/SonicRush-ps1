@@ -398,7 +398,20 @@ bool PS1XaInit() {
     static volatile bool s_demuted = false;
     s_demuted = false;
     s_demute.start(&s_demuted);
-    while (!s_demuted) g_ps1GPU->pumpCallbacks();
+    {
+        /* bounded (docs/ports/rsdk-common/40): a drive that never answers the demute must not stop the boot */
+        uint32_t last = hblNow(), waited = 0;
+        while (!s_demuted && waited < XA_WAIT_HBL) {
+            g_ps1GPU->pumpCallbacks();
+            const uint32_t now = hblNow();
+            waited += (now - last) & 0xFFFFu;
+            last = now;
+        }
+        if (!s_demuted) {
+            printf("SRUSH xa: no answer to the demute: music off\n");
+            return false;
+        }
+    }
 
     sr_cdSetPreReadHook(PS1XaStopForFileRead);
     s_ready = true;

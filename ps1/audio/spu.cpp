@@ -31,8 +31,9 @@ void delayUs(unsigned us) {
     }
 }
 
+/* every SPU wait is bounded (nugget's spuupload.h polls 65,536 times): a stuck channel must not hang the console */
 void waitDmaDone() {
-    while (DMA_CTRL[DMA_SPU].CHCR & (1u << 24)) {
+    for (uint32_t i = 0; (DMA_CTRL[DMA_SPU].CHCR & (1u << 24)) && i < 0x100000u; i++) {
     }
     delayUs(2u * DMA_CHUNK_WORDS);
 }
@@ -40,10 +41,10 @@ void waitDmaDone() {
 void setTransferMode(uint16_t mode) {
     uint16_t ctrl = SPU_CTRL & (uint16_t)~CTRL_XFER_MASK;
     SPU_CTRL = ctrl;
-    while (SPU_STATUS & CTRL_XFER_MASK) {
+    for (uint32_t i = 0; (SPU_STATUS & CTRL_XFER_MASK) && i < 65536u; i++) {
     }
     SPU_CTRL = (uint16_t)(ctrl | mode);
-    while ((SPU_STATUS & CTRL_XFER_MASK) != mode) {
+    for (uint32_t i = 0; ((SPU_STATUS & CTRL_XFER_MASK) != mode) && i < 65536u; i++) {
     }
 }
 
@@ -126,7 +127,7 @@ void PS1SpuRead(uint32_t addr, void *data, uint32_t len) {
 
 void PS1SpuInit() {
     SPU_CTRL = CTRL_ENABLE;
-    while (SPU_STATUS & CTRL_XFER_MASK) {
+    for (uint32_t i = 0; (SPU_STATUS & CTRL_XFER_MASK) && i < 65536u; i++) {
     }
     SPU_VOL_MAIN_LEFT = 0x3fff;
     SPU_VOL_MAIN_RIGHT = 0x3fff;
