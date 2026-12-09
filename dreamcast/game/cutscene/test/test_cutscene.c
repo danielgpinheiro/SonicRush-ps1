@@ -196,6 +196,8 @@ static void test_player(const char *dir) {
             continue;
         ncmd = rd32(b + 0xc);
         snprintf(dn, sizeof(dn), "pdemo_%02d", id);
+        if (getenv("CS_LOADLOG"))
+            printf("csdemo player %d\n", id);
         g_cs_story.save_flags = 0;
         frames = run(CS_PLAYER, id, 0, press_a, 40000, (id == 1 || id == 21 || id == 30 || id == 40) ? dn : NULL,
                      dumpf, 3);
@@ -271,6 +273,8 @@ static void test_transform(void) {
         char dn[32];
         int frames, l;
         snprintf(dn, sizeof(dn), "transform_%d", id);
+        if (getenv("CS_LOADLOG"))
+            printf("csdemo transform %d\n", id);
         g_cs_story.stage_new = 1;
         frames = run(CS_TRANSFORM, id, 0, no_input, 5000, dn, dumpf, 3);
         CHECK(frames > 0, "transform %d did not end", id);
@@ -288,6 +292,8 @@ static void test_transform(void) {
         }
         printf("transform %d: %d frames\n", id, frames);
     }
+    if (getenv("CS_LOADLOG"))
+        printf("csdemo none 0\n");
 }
 
 /* --------------------------------------------------------------- DemoScript */

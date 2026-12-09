@@ -72,7 +72,7 @@ typedef struct {
     CsModel models[PD_MAX_MODELS];
     CsInst inst[PD_MAX_MODELS];
     u32 mflags[PD_MAX_MODELS];
-    float cam_a[3], cam_b[3];   /* unk1310 / unk131c */
+    cs_f cam_a[3], cam_b[3];   /* unk1310 / unk131c */
     CsCam cam;
     /* light (unk1334) */
     void (*light_fn)(void);
@@ -293,11 +293,11 @@ static void PlayerDemoModel_LoadScene(PdModel *w) {
         /* Model_Init: scale 1, identity rotation, origin */
         memset(in, 0, sizeof(*in));
         in->model = &w->models[j];
-        in->scale[0] = in->scale[1] = in->scale[2] = 1.0f;
-        in->rot[0] = in->rot[4] = in->rot[8] = 1.0f;
+        in->scale[0] = in->scale[1] = in->scale[2] = CSF(1);
+        in->rot[0] = in->rot[4] = in->rot[8] = CSF(1);
         in->noloop = 1;   /* Model_SetAnimation clears flags & 3 only: no loop flag in PlayerDemo */
         if (w->mflags[j] & 2)
-            in->scale[0] = in->scale[1] = in->scale[2] = 0x3ddf10 / 4096.0f;
+            in->scale[0] = in->scale[1] = in->scale[2] = CS_FX(0x3ddf10);
         if (w->mflags[j] & 4) {
             /* Model_SetAnimation(obj, type, anm[k], j, ...): anim j of the scene's archive */
             in->jnt = &w->jnt;
@@ -321,23 +321,23 @@ static void PlayerDemoModel_LoadScene(PdModel *w) {
 
 /* PlayerDemoModel_UpdateCamera: eye = cam_node, at = cam_int (+ camera shake) */
 static void PlayerDemoModel_UpdateCamera(PdModel *w) {
-    float off[3] = {0, 0, 0};
+    cs_f off[3] = {0, 0, 0};
     int i;
     if (w->count < 2)
         return;
     if (!cs3d_joint_pos(&w->inst[0], "cam_node", w->cam_a) || !cs3d_joint_pos(&w->inst[1], "cam_int", w->cam_b))
         return;
     if (s_pd.shake_on) {
-        off[0] = s_pd.shake[0] / 4096.0f;
-        off[1] = s_pd.shake[1] / 4096.0f;
-        off[2] = s_pd.shake[2] / 4096.0f;
+        off[0] = CS_FX(s_pd.shake[0]);
+        off[1] = CS_FX(s_pd.shake[1]);
+        off[2] = CS_FX(s_pd.shake[2]);
     }
     for (i = 0; i < 3; i++) {
         w->cam.eye[i] = w->cam_a[i] + off[i];
         w->cam.at[i] = w->cam_b[i] + off[i];
     }
     w->cam.up[0] = 0;
-    w->cam.up[1] = 1;
+    w->cam.up[1] = CSF(1);
     w->cam.up[2] = 0;
 }
 
@@ -368,9 +368,9 @@ static void PlayerDemoModel_State_Init(void) {
     w->nscenes = d ? (u8)d->count : 0;
     /* PlayerDemoModel_InitProjection: half fovy 0x11c7, aspect 4:3, near 1, far 2048 */
     w->cam.fovy = 0x11c7;
-    w->cam.aspect = 0x1555 / 4096.0f;
-    w->cam.near_ = 1.0f;
-    w->cam.far_ = 2048.0f;
+    w->cam.aspect = CS_FX(0x1555);
+    w->cam.near_ = CSF(1);
+    w->cam.far_ = CSF(2048);
     if (!w->nscenes) {
         w->fn = PlayerDemoModel_State_Done;
         return;
@@ -387,7 +387,7 @@ static void PlayerDemoModel_DrawModels(PdModel *w) {
         if ((s8)i == w->sky)
             continue;   /* drawn by PlayerDemoModel_DrawCurrentModel at the camera */
         cs3d_add(in);
-        in->frame += 1.0f;   /* Model_Animate: no loop flag, each animation holds its last frame (cs3d) */
+        in->frame += CSF(1);   /* Model_Animate: no loop flag, each animation holds its last frame (cs3d) */
     }
 }
 static void PlayerDemoModel_DrawCurrentModel(PdModel *w) {
@@ -399,7 +399,7 @@ static void PlayerDemoModel_DrawCurrentModel(PdModel *w) {
     in->trans[1] = w->cam_a[1];
     in->trans[2] = w->cam_a[2];
     cs3d_add(in);
-    in->frame += 1.0f;
+    in->frame += CSF(1);
 }
 static void PlayerDemoModel_State_Play(void) {
     PdModel *w = &s_pm;

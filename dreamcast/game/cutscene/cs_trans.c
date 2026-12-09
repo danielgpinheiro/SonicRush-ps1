@@ -114,26 +114,26 @@ static void TransformDemo_UpdateLightFlash(TransformDemo *p) {
 static void inst_init(CsInst *in, CsModel *m) {
     memset(in, 0, sizeof(*in));
     in->model = m;
-    in->scale[0] = in->scale[1] = in->scale[2] = 1.0f;
-    in->rot[0] = in->rot[4] = in->rot[8] = 1.0f;
+    in->scale[0] = in->scale[1] = in->scale[2] = CSF(1);
+    in->rot[0] = in->rot[4] = in->rot[8] = CSF(1);
     in->jnt_idx = in->vis_idx = -1;
 }
 static void anim_step(CsInst *in) {
-    in->frame += 1.0f;
+    in->frame += CSF(1);
     if (in->jnt && in->jnt->set.hdr && in->jnt_idx >= 0 && in->jnt_idx < in->jnt->set.hdr->num_anims &&
         in->frame >= in->jnt->set.anims[in->jnt_idx].num_frames)
         in->frame = 0;
 }
 static void rot_xy(CsInst *in, u16 ax, u16 ay) {
     /* MTX_RotX33 * MTX_RotY33 (DS row layout) */
-    float sx = cs_sin(ax) / 4096.0f, cx = cs_cos(ax) / 4096.0f, sy = cs_sin(ay) / 4096.0f, cy = cs_cos(ay) / 4096.0f;
-    float rx[9] = {1, 0, 0, 0, cx, sx, 0, -sx, cx}, ry[9] = {cy, 0, -sy, 0, 1, 0, sy, 0, cy};
+    cs_f sx = CS_FX(cs_sin(ax)), cx = CS_FX(cs_cos(ax)), sy = CS_FX(cs_sin(ay)), cy = CS_FX(cs_cos(ay));
+    cs_f rx[9] = {CSF(1), 0, 0, 0, cx, sx, 0, -sx, cx}, ry[9] = {cy, 0, -sy, 0, CSF(1), 0, sy, 0, cy};
     int r, c, k;
     for (r = 0; r < 3; r++)
         for (c = 0; c < 3; c++) {
-            float v = 0;
+            cs_f v = 0;
             for (k = 0; k < 3; k++)
-                v += rx[r * 3 + k] * ry[k * 3 + c];
+                v += CSF_MUL(rx[r * 3 + k], ry[k * 3 + c]);
             in->rot[r * 3 + c] = v;
         }
 }
@@ -172,8 +172,8 @@ static void TransformDemo_LoadPlayerArchive(TransformDemo *w) {
         w->objs[i].jnt_idx = w->objs[i].vis_idx = e;
         bind_mats(&w->objs[i], w, e);
     }
-    w->objs[0].trans[1] = 0x226000 / 4096.0f;
-    w->objs[1].trans[1] = -0x226000 / 4096.0f;
+    w->objs[0].trans[1] = CS_FX(0x226000);
+    w->objs[1].trans[1] = CS_FX(-0x226000);
 }
 static void TransformDemo_LoadPlayerModels(TransformDemo *w) {
     int i;
@@ -229,14 +229,14 @@ static void TransformDemo_ReleaseModels(TransformDemo *w) {
 static void TransformDemo_InitCamera(TransformDemo *w) {
     u16 b = w->mode != 2 ? 0x71c : 0x4fa;
     w->cam.fovy = 0x888;
-    w->cam.aspect = 0x1555 / 4096.0f;
-    w->cam.near_ = 1.0f;
-    w->cam.far_ = 2048.0f;
+    w->cam.aspect = CS_FX(0x1555);
+    w->cam.near_ = CSF(1);
+    w->cam.far_ = CSF(2048);
     w->cam.eye[0] = 0;
     w->cam.eye[1] = 0;
-    w->cam.eye[2] = 0x19000 / 4096.0f;
+    w->cam.eye[2] = CS_FX(0x19000);
     w->cam.up[0] = 0;
-    w->cam.up[1] = 1;
+    w->cam.up[1] = CSF(1);
     w->cam.up[2] = 0;
     w->cam.at[0] = w->cam.at[1] = w->cam.at[2] = 0;
     w->tan = FX_Div(cs_sin((u16)(0x1110 + b)), cs_cos((u16)(0x1110 + b)));
@@ -245,7 +245,7 @@ static void TransformDemo_InitCamera(TransformDemo *w) {
 /* single view: target height = the character's height (TransformDemo_SetCameraFrameA/B
  * follow it outside [-dist, dist]; inside, the two DS frames hold +-dist) */
 static void TransformDemo_SetCamera(TransformDemo *w) {
-    w->cam.at[1] = w->cam_y / 4096.0f;   /* G3i_LookAt(pos (0,0,25), up, target (0, ty, 0)) */
+    w->cam.at[1] = CS_FX(w->cam_y);   /* G3i_LookAt(pos (0,0,25), up, target (0, ty, 0)) */
 }
 
 static void TransformDemoEffect_Spawn(TransformDemo *w) {
@@ -300,9 +300,9 @@ static void TransformDemoEffect_Main(void) {
             o->on = 0;
             continue;
         }
-        o->inst.trans[0] = o->x / 4096.0f;
-        o->inst.trans[1] = o->y / 4096.0f;
-        o->inst.trans[2] = o->z / 4096.0f;
+        o->inst.trans[0] = CS_FX(o->x);
+        o->inst.trans[1] = CS_FX(o->y);
+        o->inst.trans[2] = CS_FX(o->z);
         cs3d_add(&o->inst);
         anim_step(&o->inst);
     }
@@ -319,8 +319,8 @@ static void TransformDemo_UpdatePlayerModels(TransformDemo *w) {
             o->vel[1] += 10;
         o->pos[1] += o->vel[1];
         rot_xy(&o->inst, o->ang[0], o->ang[1]);
-        o->inst.trans[0] = o->pos[0] / 4096.0f;
-        o->inst.trans[1] = o->pos[1] / 4096.0f;
+        o->inst.trans[0] = CS_FX(o->pos[0]);
+        o->inst.trans[1] = CS_FX(o->pos[1]);
         w->cam_y = o->pos[1] + 0x5000;
         return;
     }
@@ -336,9 +336,9 @@ static void TransformDemo_UpdatePlayerModels(TransformDemo *w) {
         o->rot = (u16)(o->rot + 0x100);
         o->pos[2] = FX_Mul(cs_cos(o->rot), 0x4000);
         o->pos[0] = FX_Mul(cs_sin(o->rot), 0x4000);
-        o->inst.trans[0] = o->pos[0] / 4096.0f;
-        o->inst.trans[1] = o->pos[1] / 4096.0f;
-        o->inst.trans[2] = o->pos[2] / 4096.0f;
+        o->inst.trans[0] = CS_FX(o->pos[0]);
+        o->inst.trans[1] = CS_FX(o->pos[1]);
+        o->inst.trans[2] = CS_FX(o->pos[2]);
     }
     w->cam_y = w->pl[0].pos[1] + 0x5000;
 }
@@ -359,7 +359,7 @@ static void TransformDemo_DrawPlayerModels(TransformDemo *w) {
     cs3d_add(&w->pl[1].inst);
     anim_step(&w->pl[1].inst);
     if (w->tbl[5] >= 0) {
-        w->objs[5].trans[1] = w->cam_y / 4096.0f;
+        w->objs[5].trans[1] = CS_FX(w->cam_y);
         cs3d_add(&w->objs[5]);
         anim_step(&w->objs[5]);
     }

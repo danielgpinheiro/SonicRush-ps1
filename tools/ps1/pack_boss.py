@@ -509,8 +509,17 @@ def _subdivide_quad_grid(v0: tuple, v1: tuple, v2: tuple, v3: tuple, nx: int, ny
     return out
 
 
-def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
-    dcms, dcas, dcvs = parse_assets(boss_key)
+def split_assets(files: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """An explicit model/anim list (P15 cutscene scenes, tools/ps1/pack_cs3d.py) in parse_assets' order."""
+    dcms = [f for f in files if f.endswith(".dcm")]
+    dcas = [f for f in files if f.endswith(".dca")]
+    dcvs = [f for f in files if f.endswith(".dcv")]
+    return dcms, dcas, dcvs
+
+
+def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[str] | None = None) -> None:
+    """boss_key 'cs' with files: a cutscene scene pack (the same runtime sections, no BDAT)."""
+    dcms, dcas, dcvs = parse_assets(boss_key) if files is None else split_assets(files)
     models_dir = ROOT / "build/dreamcast/models"
     parsed = []
     dcm_names: list[str] = []
@@ -771,7 +780,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
     # Pack all .dca animations via pack_dani
     anmt = bytearray()
     anmb = bytearray()
-    bdat_raw = (ROOT / "build/dreamcast/boss/bossdata.bin").read_bytes() if boss_key != "bex" else b""
+    bdat_raw = (ROOT / "build/dreamcast/boss/bossdata.bin").read_bytes() if boss_key not in ("bex", "cs") else b""
     b7_son_used = boss7_used_son_anims(bdat_raw) if boss_key == "z73" else set()
     eff_stride = 5 if boss_key in ("z73", "zf3", "bex") else stride
     for fname in dcas:
@@ -835,7 +844,9 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2) -> None:
     if mpls:
         sections.append(("MPLS", mpls))
 
-    if boss_key == "bex":
+    if boss_key == "cs":
+        pass
+    elif boss_key == "bex":
         exdir = ROOT / "build/dreamcast/boss/extra"
         sections.append(("BDAT", (exdir / "bossex.bin").read_bytes()))
     else:

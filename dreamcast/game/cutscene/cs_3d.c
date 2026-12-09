@@ -34,6 +34,10 @@ int cs_model_load(CsModel *m, const char *file) {
     if (!file || !file[0])
         return -1;
     snprintf(path, sizeof(path), "%s/%s", g_cs_model_dir, file);
+#ifdef CS_HOST
+    if (getenv("CS_LOADLOG"))   /* tools/ps1/pack_cs3d.py: which files each PlayerDemo / TransformDemo loads */
+        printf("csload model %s\n", file);
+#endif
     m->blob = (u8 *)cs_load_file(path, &size);
     if (!m->blob) {
         printf("cutscene: missing model %s\n", path);
@@ -68,6 +72,10 @@ int cs_anim_load(CsAnimSet *a, const char *file) {
     if (!file || !file[0])
         return -1;
     snprintf(path, sizeof(path), "%s/%s", g_cs_model_dir, file);
+#ifdef CS_HOST
+    if (getenv("CS_LOADLOG"))   /* tools/ps1/pack_cs3d.py: which files each PlayerDemo / TransformDemo loads */
+        printf("csload anim %s\n", file);
+#endif
     a->blob = (u8 *)cs_load_file(path, &size);
     if (!a->blob || dca_set_load(&a->set, a->blob, size) != 0) {
         printf("cutscene: missing anim %s\n", path);

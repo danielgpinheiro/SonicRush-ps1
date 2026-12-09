@@ -58,6 +58,13 @@ typedef int32_t cs_num;
 #define CS_INT(a) ((int)(a) >> 4)
 #define CS_MUL(a, b) ((cs_num)(((int32_t)(a) * (int32_t)(b)) >> 4))
 #define CS_MULDIV(a, b, c) ((c) ? (cs_num)(((int64_t)(a) * (b)) / (c)) : 0)   /* a * b / c */
+/* cs_f: the 3D scenes' world numbers (camera, instance scale / rotation / translation, animation frame): DS fx32
+ * (Q12) on the PS1, float on the DC. CS_FX turns a DS fx32 value into one. */
+typedef int32_t cs_f;
+#define CSF(x) ((cs_f)((x) * 4096))
+#define CS_FX(v) ((cs_f)(v))
+#define CSF_MUL(a, b) ((cs_f)(((int64_t)(a) * (b)) >> 12))
+#define CSF_INT(a) ((int)(a) >> 12)
 #else
 typedef float cs_num;
 #define CSN(x) ((float)(x))
@@ -65,6 +72,11 @@ typedef float cs_num;
 #define CS_INT(a) ((int)(a))
 #define CS_MUL(a, b) ((a) * (b))
 #define CS_MULDIV(a, b, c) ((c) != 0 ? (a) * (b) / (c) : 0)
+typedef float cs_f;
+#define CSF(x) ((float)(x))
+#define CS_FX(v) ((v) / 4096.0f)
+#define CSF_MUL(a, b) ((a) * (b))
+#define CSF_INT(a) ((int)(a))
 #endif
 
 #define FX_Mul(a, b) ((s32)(((s64)(a) * (b) + 0x800) >> 12))
@@ -227,9 +239,9 @@ typedef struct {
 int cs_anim_load(CsAnimSet *a, const char *file);
 void cs_anim_free(CsAnimSet *a);
 typedef struct {
-    float eye[3], at[3], up[3];
+    cs_f eye[3], at[3], up[3];
     u16 fovy;          /* DS angle of the half fovy (G3_Perspective) */
-    float aspect, near_, far_;
+    cs_f aspect, near_, far_;
 } CsCam;
 /* one model instance as Model_Draw draws it (scale, rot, trans, anims) */
 typedef struct {
@@ -238,10 +250,10 @@ typedef struct {
     int jnt_idx, vis_idx;
     const CsAnimSet *mat[3];   /* Model_SetAnimation slots 1 colour (.dcc), 2 pattern (.dcp), 3 SRT (.dct) */
     int mat_idx;               /* animation index in them (the model's index in its archive) */
-    float frame;           /* Model_Animate frame (loops over the animation) */
+    cs_f frame;            /* Model_Animate frame (loops over the animation) */
     u8 noloop;             /* no loop flag (Model_AnimateMdl flags & 4): `frame` keeps counting and every
                             * animation holds its own last frame (PlayerDemo scenes) */
-    float scale[3], rot[9], trans[3];
+    cs_f scale[3], rot[9], trans[3];
     u8 alpha;
     u8 hidden;
 } CsInst;
@@ -253,7 +265,7 @@ void cs3d_forget_model(const CsModel *m);
 int cs3d_matanim_draws(void);        /* draws that had material / pattern / SRT animations (tests) */
 void cs3d_reset(void);
 /* world matrix of joint `name` (or joint 0) of an instance (camera nodes) */
-int cs3d_joint_pos(const CsInst *inst, const char *name, float out[3]);
+int cs3d_joint_pos(const CsInst *inst, const char *name, cs_f out[3]);
 void cs_lights_from_ds(dcm_lights_t *l, const u16 col[3], const s16 vec[3][3], const CsCam *cam);
 
 /* ---------------------------------------------------------------- sound */
