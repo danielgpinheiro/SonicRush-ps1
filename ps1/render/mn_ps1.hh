@@ -34,6 +34,7 @@ struct MenusPs1Ops {
     void (*setSavePreset)(uint32_t flags, uint16_t sonicProg, uint16_t blazeProg, uint8_t emeralds);
     const char *(*sceneName)();
     int (*textMask)(const char *s, uint8_t *out, int w, int h);
+    int (*storyStageNew)(); /* StoryProgress_IsStageNew (CsStory.stage_new of the story cutscenes) */
 };
 
 /* Resident storage filled by menus_ovl_register() right after MENUS.OVL is loaded. */

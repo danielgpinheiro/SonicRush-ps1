@@ -64,7 +64,9 @@ SRCS += render/ps1_spr.cpp game/dc_stubs.c game/mn_resident.c \
         menus/mn_core.c menus/mn_main.c menus/mn_story.c menus/mn_title.c menus/mn_titlemenu.c \
         menus/mn_zonemap.c menus/mn_actsel.c menus/mn_psel.c menus/mn_options.c \
         menus/mn_timeattack.c menus/mn_tryagain.c menus/mn_records.c menus/mn_navi.c \
-        menus/mn_msgbox.c menus/mn_titledemo.c menus/mn_vs.c menus/mn_timeselect.c menus/mn_results.c
+        menus/mn_msgbox.c menus/mn_titledemo.c menus/mn_vs.c menus/mn_timeselect.c menus/mn_results.c \
+        render/cs_ps1.cpp render/cs_pending.c platform/vfs.cpp \
+        cutscene/cs_core.c cutscene/cs_main.c cutscene/cs_script.c cutscene/cs_talk.c cutscene/cs_sound.c
 endif
 CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/ps1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../SonicRush_nugget/common/psxlibc
 LDFLAGS += -lgcc
@@ -75,7 +77,7 @@ OVERLAYSCRIPT := $(ROOT)/ps1/overlay.ld
 EXTRA_LDSCRIPT := $(ROOT)/ps1/heapcap.ld
 ifeq ($(CORE),1)
 ifeq ($(MODEL_BENCH),1)
-OVERLAYSECTION := .testovl .zonesovl .boss1ovl .boss2ovl .boss3ovl .boss4ovl .boss6ovl .boss7ovl .bossfovl .bossexovl .menusovl
+OVERLAYSECTION := .testovl .zonesovl .boss1ovl .boss2ovl .boss3ovl .boss4ovl .boss6ovl .boss7ovl .bossfovl .bossexovl .menusovl .cutsceneovl
 else
 OVERLAYSECTION := .testovl
 endif

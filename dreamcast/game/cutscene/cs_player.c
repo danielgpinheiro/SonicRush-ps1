@@ -949,10 +949,10 @@ void PlayerDemo_Draw(void) {
     cs_view_full();
     /* BG3 caption strip at y 144 (PlayerDemoBg_ShowImage) */
     if (s_pb.shown && s_pb.tex.argb)
-        cs_quad_tex(&s_pb.tex, 0, 144, 256, 48, 0, 0, 256, 48, 0xffffffff);
+        cs_quad_tex(&s_pb.tex, 0, CSI(144), CSI(256), CSI(48), 0, 0, CSI(256), CSI(48), 0xffffffff);
     /* skip button of the bottom screen: source (64,118)-(192,148) at x1.5, top right */
     if (s_under_draw == 1 || s_under_draw == 2) {
-        cs_view_set(64, 118, 1.5f, 640 - 192 - 24, 18);
+        cs_view_set(CSI(64), CSI(118), CSN(1.5), CSI(640 - 192 - 24), CSI(18));
         AnimatorSprite_Draw(&s_pu.spr[s_under_draw == 1 ? 2 : 3]);
         AnimatorSprite_Draw(&s_pu.spr[s_under_draw == 1 ? 5 : 6]);
         cs_view_full();

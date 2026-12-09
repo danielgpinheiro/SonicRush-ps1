@@ -445,6 +445,32 @@ if [ "$IS_CORE" = 1 ] || [ "$IS_MENU" = 1 ]; then
 $UIBG_LINE" ;;
     esac
 fi
+# P15 story cutscenes: CUTSCENE.OVL + CS.PAK (tools/ps1/pack_vfs.py: cutscene data + the cutscene sprites as PS1 pages)
+if [ "$IS_MENU" = 1 ]; then
+    [ -f "$BIN_OUT/Overlay.cutsceneovl" ] || { echo "mkdisc.sh: Overlay.cutsceneovl missing" >&2; exit 1; }
+    [ -f build/ps1/packs/CS.PAK ] || python3 -I tools/ps1/pack_vfs.py build/ps1/packs/CS.PAK \
+        --dir build/dreamcast/cutscene cutscene --exclude preview \
+        --sprites build/dreamcast/cutscene/sprites.txt build/dreamcast/sprites/bac cssp \
+        --music build/dreamcast/audio/disc_music/streams.txt >/dev/null
+    cp "$BIN_OUT/Overlay.cutsceneovl" "$ISO/CUTSCENE.OVL"
+    cp build/ps1/packs/CS.PAK "$ISO/CS.PAK"
+    CS_LINE="<file name=\"CUTSCENE.OVL\" type=\"data\" source=\"$ROOT/$ISO/CUTSCENE.OVL\" date=\"$DATE\"/>
+<file name=\"CS.PAK\" type=\"data\" source=\"$ROOT/$ISO/CS.PAK\" date=\"$DATE\"/>"
+    # the cutscenes' own sound banks (cs_snd_bank: sys_aNN; SYS_A06/07 are listed only on the zone-1 disc)
+    for B in A02 A03 A04 A06 A07 A08 A09 A10 A11 A12 A13 A14 A15; do
+        [ -f "build/ps1/audio/srb/SYS_$B.SRB" ] || continue
+        grep -q "name=\"SYS_$B.SRB\"" <<<"$PAK_LINE" && continue
+        cp "build/ps1/audio/srb/SYS_$B.SRB" "$ISO/SYS_$B.SRB"
+        CS_LINE="$CS_LINE
+<file name=\"SYS_$B.SRB\" type=\"data\" source=\"$ROOT/$ISO/SYS_$B.SRB\" date=\"$DATE\"/>"
+    done
+    case "$PAK_LINE" in
+    "<dir name=\"DATA\">"*) PAK_LINE="${PAK_LINE%</dir>}$CS_LINE
+</dir>" ;;
+    *) PAK_LINE="$PAK_LINE
+$CS_LINE" ;;
+    esac
+fi
 python3 -I tools/ps1/filetable.py blank "$ISO/FILES.TBL"
 python3 - "$ISO/PAD.BIN" <<'PY'
 import sys

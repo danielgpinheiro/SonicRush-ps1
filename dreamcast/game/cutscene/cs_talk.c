@@ -1470,23 +1470,23 @@ static int win_span(int x1, int x2, int out[4]) {
     out[3] = x2;
     return 2;
 }
-static void band_rows(float x0, float x1) {
+static void band_rows(int x0, int x1) {
     int top = s_disp.wy1, bot = s_disp.wy2, lim1 = s_win.top + 2, lim2 = s_win.bottom - 4;
     u32 c = s_win.pal[1], col;
     if (x1 <= x0)
         return;
     if (!s_win.raster) {
-        cs_quad_flat(x0, top, x1 - x0, bot - top, 0xff000000u | (cs_bgr_to_argb(s_disp.backdrop) & 0x7fff));
+        cs_quad_flat(CSI(x0), CSI(top), CSI(x1 - x0), CSI(bot - top), 0xff000000u | (cs_bgr_to_argb(s_disp.backdrop) & 0x7fff));
         return;
     }
     col = 0xff000000u | ((c & 31) * 255 / 31) << 16 | ((c >> 5 & 31) * 255 / 31) << 8 | ((c >> 10 & 31) * 255 / 31);
     if (lim1 >= lim2) {
-        cs_quad_flat(x0, top, x1 - x0, bot - top, 0xff000000u);
+        cs_quad_flat(CSI(x0), CSI(top), CSI(x1 - x0), CSI(bot - top), 0xff000000u);
         return;
     }
-    cs_quad_flat(x0, top, x1 - x0, lim1 - top, 0xff000000u);
-    cs_quad_flat(x0, lim1, x1 - x0, lim2 - lim1, col);
-    cs_quad_flat(x0, lim2, x1 - x0, bot - lim2, 0xff000000u);
+    cs_quad_flat(CSI(x0), CSI(top), CSI(x1 - x0), CSI(lim1 - top), 0xff000000u);
+    cs_quad_flat(CSI(x0), CSI(lim1), CSI(x1 - x0), CSI(lim2 - lim1), col);
+    cs_quad_flat(CSI(x0), CSI(lim2), CSI(x1 - x0), CSI(bot - lim2), 0xff000000u);
 }
 static void draw_band(void) {
     int sp[8], n, i;
@@ -1495,7 +1495,7 @@ static void draw_band(void) {
     n = win_span(s_disp.w0x1, s_disp.w0x2, sp);
     n += win_span(s_disp.w1x1, s_disp.w1x2, sp + 2 * n);
     for (i = 0; i < n; i++)
-        band_rows((float)sp[2 * i], (float)sp[2 * i + 1]);
+        band_rows(sp[2 * i], sp[2 * i + 1]);
 }
 
 void TalkDemo_Draw(void) {
@@ -1505,19 +1505,19 @@ void TalkDemo_Draw(void) {
     cs_view_full();
     /* TalkDemoDim: BLDY brightness decrease of the scene behind (evy/16) */
     if (s_disp.evy > 0)
-        cs_quad_flat(0, 0, 256, 192, (u32)(s_disp.evy * 255 / 16) << 24);
+        cs_quad_flat(0, 0, CSI(256), CSI(192), (u32)(s_disp.evy * 255 / 16) << 24);
     draw_band();
     /* BG2: portrait (low) / full image clipped to the band's colour rows (centre) */
     upload(&s_port_tex, &s_port_dirty, s_port_idx, s_port_w ? s_port_w : 80, s_port_h ? s_port_h : 80,
            s_pal_bg2, s_port_flip);
     if (full) {
         if (s_disp.win_on && s_win.raster) {
-            float y0 = s_win.top + 2, y1 = s_win.bottom - 4;
+            int y0 = s_win.top + 2, y1 = s_win.bottom - 4;
             if (y1 > y0) {
-                g_cs_view.clip_y0 = y0 * 2.5f;
-                g_cs_view.clip_y1 = y1 * 2.5f;
-                cs_quad_tex(&s_port_tex, -s_disp.bg2_x, -s_disp.bg2_y, s_port_tex.w, s_port_tex.h, 0, 0, s_port_tex.w,
-                            s_port_tex.h, 0xffffffff);
+                g_cs_view.clip_y0 = CS_MUL(CSI(y0), CSN(2.5));
+                g_cs_view.clip_y1 = CS_MUL(CSI(y1), CSN(2.5));
+                cs_quad_tex(&s_port_tex, CSI(-s_disp.bg2_x), CSI(-s_disp.bg2_y), CSI(s_port_tex.w), CSI(s_port_tex.h), 0, 0,
+                            CSI(s_port_tex.w), CSI(s_port_tex.h), 0xffffffff);
                 cs_view_full();
             }
         }
@@ -1533,7 +1533,7 @@ void TalkDemo_Draw(void) {
         if (by > 192)
             by -= 256;
         if (bx < 256 && bx + 176 > 0 && by < 192 && by + 80 > 0)
-            cs_quad_tex(&s_box_tex, bx, by, 176, 80, 0, 0, 176, 80, 0xffffffff);
+            cs_quad_tex(&s_box_tex, CSI(bx), CSI(by), CSI(176), CSI(80), 0, 0, CSI(176), CSI(80), 0xffffffff);
     }
     /* OBJ: hidden inside the window (WININ obj 0) */
     {
@@ -1541,8 +1541,8 @@ void TalkDemo_Draw(void) {
         int pass;
         for (pass = 0; pass < (clip ? 2 : 1); pass++) {
             if (clip) {
-                g_cs_view.clip_y0 = pass == 0 ? 0 : s_disp.wy2 * 2.5f;
-                g_cs_view.clip_y1 = pass == 0 ? s_disp.wy1 * 2.5f : 480;
+                g_cs_view.clip_y0 = pass == 0 ? 0 : CS_MUL(CSI(s_disp.wy2), CSN(2.5));
+                g_cs_view.clip_y1 = pass == 0 ? CS_MUL(CSI(s_disp.wy1), CSN(2.5)) : CSI(480);
             }
             if (s_prompt_drawn)
                 AnimatorSprite_Draw(&s_scene.prompt);

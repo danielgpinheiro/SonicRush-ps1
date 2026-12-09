@@ -3,6 +3,7 @@
 #include "game/core.hh"
 #include <stdlib.h>
 extern "C" char __bss_end;
+extern "C" char __sru_cutsceneovl_end[];
 extern "C" void sr_heapSpill(int on);
 extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap runs from here to the overlay slot (ps1/heapcap.ld) */
 #include "srbuild.h"
@@ -26,6 +27,7 @@ extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap run
 #include "render/ps1_spr.hh"
 #include "render/boss_ps1.hh"
 #include "render/mn_ps1.hh"
+#include "render/cs_ps1.hh"
 #include "platform/stack.hh"
 #endif
 
@@ -75,6 +77,8 @@ volatile uint32_t g_srCoreSimLines, g_srCoreSimMax;
 #if SR_MODEL_BENCH
 const MenusPs1Ops *g_ps1MenusOps = nullptr;
 void ps1MenusRegister(const MenusPs1Ops *ops) { g_ps1MenusOps = ops; }
+const CutscenePs1Ops *g_ps1CutsceneOps = nullptr;
+void ps1CutsceneRegister(const CutscenePs1Ops *ops) { g_ps1CutsceneOps = ops; }
 volatile uint32_t g_srMenusActive = 0, g_srSoakCycle = 0, g_srSoakDrift = 0;
 #if SR_DEBUG_OVERLAY
 extern "C" { volatile uint32_t g_srMenuUnlock = 0; }
@@ -207,6 +211,18 @@ static bool s_dbgAutoClearArmed = true; /* SRDEBUG autoclear: once per stage (re
 #endif
 static bool s_audioInited = false, s_saveBackendInited = false, s_ramSaveWritten = false;
 static bool s_soakMode = false;
+/* P15: a full-screen cutscene (CUTSCENE.OVL) runs alone, then the core goes on with s_csAfter */
+enum class CsAfter { Menus, Stage, MenusCleared };
+static uint32_t s_csScore = 0, s_csTime = 0; /* CsAfter::MenusCleared: the act results the menus get */
+static int s_csLives = 3;
+static bool s_inCutscene = false;
+static CsAfter s_csAfter = CsAfter::Menus;
+static MenuRequest s_csReq;         /* CsAfter::Stage: the stage request the menus made */
+static int s_storyStageNew = 1;     /* StoryProgress_IsStageNew() when the menus asked for the stage */
+static int s_dbgStory[3] = {-1, 0, 0};    /* SRDEBUG story=zone,act,character: a story stage at boot */
+static int s_dbgCutscene[3] = {-1, 0, 0}; /* SRDEBUG cutscene=kind,id,character: run once before the menus */
+static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, const char *returnBank, CsAfter after);
+static void startAfterCutscene();
 static uint32_t s_soakBaseHeap = 0, s_soakBaseSpu = 0, s_soakStepTick = 0;
 static int s_soakPhase = 0; /* 0=Title, 1=Stage, 2=ZoneMap */
 static int s_menuLang = 1;  /* default English (1) */
@@ -1231,6 +1247,29 @@ static void readDebugTxt() {
             s_dbgAutoClear = v;
             printf("SRUSH debug: autoclear at stage frame %d\n", (int)v);
         }
+        if (strncmp(c, "story=", 6) == 0) {
+            int v[3] = {0, 0, 0}, k = 0;
+            for (c += 6; k < 3; c++) {
+                if (*c >= '0' && *c <= '9') v[k] = v[k] * 10 + (*c - '0');
+                else if (*c == ',') k++;
+                else break;
+            }
+            memcpy(s_dbgStory, v, sizeof(v));
+            printf("SRUSH debug: story zone %d act %d character %d at boot\n", v[0], v[1], v[2]);
+            c--;
+        }
+        if (strncmp(c, "cutscene=", 9) == 0) {
+            /* kind,id,character (CsKind numbers, cutscene.h): played once at boot, then the menus */
+            int v[3] = {-1, 0, 0}, k = 0;
+            for (c += 9; k < 3; c++) {
+                if (*c >= '0' && *c <= '9') v[k] = (v[k] < 0 ? 0 : v[k]) * 10 + (*c - '0');
+                else if (*c == ',') { k++; if (k < 3) v[k] = 0; }
+                else break;
+            }
+            memcpy(s_dbgCutscene, v, sizeof(v));
+            printf("SRUSH debug: cutscene %d/%d character %d at boot\n", v[0], v[1], v[2]);
+            c--;
+        }
         if (strncmp(c, "cddrop=", 7) == 0) {
             uint32_t v = 0;
             for (c += 7; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
@@ -1269,6 +1308,34 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     s_soakPhase = 0;
     s_soakStepTick = 0;
     if (s_hasMenusDisc) {
+        if (s_dbgStory[0] >= 0) {
+            /* as MENU_REQ_STAGE from the story zone map (stage_new 1: a first visit) */
+            MenuRequest req{};
+            req.kind = MENU_REQ_STAGE;
+            req.zone = s_dbgStory[0];
+            req.act = s_dbgStory[1];
+            req.character = s_dbgStory[2];
+            req.mode = UI_MODE_STORY;
+            s_dbgStory[0] = -1;
+            s_lastReq = req;
+            s_menuMode = req.mode;
+            s_storyStageNew = 1;
+            s_csReq = req;
+            if (req.act == 2 && startCutsceneInternal(CS_SCRIPT, 0, req.zone, req.character, nullptr, CsAfter::Stage))
+                return true;
+            s_ready = false;
+            startAfterCutscene();
+            return true;
+        }
+        if (s_dbgCutscene[0] > 0) {
+            s_csReq = MenuRequest{};
+            s_csReq.character = s_dbgCutscene[2];
+            const int kind = s_dbgCutscene[0];
+            s_dbgCutscene[0] = -1;
+            if (startCutsceneInternal(static_cast<CsKind>(kind), s_dbgCutscene[1], 0, s_csReq.character, nullptr,
+                                      CsAfter::Menus))
+                return true;
+        }
         return startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0);
     }
     return startStageInternal(nullptr, -1, 0, 1, 1, false);
@@ -1310,10 +1377,140 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
 #endif
 }
 
+/* ============================================================================
+ * P15: story cutscenes. DC main.c's run_cutscene: one cutscene runs to its end in its own loop (here: the core's
+ * cutscene mode), with the stage and the menus gone; CUTSCENE.OVL takes the overlay slot and the merged Pack + Pool
+ * arena is its heap (docs/ports/sonic-rush/execution/p15-cutscenes.md D15-1).
+ * ============================================================================ */
+namespace {
+static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, const char *returnBank, CsAfter after) {
+    uint32_t lba = 0, sz = 0;
+    s_ready = s_inMenus = s_inCutscene = false;
+    s_csAfter = after;
+#if SR_AUDIO
+    if (s_audioInited) {
+        bgm_stop_sound_all();
+        sound_stop_all();
+        PS1XaStop();
+    }
+#endif
+    chainSetExternalArena(nullptr, nullptr, 0);
+    arenaSetMergedPackPool(true);
+    g_arena[kArPack].reset();
+    g_arena[kArOverlay].reset();
+    SR_DBG(sr_dbgVramReset());
+    ensureRamSaveBackend();
+    ensureAudioInit();
+    if (!sr_ftbFind("CUTSCENE.OVL", &lba, &sz) || sz == 0 || sz > SR_ARENA_OVERLAY_BYTES) {
+        printf("SRUSH cutscene: CUTSCENE.OVL missing\n");
+        return false;
+    }
+    const uint32_t ovlAligned = (sz + 2047u) & ~2047u;
+    uint8_t *ovlDst = g_arena[kArOverlay].alloc(ovlAligned, 64);
+    if (!ovlDst || !sr_cdReadBlocking(lba, ovlAligned >> 11, ovlDst)) {
+        printf("SRUSH cutscene: CUTSCENE.OVL read fail\n");
+        return false;
+    }
+    syscall_flushCache();
+    g_ps1CutsceneOps = nullptr;
+    cutscene_ovl_register();
+    if (!g_ps1CutsceneOps) return false;
+    /* the overlay's .bss: zeroed (it is not part of the file) */
+    {
+        uint8_t *end = reinterpret_cast<uint8_t *>(__sru_cutsceneovl_end);
+        if (end > ovlDst + sz) memset(ovlDst + sz, 0, (size_t)(end - (ovlDst + sz)));
+    }
+    /* room() counts from the unaligned top: leave the 64-byte alignment slack */
+    const uint32_t heapBytes = (g_arena[kArPack].room() - 64u) & ~63u;
+    uint8_t *heapBase = g_arena[kArPack].alloc(heapBytes, 64);
+    CsStory st;
+    memset(&st, 0, sizeof(st));
+    st.character = character;
+    st.zone = zone;
+    st.stage_new = s_storyStageNew;
+    st.save_flags = gSaveData.unk8;
+    st.sonic_progress = gSaveData.unkC;
+    st.blaze_progress = gSaveData.unk64;
+    st.language = s_menuLang;
+    st.sonic_emeralds = gSaveData.unkF & 0x7f;
+    const uint32_t t0 = g_srCdVblanks;
+    if (!heapBase || !g_ps1CutsceneOps->start(heapBase, heapBytes, &st, kind, id, character, returnBank)) {
+        printf("SRUSH cutscene: %d/%d not started\n", (int)kind, id);
+        return false;
+    }
+    printf("SRUSH cutscene: %d/%d zone %d ready, ovl %uK heap %uK, load %u vblanks\n", (int)kind, id, zone,
+           (unsigned)(ovlAligned >> 10), (unsigned)(heapBytes >> 10), (unsigned)(g_srCdVblanks - t0));
+    s_inCutscene = true;
+    s_ready = true;
+    return true;
+}
+
+/* DC main.c cs_finish: DemoScript_Finish / TalkDemo_MarkSeen / StaffRoll_State_Finish write the save */
+static void startAfterCutscene() {
+    if (s_csAfter == CsAfter::Stage) {
+        char pakName[16];
+        stagePakForRequest(s_csReq.zone, s_csReq.act, pakName);
+        if (startStageInternal(pakName, s_csReq.character, s_csReq.mode, s_menuDiff, s_menuLang, false)) return;
+        startMenusInternal(true, MENU_EXIT_QUIT, 0, 3, 0, 0);
+        return;
+    }
+    if (s_csAfter == CsAfter::MenusCleared) {
+        startMenusInternal(true, MENU_EXIT_CLEARED, s_csScore, s_csLives, gSaveData.unkF, s_csTime);
+        return;
+    }
+    startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0);
+}
+
+static void finishCutscene() {
+    const CsResult *r = g_ps1CutsceneOps ? g_ps1CutsceneOps->result() : nullptr;
+    if (r) {
+        const int chara = s_csReq.character;
+        if (r->progress >= 0) {
+            if (chara) SaveData_SetBlazeProgress((uint16_t)r->progress);
+            else SaveData_SetSonicProgress((uint16_t)r->progress);
+            SaveData_StoreLives(chara, (uint8_t)g_dcp_world.lives, (uint16_t)gSaveData.unkF);
+        }
+        if (r->set_save_flags) SaveData_SetProgressFlags(SaveData_GetProgressFlags() | r->set_save_flags);
+        if (r->set_sonic_progress >= 0) SaveData_SetSonicProgress((uint16_t)r->set_sonic_progress);
+        if (r->set_blaze_progress >= 0) SaveData_SetBlazeProgress((uint16_t)r->set_blaze_progress);
+        if (r->game_cleared) SaveData_SetGameCleared();
+        if (r->progress >= 0 || r->set_save_flags || r->set_sonic_progress >= 0 || r->set_blaze_progress >= 0 ||
+            r->game_cleared)
+            SaveData_Commit();
+        printf("SRUSH cutscene: end, next %d progress %d flags %#x\n", (int)r->next, r->progress,
+               (unsigned)r->set_save_flags);
+    }
+    if (g_ps1CutsceneOps) g_ps1CutsceneOps->shutdown();
+    g_ps1CutsceneOps = nullptr;
+    s_inCutscene = false;
+}
+}  // namespace
+
 void coreTick(uint32_t padButtons) {
     if (!s_ready) return;
     const uint16_t l0 = lines();
     const uint32_t tick = g_srCoreTick;
+
+#if SR_MODEL_BENCH
+    if (s_inCutscene && g_ps1CutsceneOps) {
+        InputState in{};
+        in.held = mapPs1ToInputState(padButtons);
+        in.pressed = in.held & ~s_prevInButtons;
+        in.released = s_prevInButtons & ~in.held;
+        s_prevInButtons = in.held;
+        const int done = g_ps1CutsceneOps->runFrame(&in);
+#if SR_AUDIO
+        sound_update();
+        audio_update();
+#endif
+        g_srCoreTick = tick + 1;
+        if (done) {
+            finishCutscene();
+            startAfterCutscene();
+        }
+        return;
+    }
+#endif
 
 #if SR_MODEL_BENCH
     if (s_inMenus && g_ps1MenusOps) {
@@ -1428,9 +1625,18 @@ void coreTick(uint32_t padButtons) {
                 if (req.kind == MENU_REQ_DEMO) demo_stop();
                 return;
             }
+            /* Game_StartStoryStage: the boss act of a story zone starts with DemoScript_StartScript0 (DC main.c) */
+            const bool script0 = req.kind == MENU_REQ_STAGE && req.mode == UI_MODE_STORY && req.act == 2 &&
+                                 req.zone != 8 && sr_ftbFind("CUTSCENE.OVL", &plba, &psz);
+            if (req.kind == MENU_REQ_STAGE && req.mode == UI_MODE_STORY)
+                s_storyStageNew = g_ps1MenusOps->storyStageNew();
             g_ps1MenusOps->shutdown();
             s_inMenus = false;
             g_srMenusActive = 0;
+            if (script0) {
+                s_csReq = req;
+                if (startCutsceneInternal(CS_SCRIPT, 0, req.zone, req.character, nullptr, CsAfter::Stage)) return;
+            }
             if (!startStageInternal(pakName, req.character, req.mode, s_menuDiff, s_menuLang,
                                     req.kind == MENU_REQ_DEMO)) {
                 /* Failed to load stage -> return cleanly to menus! */
@@ -1607,7 +1813,22 @@ void coreTick(uint32_t padButtons) {
                 const uint32_t sc = g_ui_game.total ? g_ui_game.total : g_ui_game.score;
                 const int lv = g_dcp_world.lives;
                 const uint32_t tm = g_dcp_world.frame;
+                /* Stage_OnBossCleared: a story boss of zones 0..6 runs DemoScript_StartAfterBoss (script 1). The DC
+                 * runs it over the loaded stage before the results; the PS1 has no room for both, so it runs once
+                 * the results end, the stage gone (plan D15-9): same script, same save, the results first */
+                uint32_t csl = 0, css = 0;
+                const bool afterBoss = how == MENU_EXIT_CLEARED && s_isBoss && s_menuMode == UI_MODE_STORY &&
+                                       s_lastReq.zone != 7 && sr_ftbFind("CUTSCENE.OVL", &csl, &css);
                 teardownStage();
+                if (afterBoss) {
+                    s_csReq = s_lastReq;
+                    s_csScore = sc;
+                    s_csLives = lv;
+                    s_csTime = tm;
+                    if (startCutsceneInternal(CS_SCRIPT, 1, s_lastReq.zone, s_lastReq.character, nullptr,
+                                              CsAfter::MenusCleared))
+                        return;
+                }
                 startMenusInternal(true, how, sc, lv, gSaveData.unkF, tm);
                 return;
             }
@@ -1738,6 +1959,10 @@ bool coreDraw() {
 #if SR_MODEL_BENCH
     if (s_inMenus && g_ps1MenusOps) {
         g_ps1MenusOps->draw();
+        return true;
+    }
+    if (s_inCutscene && g_ps1CutsceneOps) {
+        g_ps1CutsceneOps->draw();
         return true;
     }
     if (s_isExtraBoss) {

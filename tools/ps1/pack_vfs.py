@@ -2,6 +2,7 @@
 """A read-only archive for ps1/platform/vfs.cpp ("SRVF").
 
     python3 -I tools/ps1/pack_vfs.py OUT.PAK --dir build/dreamcast/cutscene cutscene [--exclude preview,test]
+        [--sprites build/dreamcast/cutscene/sprites.txt build/dreamcast/sprites/bac cssp]
 
 Layout: "SRVF", u32 count, u32 reserved, then count x {u32 fnv1a(key), u32 sector offset, u32 size} sorted by hash;
 members start on a 2048-byte sector. key = <prefix>/<path relative to --dir> ("cutscene/bg/x.csi"), which is what a
@@ -10,6 +11,9 @@ Dreamcast module's "/cd/cutscene/bg/x.csi" becomes after vfs.cpp drops "/cd/".
 PS1 colour fix-up (no runtime decoding): CSI1 pictures (and the CSI1 entries of a CSP pack) keep their 8-bit indices;
 their DS BGR555 palette is the PS1 layout already, but the PS1 GPU draws a 0x0000 texel as transparent, so a palette
 entry other than index 0 that is black gets the STP bit (0x8000), and index 0 stays 0 (transparent, as on the DS).
+--sprites: every BAC id the list names goes in as <prefix>/<id>/frames.bin + palettes.bin + atlas<N>.pt4 (PS1 linear
+4 bpp, untwiddled) or atlas<N>.pt8 (the ARGB1555 pages: a 256-entry PS1 CLUT then 8 bpp texels), the converters of
+pack_menus.py.
 """
 import struct
 import sys
@@ -54,14 +58,71 @@ def convert(name: str, data: bytes) -> bytes:
     return data
 
 
+def sprite_files(listfile: Path, bacroot: Path, prefix: str):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import pack_menus as pm  # noqa: E402
+    out = []
+    for line in listfile.read_text().splitlines():
+        sid = line.strip()
+        if not sid or sid.startswith("#"):
+            continue
+        d = bacroot / sid
+        fb = (d / "frames.bin").read_bytes()
+        out.append((f"{prefix}/{sid}/frames.bin", fb))
+        if (d / "palettes.bin").exists():
+            out.append((f"{prefix}/{sid}/palettes.bin", (d / "palettes.bin").read_bytes()))
+        npages = struct.unpack_from("<H", fb, 6)[0]
+        for pi in range(npages):
+            w, h = struct.unpack_from("<HH", fb, 16 + 4 * pi)
+            pt4 = d / f"atlas{pi}.pt4"
+            if pt4.exists():
+                out.append((f"{prefix}/{sid}/atlas{pi}.pt4", pm.untwiddle_pt4_to_linear(pt4.read_bytes(), w, h)))
+            else:
+                out.append((f"{prefix}/{sid}/atlas{pi}.pt8",
+                            pm.argb1555_to_pt8((d / f"atlas{pi}.argb1555").read_bytes(), w, h)))
+    return out
+
+
+def music_map(streams):
+    """music/xa.txt for the PS1 cutscene player: '<wav base> <XA slug>' per line. The cutscenes name their music as
+    the DC files (<music>/sNN.wav = SDAT sys sequence NN, <music>/<name>.wav for the endings); the PS1 plays the
+    MUSIC.TBL track of the same sequence, slug '<sdat>__<name>' (bgm.c entry_path)."""
+    out = []
+    for line in streams.read_text().splitlines():
+        t = line.split()
+        if len(t) < 9 or line.startswith("#"):
+            continue
+        sdat, seq, wav, name = t[0], int(t[1]), t[2], t[8]
+        slug = f"{sdat}__{name}"[:24]
+        base = wav.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        out.append(f"{base} {slug}")
+        if sdat == "sys":
+            out.append(f"s{seq:02d} {slug}")
+        if sdat == "extra_end":
+            out.append(f"extra_end {slug}")
+    return ("\n".join(out) + "\n").encode()
+
+
 def main():
     a = sys.argv[1:]
     if len(a) < 4 or a[1] != "--dir":
         raise SystemExit(__doc__)
     out, src, prefix = Path(a[0]), Path(a[2]), a[3]
     excl = set()
-    if len(a) >= 6 and a[4] == "--exclude":
-        excl = set(a[5].split(","))
+    extra = []
+    i = 4
+    while i < len(a):
+        if a[i] == "--exclude":
+            excl = set(a[i + 1].split(","))
+            i += 2
+        elif a[i] == "--music":
+            extra.append(("music/xa.txt", music_map(Path(a[i + 1]))))
+            i += 2
+        elif a[i] == "--sprites":
+            extra += sprite_files(Path(a[i + 1]), Path(a[i + 2]), a[i + 3])
+            i += 4
+        else:
+            raise SystemExit(__doc__)
     files = []
     for p in sorted(src.rglob("*")):
         if not p.is_file():
@@ -70,6 +131,7 @@ def main():
         if rel.parts[0] in excl or any(part.endswith(".dSYM") for part in rel.parts) or rel.parts[0].startswith("test"):
             continue
         files.append((f"{prefix}/{rel.as_posix()}", p))
+    files += extra
     toc = []
     seen = {}
     for key, p in files:
@@ -84,7 +146,7 @@ def main():
     body = bytearray()
     entries = []
     for h, key, p in toc:
-        data = convert(key, p.read_bytes())
+        data = p if isinstance(p, bytes) else convert(key, p.read_bytes())
         entries.append((h, pos + len(body) // 2048, len(data)))
         body += data
         body += b"\0" * ((-len(body)) % 2048)

@@ -437,6 +437,11 @@ def build_sys_srbs() -> None:
         (srb.SRC / "sys_a06.srb", srb.OUT / "SYS_A06.SRB", 146 * 1024),
         (srb.SRC / "sys_a07.srb", srb.OUT / "SYS_A07.SRB", 146 * 1024),
     ]
+    # P15 story cutscenes: the banks cs_snd_bank loads (csbank.py's sys_aNN, one SSAR each) take the same
+    # Zone+spare SPU region as SYS.SRB (the cutscene replaces the menus' bank)
+    cs_src = ROOT / "build/dreamcast/cutscene/sound"
+    for p in sorted(cs_src.glob("sys_a*.srb")):
+        jobs.append((p, srb.OUT / (p.stem.upper() + ".SRB"), 256 * 1024))
     for src, dst, cap in jobs:
         if not src.exists():
             print(f"  skip {dst.name}: missing {src}")

@@ -29,7 +29,7 @@ u32 g_cs_backdrop;
 const char *const cs_lang_suffix[6] = {"jpn", "eng", "fra", "deu", "ita", "spa"};
 
 CsQuad *cs_quad_new(void);
-CsQuad *cs_add_rect(u8 kind, CsTex *t, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1,
+CsQuad *cs_add_rect(u8 kind, CsTex *t, cs_num x0, cs_num y0, cs_num x1, cs_num y1, cs_num u0, cs_num v0, cs_num u1, cs_num v1,
                     u32 argb);
 static u16 rd16(const u8 *p) { return (u16)(p[0] | p[1] << 8); }
 static u32 rd32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
@@ -463,6 +463,7 @@ void cs_pic_free(CsPic *p) {
     memset(p, 0, sizeof(*p));
 }
 
+#if !(defined(SRUSH_PS1) && defined(__mips__))   /* PS1: ps1/render/cs_ps1.cpp (VRAM textures, 4bpp sprite pages) */
 /* ------------------------------------------------------------- textures */
 u16 cs_bgr_to_argb(u16 c) { return (u16)(0x8000 | (c & 0x1F) << 10 | (c & 0x3E0) | (c >> 10 & 0x1F)); }
 
@@ -613,6 +614,8 @@ void cs_res_free(CsRes *r) {
     free(r);
 }
 
+#endif
+
 void AnimatorSprite_Init(CsSpr *s, const CsRes *r, u16 anim, u32 flags) {
     memset(s, 0, sizeof(*s));
     s->res = r;
@@ -694,33 +697,33 @@ int AnimatorSprite_FrameBox(const CsSpr *s, s16 *l, s16 *t, s16 *r, s16 *b) {
 void AnimatorSprite_Draw(CsSpr *s) {
     const CsImage *im = spr_image(s);
     CsRes *r = (CsRes *)s->res;
-    float x, y, u0, u1, v0, v1;
+    cs_num x, y, u0, u1, v0, v1;
     u32 a;
     if (!im || (s->flags & SPR_HIDDEN) || im->page >= r->n_pages)
         return;
-    x = s->x - im->ox;
-    y = s->y - im->oy;
-    u0 = im->x;
-    u1 = im->x + im->w;
-    v0 = im->y;
-    v1 = im->y + im->h;
+    x = CSI(s->x - im->ox);
+    y = CSI(s->y - im->oy);
+    u0 = CSI(im->x);
+    u1 = CSI(im->x + im->w);
+    v0 = CSI(im->y);
+    v1 = CSI(im->y + im->h);
     if (s->flags & SPR_HFLIP) {
-        float t = u0;
-        x = s->x + im->ox - im->w;
+        cs_num t = u0;
+        x = CSI(s->x + im->ox - im->w);
         u0 = u1;
         u1 = t;
     }
     if (s->flags & SPR_VFLIP) {
-        float t = v0;
-        y = s->y + im->oy - im->h;
+        cs_num t = v0;
+        y = CSI(s->y + im->oy - im->h);
         v0 = v1;
         v1 = t;
     }
     a = s->alpha >= 16 ? 255 : (u32)s->alpha * 255 / 16;
     {
         CsQuad *q;
-        float sx0 = (x - g_cs_view.sx) * g_cs_view.scale + g_cs_view.dx;
-        float sy0 = (y - g_cs_view.sy) * g_cs_view.scale + g_cs_view.dy;
+        cs_num sx0 = CS_MUL(x - g_cs_view.sx, g_cs_view.scale) + g_cs_view.dx;
+        cs_num sy0 = CS_MUL(y - g_cs_view.sy, g_cs_view.scale) + g_cs_view.dy;
         q = cs_add_rect(CSQ_SPR, &r->tex[im->page], sx0, sy0, sx0 + im->w * g_cs_view.scale,
                         sy0 + im->h * g_cs_view.scale, u0, v0, u1, v1,
                         a << 24 | (u32)s->bright << 16 | (u32)s->bright << 8 | s->bright);
@@ -738,7 +741,7 @@ static CsQuad s_quads[QUAD_MAX];
 static int s_nquads;
 CsView g_cs_view;
 
-void cs_view_set(float sx, float sy, float scale, float dx, float dy) {
+void cs_view_set(cs_num sx, cs_num sy, cs_num scale, cs_num dx, cs_num dy) {
     g_cs_view.sx = sx;
     g_cs_view.sy = sy;
     g_cs_view.scale = scale;
@@ -746,10 +749,10 @@ void cs_view_set(float sx, float sy, float scale, float dx, float dy) {
     g_cs_view.dy = dy;
     g_cs_view.clip_x0 = 0;
     g_cs_view.clip_y0 = 0;
-    g_cs_view.clip_x1 = 640;
-    g_cs_view.clip_y1 = 480;
+    g_cs_view.clip_x1 = CSI(640);
+    g_cs_view.clip_y1 = CSI(480);
 }
-void cs_view_full(void) { cs_view_set(0, 0, 2.5f, 0, 0); }
+void cs_view_full(void) { cs_view_set(0, 0, CSN(2.5), 0, 0); }
 void cs_quads_reset(void) { s_nquads = 0; }
 int cs_quad_count(void) { return s_nquads; }
 const CsQuad *cs_quads(void) { return s_quads; }
@@ -764,14 +767,14 @@ CsQuad *cs_quad_new(void) {
 }
 
 /* clipped axis-aligned rectangle (screen px) */
-CsQuad *cs_add_rect(u8 kind, CsTex *t, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1,
+CsQuad *cs_add_rect(u8 kind, CsTex *t, cs_num x0, cs_num y0, cs_num x1, cs_num y1, cs_num u0, cs_num v0, cs_num u1, cs_num v1,
                     u32 argb) {
     CsQuad *q;
-    float du = (x1 > x0) ? (u1 - u0) / (x1 - x0) : 0, dv = (y1 > y0) ? (v1 - v0) / (y1 - y0) : 0;
-    if (x0 < g_cs_view.clip_x0) { u0 += (g_cs_view.clip_x0 - x0) * du; x0 = g_cs_view.clip_x0; }
-    if (y0 < g_cs_view.clip_y0) { v0 += (g_cs_view.clip_y0 - y0) * dv; y0 = g_cs_view.clip_y0; }
-    if (x1 > g_cs_view.clip_x1) { u1 -= (x1 - g_cs_view.clip_x1) * du; x1 = g_cs_view.clip_x1; }
-    if (y1 > g_cs_view.clip_y1) { v1 -= (y1 - g_cs_view.clip_y1) * dv; y1 = g_cs_view.clip_y1; }
+    const cs_num qw = x1 - x0, qh = y1 - y0, du = u1 - u0, dv = v1 - v0;   /* texels per px = du / qw */
+    if (x0 < g_cs_view.clip_x0) { u0 += CS_MULDIV(g_cs_view.clip_x0 - x0, du, qw); x0 = g_cs_view.clip_x0; }
+    if (y0 < g_cs_view.clip_y0) { v0 += CS_MULDIV(g_cs_view.clip_y0 - y0, dv, qh); y0 = g_cs_view.clip_y0; }
+    if (x1 > g_cs_view.clip_x1) { u1 -= CS_MULDIV(x1 - g_cs_view.clip_x1, du, qw); x1 = g_cs_view.clip_x1; }
+    if (y1 > g_cs_view.clip_y1) { v1 -= CS_MULDIV(y1 - g_cs_view.clip_y1, dv, qh); y1 = g_cs_view.clip_y1; }
     if (x1 <= x0 || y1 <= y0)
         return NULL;
     q = cs_quad_new();
@@ -787,21 +790,50 @@ CsQuad *cs_add_rect(u8 kind, CsTex *t, float x0, float y0, float x1, float y1, f
     return q;
 }
 
-void cs_quad_tex(CsTex *t, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 argb) {
-    float x0 = (x - g_cs_view.sx) * g_cs_view.scale + g_cs_view.dx, y0 = (y - g_cs_view.sy) * g_cs_view.scale + g_cs_view.dy;
+void cs_quad_tex(CsTex *t, cs_num x, cs_num y, cs_num w, cs_num h, cs_num u0, cs_num v0, cs_num u1, cs_num v1, u32 argb) {
+    cs_num x0 = CS_MUL(x - g_cs_view.sx, g_cs_view.scale) + g_cs_view.dx;
+    cs_num y0 = CS_MUL(y - g_cs_view.sy, g_cs_view.scale) + g_cs_view.dy;
     if (!t || !t->argb)
         return;
-    cs_add_rect(CSQ_TEX, t, x0, y0, x0 + w * g_cs_view.scale, y0 + h * g_cs_view.scale, u0, v0, u1, v1, argb);
+    cs_add_rect(CSQ_TEX, t, x0, y0, x0 + CS_MUL(w, g_cs_view.scale), y0 + CS_MUL(h, g_cs_view.scale), u0, v0, u1, v1, argb);
 }
 
-void cs_quad_flat(float x, float y, float w, float h, u32 argb) {
-    float x0 = (x - g_cs_view.sx) * g_cs_view.scale + g_cs_view.dx, y0 = (y - g_cs_view.sy) * g_cs_view.scale + g_cs_view.dy;
-    cs_add_rect(CSQ_FLAT, NULL, x0, y0, x0 + w * g_cs_view.scale, y0 + h * g_cs_view.scale, 0, 0, 0, 0, argb);
+void cs_quad_flat(cs_num x, cs_num y, cs_num w, cs_num h, u32 argb) {
+    cs_num x0 = CS_MUL(x - g_cs_view.sx, g_cs_view.scale) + g_cs_view.dx;
+    cs_num y0 = CS_MUL(y - g_cs_view.sy, g_cs_view.scale) + g_cs_view.dy;
+    cs_add_rect(CSQ_FLAT, NULL, x0, y0, x0 + CS_MUL(w, g_cs_view.scale), y0 + CS_MUL(h, g_cs_view.scale), 0, 0, 0, 0, argb);
 }
 
 /* G2_SetBGxAffine(mtx, cx, cy, x1, y1): texel = M * (screen + (x1,y1) - c) + c.
  * The quad covers the texture rectangle; its corners go through M^-1. */
 void cs_quad_affine(CsTex *t, const s32 m[4], s32 cx, s32 cy, s32 ofsx, s32 ofsy, u32 argb) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    /* integer twin: M^-1 in 1.12 (det in 1.12), the corners in Q4 */
+    s32 det = (s32)(((s64)m[0] * m[3] - (s64)m[1] * m[2]) >> 12), ia, ib, ic, id;
+    CsQuad *q;
+    int k;
+    if (!t || !t->argb || det == 0)
+        return;
+    ia = (s32)(((s64)m[3] << 12) / det);
+    ib = (s32)(((s64)-m[1] << 12) / det);
+    ic = (s32)(((s64)-m[2] << 12) / det);
+    id = (s32)(((s64)m[0] << 12) / det);
+    q = cs_quad_new();
+    if (!q)
+        return;
+    q->kind = CSQ_TEX;
+    q->tex = t;
+    q->argb = argb;
+    for (k = 0; k < 4; k++) {
+        s32 tu = (k & 1) ? t->w : 0, tv = (k & 2) ? t->h : 0;
+        cs_num px = (cs_num)(((s64)ia * (tu - cx) + (s64)ib * (tv - cy)) >> 8) + CSI(cx - ofsx);
+        cs_num py = (cs_num)(((s64)ic * (tu - cx) + (s64)id * (tv - cy)) >> 8) + CSI(cy - ofsy);
+        q->x[k] = CS_MUL(px - g_cs_view.sx, g_cs_view.scale) + g_cs_view.dx;
+        q->y[k] = CS_MUL(py - g_cs_view.sy, g_cs_view.scale) + g_cs_view.dy;
+        q->u[k] = CSI(tu);
+        q->v[k] = CSI(tv);
+    }
+#else
     float a = m[0] / 4096.0f, b = m[1] / 4096.0f, c = m[2] / 4096.0f, d = m[3] / 4096.0f;
     float det = a * d - b * c, ia, ib, ic, id;
     static const float cu[4] = {0, 1, 0, 1}, cv[4] = {0, 0, 1, 1};
@@ -828,6 +860,7 @@ void cs_quad_affine(CsTex *t, const s32 m[4], s32 cx, s32 cy, s32 ofsx, s32 ofsy
         q->u[k] = tu;
         q->v[k] = tv;
     }
+#endif
 }
 
 /* ------------------------------------------------- BrightnessFade (DS task 0x3e00) */

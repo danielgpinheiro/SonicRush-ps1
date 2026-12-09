@@ -14,6 +14,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "cs_internal.h"
 
 static char s_return_bank[16];
@@ -131,8 +132,47 @@ void cs_snd_bank(int ssar) {
     s_bank_ssar = ssar;
     cs_log("snd bank %s", name);
 }
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* PS1: the music is XA (MUSIC.TBL); <music>/xa.txt (pack_vfs.py --music) maps the DC file's base name to the
+ * track slug of the same sequence. Returns path unchanged when there is no entry. */
+static const char *ps1_music_slug(const char *path, char *out, int n) {
+    char p2[160];
+    const char *base = strrchr(path, '/');
+    char *t, *p;
+    uint32_t sz;
+    size_t bl;
+    base = base ? base + 1 : path;
+    for (bl = 0; base[bl] && base[bl] != '.'; bl++) {
+    }
+    snprintf(p2, sizeof(p2), "%s/xa.txt", g_cs_music_dir);
+    t = (char *)cs_load_file(p2, &sz);
+    if (!t)
+        return path;
+    t = (char *)realloc(t, sz + 1);
+    t[sz] = 0;
+    for (p = t; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL) {
+        if (strncmp(p, base, bl) == 0 && p[bl] == ' ') {
+            size_t k = 0;
+            while (p[bl + 1 + k] && p[bl + 1 + k] != '\r' && p[bl + 1 + k] != '\n')
+                k++;
+            if ((int)k >= n)
+                k = (size_t)n - 1;
+            memcpy(out, p + bl + 1, k);
+            out[k] = 0;
+            free(t);
+            return out;
+        }
+    }
+    free(t);
+    return path;
+}
+#define CS_MUSIC_PATH(path, buf) ps1_music_slug(path, buf, (int)sizeof(buf))
+#else
+#define CS_MUSIC_PATH(path, buf) (path)
+#endif
 static void play_wav(const char *path, const char *key, int keyn) {
     char p2[160];
+    char slug[32];
     uint32_t ls = 0, le = 0, sz;
     char *t, *p;
     snprintf(p2, sizeof(p2), "%s/sys.txt", g_cs_music_dir);
@@ -151,7 +191,7 @@ static void play_wav(const char *path, const char *key, int keyn) {
     }
     free(t);
     (void)key;
-    if (audio_music_play(path, ls, le) != 0)
+    if (audio_music_play(CS_MUSIC_PATH(path, slug), ls, le) != 0)
         printf("cutscene: music %s FAILED\n", path);
 }
 void cs_bgm_play(int seq) {
@@ -170,8 +210,11 @@ void cs_bgm_play_file(const char *name, int loop) {
     s_bgm_on = 1;
     snprintf(path, sizeof(path), "%s/%s.wav", g_cs_music_dir, name);
     cs_log("bgm %s", path);
-    if (audio_music_play(path, 0, 0) != 0)
-        printf("cutscene: music %s FAILED\n", path);
+    {
+        char slug[32];
+        if (audio_music_play(CS_MUSIC_PATH(path, slug), 0, 0) != 0)
+            printf("cutscene: music %s FAILED\n", path);
+    }
     (void)loop;
 }
 static void bgm_stop_now(void) {

@@ -37,6 +37,36 @@ typedef s32 fx32;
 #endif
 typedef int BOOL;
 
+/* Screen / texel numbers of the 2D draw list (CsQuad, CsView): float on the Dreamcast; Q4 fixed point on the PS1
+ * (R3000, no FPU: zero float ops, docs/ports/sonic-rush/execution/p15-cutscenes.md D15-8). CSN() takes a constant,
+ * CSI() an integer. */
+#if defined(SRUSH_PS1) && defined(__mips__)
+#include "platform/vfs.h"
+/* the cutscene's allocations come from its own heap in the Pack + Pool arenas (ps1/render/cs_ps1.cpp) */
+#include <stdlib.h>
+void *ps1_cs_malloc(size_t n);
+void *ps1_cs_calloc(size_t n, size_t sz);
+void ps1_cs_free(void *p);
+void *ps1_cs_realloc(void *p, size_t n);
+#define malloc ps1_cs_malloc
+#define realloc ps1_cs_realloc
+#define calloc ps1_cs_calloc
+#define free ps1_cs_free
+typedef int32_t cs_num;
+#define CSN(x) ((cs_num)((x) * 16))
+#define CSI(i) ((cs_num)(i) * 16)
+#define CS_INT(a) ((int)(a) >> 4)
+#define CS_MUL(a, b) ((cs_num)(((int32_t)(a) * (int32_t)(b)) >> 4))
+#define CS_MULDIV(a, b, c) ((c) ? (cs_num)(((int64_t)(a) * (b)) / (c)) : 0)   /* a * b / c */
+#else
+typedef float cs_num;
+#define CSN(x) ((float)(x))
+#define CSI(i) ((float)(i))
+#define CS_INT(a) ((int)(a))
+#define CS_MUL(a, b) ((a) * (b))
+#define CS_MULDIV(a, b, c) ((c) != 0 ? (a) * (b) / (c) : 0)
+#endif
+
 #define FX_Mul(a, b) ((s32)(((s64)(a) * (b) + 0x800) >> 12))
 static inline s32 FX_Div(s32 a, s32 b) { return b ? (s32)(((s64)a << 12) / b) : 0; }
 
@@ -149,21 +179,21 @@ typedef struct {
     u8 kind, page;
     CsTex *tex;
     CsRes *res;
-    float x[4], y[4], u[4], v[4];   /* screen px (640x480), texels */
+    cs_num x[4], y[4], u[4], v[4];  /* screen px (640x480), texels */
     u32 argb;
     u16 image;                      /* CSQ_SPR: image index (its palette) */
 } CsQuad;
 /* current view: DS pixel -> screen px = (p - src) * scale + dst */
-typedef struct { float sx, sy, scale, dx, dy; float clip_x0, clip_y0, clip_x1, clip_y1; } CsView;
+typedef struct { cs_num sx, sy, scale, dx, dy; cs_num clip_x0, clip_y0, clip_x1, clip_y1; } CsView;
 extern CsView g_cs_view;
 void cs_view_full(void);                       /* 256x192 at x2.5 = 640x480 */
-void cs_view_set(float sx, float sy, float scale, float dx, float dy);
+void cs_view_set(cs_num sx, cs_num sy, cs_num scale, cs_num dx, cs_num dy);
 void cs_quads_reset(void);
 int cs_quad_count(void);
 const CsQuad *cs_quads(void);
 /* DS-space rectangle through the view (clipped to the view's clip rect) */
-void cs_quad_tex(CsTex *t, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 argb);
-void cs_quad_flat(float x, float y, float w, float h, u32 argb);
+void cs_quad_tex(CsTex *t, cs_num x, cs_num y, cs_num w, cs_num h, cs_num u0, cs_num v0, cs_num u1, cs_num v1, u32 argb);
+void cs_quad_flat(cs_num x, cs_num y, cs_num w, cs_num h, u32 argb);
 /* affine BG: the DS mapping screen -> texture: tex = m * (scr - center) + center + ofs
  * (G2_SetBGxAffine), drawn as one quad over the texture's extent */
 void cs_quad_affine(CsTex *t, const s32 m[4], s32 cx, s32 cy, s32 ofsx, s32 ofsy, u32 argb);

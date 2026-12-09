@@ -126,5 +126,18 @@ SECTIONS {
             . = ALIGN(4);
             __sru_menusovl_end = .;
         }
+        .cutsceneovl {
+            __sru_cutsceneovl_start = .;
+            *cs_ps1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs_pending.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *vfs.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs_core.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs_main.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs_script.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs_talk.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs_sound.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_cutsceneovl_end = .;
+        }
     }
 }

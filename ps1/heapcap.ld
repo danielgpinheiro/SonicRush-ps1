@@ -12,3 +12,4 @@ ASSERT(__sru_boss7ovl_end <= __sru_overlay_slot + 256K, "boss7 overlay exceeds t
 ASSERT(__sru_bossfovl_end <= __sru_overlay_slot + 256K, "bossf overlay exceeds the 256 KiB slot");
 ASSERT(__sru_bossexovl_end <= __sru_overlay_slot + 256K, "bossex overlay exceeds the 256 KiB slot");
 ASSERT(__sru_menusovl_end <= __sru_overlay_slot + 256K, "menus overlay exceeds the 256 KiB slot");
+ASSERT(__sru_cutsceneovl_end <= __sru_overlay_slot + 256K, "cutscene overlay exceeds the 256 KiB slot");
