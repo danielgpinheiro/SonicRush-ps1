@@ -140,6 +140,7 @@ uint32_t s_mndataLba = 0;
 const uint8_t *s_toc = nullptr;
 uint32_t s_tocCount = 0;
 bool s_needXaResume = false;
+MenuRequest s_exitReq; /* menus_stage_exit's request, served by the first opsRunFrame */
 
 uint32_t fnv1aLower(const char *s) {
     uint32_t h = 2166136261u;
@@ -892,14 +893,22 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, uint32_t mndataLba, const u
 #endif
 
     if (menus_init() != 0) return false;
+    s_exitReq.kind = MENU_REQ_NONE;
     if (resumeFromStage) {
-        menus_stage_exit(exitHow, score, lives, emeralds, time);
+        /* the original goes straight on from some exits (act 1 -> act 2, retry, next boss...): keep that request
+         * for the first menu frame instead of dropping it (it left the game on a blank SegaLogo state, RV-51) */
+        s_exitReq = menus_stage_exit(exitHow, score, lives, emeralds, time);
     }
     return true;
 }
 
 MenuRequest opsRunFrame(const InputState *in) {
     s_needXaResume = false;
+    if (s_exitReq.kind != MENU_REQ_NONE) {
+        const MenuRequest r = s_exitReq;
+        s_exitReq.kind = MENU_REQ_NONE;
+        return r;
+    }
     MenuRequest req = menus_run_frame(in);
 #if SR_AUDIO
     if (s_needXaResume && req.kind == MENU_REQ_NONE && PS1XaPaused()) {

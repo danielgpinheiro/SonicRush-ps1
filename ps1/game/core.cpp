@@ -202,6 +202,9 @@ uint32_t mapPs1ToInputState(uint32_t pad) {
 static bool s_isBoss, s_isExtraBoss, s_bossStarted;
 static bool s_hasMenusDisc = false, s_inMenus = false, s_inDemoMode = false;
 static DemoInfo s_demoInfo; /* the running attract demo (demo_start) */
+#if SR_DEBUG_OVERLAY || SR_TEST
+static bool s_dbgAutoClearArmed = true; /* SRDEBUG autoclear: once per stage (re-armed by startStageInternal) */
+#endif
 static bool s_audioInited = false, s_saveBackendInited = false, s_ramSaveWritten = false;
 static bool s_soakMode = false;
 static uint32_t s_soakBaseHeap = 0, s_soakBaseSpu = 0, s_soakStepTick = 0;
@@ -625,6 +628,9 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     s_inMenus = false;
     s_inDemoMode = isDemo;
     s_demoTicks = 0;
+#if SR_DEBUG_OVERLAY || SR_TEST
+    s_dbgAutoClearArmed = true;
+#endif
     g_srMenusActive = 0;
     s_goalHeld = -1;
     s_screenFlash = 0;
@@ -1383,6 +1389,13 @@ void coreTick(uint32_t padButtons) {
         }
         s_prevSelect = selNow;
         MenuRequest req = g_ps1MenusOps->runFrame(&in);
+        if (req.kind != MENU_REQ_NONE && req.kind != MENU_REQ_STAGE && req.kind != MENU_REQ_DEMO) {
+            static int s_lastLogged = -1;
+            if (s_lastLogged != (int)req.kind) {
+                s_lastLogged = (int)req.kind;
+                printf("SRUSH menus: request %d (%s) not handled yet\n", (int)req.kind, req.scene ? req.scene : "-");
+            }
+        }
         s_menuLang = g_ps1MenusOps->getLanguage();
 #if SR_AUDIO
         sound_update();
@@ -1557,8 +1570,8 @@ void coreTick(uint32_t padButtons) {
         if (s_isBoss) boss_update(&s_player);
         if (s_hasObj) camera_frame_end();
 #if SR_DEBUG_OVERLAY || SR_TEST
-        if (s_dbgAutoClear > 0 && s_hasUi && !ui_titlecard_active() && (int32_t)g_dcp_world.frame == s_dbgAutoClear) {
-            s_dbgAutoClear = -1;
+        if (s_dbgAutoClear > 0 && s_dbgAutoClearArmed && !s_inDemoMode && s_hasUi && !ui_titlecard_active() && (int32_t)g_dcp_world.frame == s_dbgAutoClear) {
+            s_dbgAutoClearArmed = false;
             if (s_isBoss) bossClearedHook(nullptr);
             else if (g_obj_hooks.stage_exit) g_obj_hooks.stage_exit(g_obj_hooks.ctx, OBJ_EXIT_CLEAR_DEMO);
         }
