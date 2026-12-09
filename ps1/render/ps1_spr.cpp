@@ -90,7 +90,7 @@ const SprResRec *findRes(const char *id) {
 
 /* Emit a textured quad (POLY_FT4, supports arbitrary H/V flip, scale, semi-transparency, color mod). */
 void emitQuadFT4(int otZ, int x0, int y0, int x1, int y1, unsigned pg, unsigned cl,
-                 uint32_t u0, uint32_t v0, uint32_t u1, uint32_t v1, uint32_t bgr, bool semi) {
+                 uint32_t u0, uint32_t v0, uint32_t u1, uint32_t v1, uint32_t bgr, bool semi, unsigned abr = 0) {
     if (x1 <= 0 || x0 >= 320 || y1 <= 0 || y0 >= 240) return;
     if (otZ < 1) otZ = 1;
     else if (otZ > 1020) otZ = 1020;
@@ -98,7 +98,7 @@ void emitQuadFT4(int otZ, int x0, int y0, int x1, int y1, unsigned pg, unsigned 
     if (!p) return;
     const uint32_t cmd = semi ? 0x2E000000u : 0x2C000000u;
     const uint32_t clutHi = clutAttr(cl) << 16;
-    const uint32_t pageHi = (pageAttr(pg) | (semi ? (0u << 5) : 0u)) << 16;
+    const uint32_t pageHi = (pageAttr(pg) | (semi ? ((abr & 3u) << 5) : 0u)) << 16;
     p[0] = cmd | (bgr & 0x00ffffffu);
     p[1] = xy(x0, y0); p[2] = clutHi | uv(u0, v0);
     p[3] = xy(x1, y0); p[4] = pageHi | uv(u1, v0);
@@ -128,12 +128,15 @@ void emitQuadFT4Free(int otZ, const int xs[4], const int ys[4], unsigned pg, uns
     p[7] = xy(xs[2], ys[2]); p[8] = uv(u1, v1);
 }
 
-void emitTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi) {
+/* abr: the PS1 blend of a semi-transparent tile (0 B/2+F/2, 1 B+F, 2 B-F, 3 B+F/4), set by its own E1 word (a flat
+ * rectangle takes the draw mode's ABR; the page base stays the BG char page the stage's tiles use). */
+void emitTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi, unsigned abr = 0) {
     if (w <= 0 || h <= 0 || x + w <= 0 || x >= 320 || y + h <= 0 || y >= 240) return;
     if (otZ < 1) otZ = 1;
     else if (otZ > 1020) otZ = 1020;
-    uint32_t *p = chainPrim(3, otZ);
+    uint32_t *p = chainPrim(semi ? 4 : 3, otZ);
     if (!p) return;
+    if (semi) *p++ = 0xE1000007u | ((abr & 3u) << 5);
     p[0] = (semi ? 0x62000000u : 0x60000000u) | (bgr & 0x00ffffffu);
     p[1] = xy(x, y);
     p[2] = ((uint32_t)(uint16_t)h << 16) | (uint32_t)(uint16_t)w;
@@ -650,8 +653,21 @@ void ps1SprDrawByName(const char *bacId, int imgIdx, int scrX, int scrY, int ox,
     emitQuadFT4(otZ, x0, y0, x0 + w, y0 + h, ir.page, ir.clutIdx, u0, (uint32_t)ir.v, u1, vMax, bgr, semi);
 }
 
-void ps1SprTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi) {
-    emitTileFlat(otZ, x, y, w, h, bgr, semi);
+/* DS master brightness mag/16 toward white (up) or black (down): additive / subtractive grey of mag*16, the
+ * nearest PS1 blends (the old B/2+F/2 grey darkened a white fade and halved every black step, RV-23) */
+void ps1SprMasterBright(int otZ, int16_t br) {
+    if (br == 0) return;
+    const uint32_t mag = (uint32_t)(br < 0 ? -br : br);
+    if (mag >= 16) {
+        emitTileFlat(otZ, 0, 0, 320, 240, br > 0 ? 0xffffffu : 0x000000u, false);
+    } else {
+        const uint32_t v = mag * 16u;
+        emitTileFlat(otZ, 0, 0, 320, 240, (v << 16) | (v << 8) | v, true, br > 0 ? 1u : 2u);
+    }
+}
+
+void ps1SprTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi, unsigned abr) {
+    emitTileFlat(otZ, x, y, w, h, bgr, semi, abr);
 }
 
 void ps1UiDraw(int screenFlash) {
@@ -679,14 +695,18 @@ void ps1UiDraw(int screenFlash) {
         const int h  = (int)q->h;
         const uint32_t alpha = (q->argb >> 24) & 0xffu;
         if (alpha < 8) continue;
-        const bool semi = alpha < 230;
-        const uint32_t r = (q->argb >> 16) & 0xffu;
-        const uint32_t g = (q->argb >> 8) & 0xffu;
-        const uint32_t b = q->argb & 0xffu;
+        /* DC alpha a/255 -> nearest PS1 blend: >= 0xd8 opaque, >= 0x60 B/2+F/2, below that B + aF (additive with the
+         * colour premultiplied by a: exact for small a, no darkening of the scene behind) */
+        const bool semi = alpha < 0xd8;
+        const unsigned abr = alpha >= 0x60 ? 0u : 1u;
+        const uint32_t pm = (semi && abr == 1) ? alpha : 255u;
+        const uint32_t r = (((q->argb >> 16) & 0xffu) * pm) / 255u;
+        const uint32_t g = (((q->argb >> 8) & 0xffu) * pm) / 255u;
+        const uint32_t b = ((q->argb & 0xffu) * pm) / 255u;
 
         if (q->tex < 0) {
             const uint32_t bgr = (b << 16) | (g << 8) | r;
-            emitTileFlat(otZ, x0, y0, w, h, bgr, semi);
+            emitTileFlat(otZ, x0, y0, w, h, bgr, semi, abr);
             continue;
         }
         if (q->tex == UI_TEX_FACE || q->tex >= UI_RES_COUNT) continue;
@@ -721,25 +741,16 @@ void ps1UiDraw(int screenFlash) {
         /* PS1 GPU modulation: 0x80 = 1.0x brightness */
         const uint32_t mr = (r >> 1), mg = (g >> 1), mb = (b >> 1);
         const uint32_t mod = (q->variant == UI_VAR_DIM) ? 0x404040u : ((mb << 16) | (mg << 8) | mr);
-        emitQuadFT4(otZ, x0, y0, x0 + w, y0 + h, ir.page, cl, u0, v0, u1, v1, mod, semi);
+        emitQuadFT4(otZ, x0, y0, x0 + w, y0 + h, ir.page, cl, u0, v0, u1, v1, mod, semi, abr);
     }
 
     /* Master brightness fade (white/black overlay during Title Card GO! flash & fades) */
-    const s16 br = g_ui_bright_main;
-    if (br != 0) {
-        const uint32_t mag = (uint32_t)(br < 0 ? -br : br);
-        if (mag >= 14) {
-            emitTileFlat(1, 0, 0, 320, 240, br > 0 ? 0xffffffu : 0x000000u, false);
-        } else {
-            const uint32_t v = (mag * 16u) > 255u ? 255u : (mag * 16u);
-            emitTileFlat(1, 0, 0, 320, 240, br > 0 ? ((v << 16) | (v << 8) | v) : 0x000000u, true);
-        }
-    }
+    ps1SprMasterBright(1, g_ui_bright_main);
 
     /* Screen flash (OBJ_FX_SCREEN_FLASH: mine / Kuragen bomb white flash fading over 16 frames) */
     if (screenFlash > 0) {
         const uint32_t v = (uint32_t)(screenFlash > 16 ? 16 : screenFlash) * 15u;
-        emitTileFlat(2, 0, 0, 320, 240, (v << 16) | (v << 8) | v, true);
+        emitTileFlat(2, 0, 0, 320, 240, (v << 16) | (v << 8) | v, true, 1u); /* DC: white at alpha v: additive */
     }
 }
 

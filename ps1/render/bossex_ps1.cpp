@@ -467,16 +467,7 @@ void ex_draw_frame(int list) {
     }
 
     /* 5. Master brightness fade overlay (white/black flash) */
-    const s16 br = g_ex.bright_main;
-    if (br != 0) {
-        const uint32_t mag = (uint32_t)(br < 0 ? -br : br);
-        if (mag >= 14) {
-            sr::ps1SprTileFlat(1, 0, 0, 320, 240, br > 0 ? 0xffffffu : 0x000000u, false);
-        } else {
-            const uint32_t v = (mag * 16u) > 255u ? 255u : (mag * 16u);
-            sr::ps1SprTileFlat(1, 0, 0, 320, 240, br > 0 ? ((v << 16) | (v << 8) | v) : 0x000000u, true);
-        }
-    }
+    sr::ps1SprMasterBright(1, g_ex.bright_main);
 }
 
 }  // extern "C"

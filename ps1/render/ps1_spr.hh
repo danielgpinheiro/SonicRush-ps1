@@ -27,7 +27,9 @@ void ps1SprDrawByName(const char *bacId, int imgIdx, int scrX, int scrY, int ox,
                       int32_t scaleXQ12, int32_t scaleYQ12, int otZ, bool hflip, bool semi, uint32_t bgr);
 
 /* Draw a flat or semi-transparent screen-space tile (used by Extra Boss brightness fades). */
-void ps1SprTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi);
+void ps1SprTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi, unsigned abr = 0);
+/* DS master brightness (-16..16) as a full-screen additive (white) / subtractive (black) tile in bucket otZ */
+void ps1SprMasterBright(int otZ, int16_t br);
 
 /* Draw all sorted Dreamcast UI quads (+ optional screen flash frames 0..16). */
 void ps1UiDraw(int screenFlash = 0);
