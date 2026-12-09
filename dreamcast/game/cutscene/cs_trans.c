@@ -120,9 +120,11 @@ static void inst_init(CsInst *in, CsModel *m) {
 }
 static void anim_step(CsInst *in) {
     in->frame += CSF(1);
-    if (in->jnt && in->jnt->set.hdr && in->jnt_idx >= 0 && in->jnt_idx < in->jnt->set.hdr->num_anims &&
-        in->frame >= in->jnt->set.anims[in->jnt_idx].num_frames)
-        in->frame = 0;
+    {
+        const int nf = cs_anim_frames(in->jnt, in->jnt_idx);
+        if (nf > 0 && CSF_INT(in->frame) >= nf)
+            in->frame = 0;
+    }
 }
 static void rot_xy(CsInst *in, u16 ax, u16 ay) {
     /* MTX_RotX33 * MTX_RotY33 (DS row layout) */
@@ -491,6 +493,11 @@ void TransformDemo_Start(void) {
         return;
     w->kind = id[gTransformDemoId * 2];
     w->mode = id[gTransformDemoId * 2 + 1];
+    {
+        char pack[16];   /* PS1: the demo's 3D pack (pack_cs3d.py); nothing on the DC */
+        snprintf(pack, sizeof(pack), "TR%d.PAK", gTransformDemoId);
+        cs3d_scene(pack);
+    }
     w->fn = TransformDemo_State_Init;
     if (!g_cs_story.stage_new)
         w->flags |= 0x100;

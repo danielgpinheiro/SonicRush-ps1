@@ -64,6 +64,12 @@ void sr::chainEnableBossDoubleBuf(uint32_t *buf1, unsigned words) {
     }
 }
 
+void sr::chainEnableBigSingle() {
+    /* the built-in pair as one arena for both frames (submitted at once, chainIsSingleBuf): no RAM, the GPU's draw of
+     * a frame no longer overlaps the next frame's build */
+    if (kChainBufs > 1) chainSetExternalArena(&s_arenaBuf[0][0], &s_arenaBuf[0][0], kChainBufs * kArenaWords);
+}
+
 bool sr::chainIsSingleBuf() {
     return (kChainBufs <= 1) || (s_extArena[0] != nullptr && s_extArena[0] == s_extArena[1]);
 }

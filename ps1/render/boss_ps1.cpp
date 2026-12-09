@@ -524,6 +524,113 @@ static bool tryPackGte(uint32_t dst[8], const int32_t mv[12], unsigned shift, in
 
 /* C++ fallback face emitter (handles translucent STP, untextured flat polys, non-default zScaleBits / skybox). */
 __attribute__((optimize("O2")))
+/* Sky faces too large for the GPU (a vertex behind the near limit, or outside the 11-bit / 1023x511 limits):
+ * split in model space at the edge midpoints, each new vertex through GTE RTPS with the limb's matrix still
+ * loaded, until the pieces fit (depth 5 = up to 1024 pieces of one face). Sky only: a dome around the camera has
+ * faces that cross the view's side planes; other models are small enough that a drop is one face at the edge. */
+struct SkyV { int16_t x, y, z; uint8_t u, v; int32_t sxy, sz, vz; };
+static inline void skyProject(SkyV &a) {
+    write<Register::VXY0, Unsafe>((uint32_t)(uint16_t)a.x | ((uint32_t)(uint16_t)a.y << 16));
+    write<Register::VZ0, Safe>((uint32_t)(uint16_t)a.z);
+    Kernels::rtps();
+    a.sxy = (int32_t)readRaw<Register::SXY2>();
+    a.sz = (int32_t)readRaw<Register::SZ3>();
+    a.vz = (int32_t)readRaw<Register::MAC3>();
+}
+static inline SkyV skyMid(const SkyV &a, const SkyV &b) {
+    SkyV m;
+    m.x = (int16_t)((a.x + b.x) >> 1); m.y = (int16_t)((a.y + b.y) >> 1); m.z = (int16_t)((a.z + b.z) >> 1);
+    m.u = (uint8_t)((a.u + b.u + 1) >> 1); m.v = (uint8_t)((a.v + b.v + 1) >> 1);
+    skyProject(m);
+    return m;
+}
+static int skyTri(const SkyV &a, const SkyV &b, const SkyV &c, int depth, uint32_t cmd, bool untextured,
+                  uint32_t pageHi, uint32_t clutHi) {
+    const int minSz = 2;
+    const bool front = a.sz >= minSz && b.sz >= minSz && c.sz >= minSz;
+    if (a.sz < minSz && b.sz < minSz && c.sz < minSz) return 0;   /* wholly behind */
+    const int16_t x0 = (int16_t)(a.sxy & 0xFFFF), y0 = (int16_t)(a.sxy >> 16);
+    const int16_t x1 = (int16_t)(b.sxy & 0xFFFF), y1 = (int16_t)(b.sxy >> 16);
+    const int16_t x2 = (int16_t)(c.sxy & 0xFFFF), y2 = (int16_t)(c.sxy >> 16);
+    int16_t minX = x0, maxX = x0, minY = y0, maxY = y0;
+    if (x1 < minX) minX = x1; if (x1 > maxX) maxX = x1; if (y1 < minY) minY = y1; if (y1 > maxY) maxY = y1;
+    if (x2 < minX) minX = x2; if (x2 > maxX) maxX = x2; if (y2 < minY) minY = y2; if (y2 > maxY) maxY = y2;
+    if (front) {
+        if (maxX < 0 || minX >= 320 || maxY < 0 || minY >= 240) return 0;
+        const bool fits = minX >= -1020 && maxX <= 1020 && minY >= -510 && maxY <= 510 &&
+                          (int)maxX - (int)minX < 1020 && (int)maxY - (int)minY < 508;
+        if (fits) {
+            const int32_t avg = ((a.sz + b.sz + c.sz) * 1365) >> 12;
+            int otz = 900 + (avg >> 7);
+            if (otz < 900) otz = 900;
+            if (otz > 990) otz = 990;
+            uint32_t *p = chainPrim(untextured ? 4 : 7, otz);
+            if (!p) return 0;
+            if (untextured) {
+                p[0] = cmd; p[1] = (uint32_t)a.sxy; p[2] = (uint32_t)b.sxy; p[3] = (uint32_t)c.sxy;
+            } else {
+                p[0] = cmd;
+                p[1] = (uint32_t)a.sxy; p[2] = (uint32_t)(a.u | a.v << 8) | clutHi;
+                p[3] = (uint32_t)b.sxy; p[4] = (uint32_t)(b.u | b.v << 8) | pageHi;
+                p[5] = (uint32_t)c.sxy; p[6] = (uint32_t)(c.u | c.v << 8);
+            }
+            return 1;
+        }
+    }
+    if (depth <= 0) return 0;
+    const SkyV ab = skyMid(a, b), bc = skyMid(b, c), ca = skyMid(c, a);
+    return skyTri(a, ab, ca, depth - 1, cmd, untextured, pageHi, clutHi) +
+           skyTri(ab, b, bc, depth - 1, cmd, untextured, pageHi, clutHi) +
+           skyTri(ca, bc, c, depth - 1, cmd, untextured, pageHi, clutHi) +
+           skyTri(ab, bc, ca, depth - 1, cmd, untextured, pageHi, clutHi);
+}
+static SkyV skyVert(const uint8_t *verts, unsigned i) {
+    const uint8_t *v = verts + i * 20;
+    SkyV r;
+    r.x = (int16_t)le16(v + 0); r.y = (int16_t)le16(v + 2); r.z = (int16_t)le16(v + 4);
+    r.u = v[14]; r.v = v[15];
+    skyProject(r);
+    return r;
+}
+
+/* the near-plane clip (view z >= kSkyNear, Sutherland-Hodgman in model space, the new vertices through RTPS),
+ * then the pieces in front that still overflow the GPU's limits split by skyTri (depth 3) */
+constexpr int32_t kSkyNear = 16;
+static SkyV skyLerpNear(const SkyV &a, const SkyV &b) {
+    const int32_t t = (int32_t)(((int64_t)(kSkyNear - a.vz) << 12) / (b.vz - a.vz));
+    SkyV m;
+    m.x = (int16_t)(a.x + (((b.x - a.x) * t) >> 12));
+    m.y = (int16_t)(a.y + (((b.y - a.y) * t) >> 12));
+    m.z = (int16_t)(a.z + (((b.z - a.z) * t) >> 12));
+    m.u = (uint8_t)(a.u + (((b.u - a.u) * t) >> 12));
+    m.v = (uint8_t)(a.v + (((b.v - a.v) * t) >> 12));
+    skyProject(m);
+    return m;
+}
+static int skyClipTri(const SkyV &a, const SkyV &b, const SkyV &c, uint32_t cmd, bool untextured,
+                      uint32_t pageHi, uint32_t clutHi) {
+    const SkyV *in[3] = {&a, &b, &c};
+    SkyV out[4];
+    int n = 0;
+    for (int i = 0; i < 3; i++) {
+        const SkyV &p = *in[i], &q = *in[(i + 1) % 3];
+        const bool pin = p.vz >= kSkyNear, qin = q.vz >= kSkyNear;
+        if (pin) out[n++] = p;
+        if (pin != qin) out[n++] = skyLerpNear(p, q);
+    }
+    if (n < 3) return 0;
+    int d = skyTri(out[0], out[1], out[2], 3, cmd, untextured, pageHi, clutHi);
+    if (n == 4) d += skyTri(out[0], out[2], out[3], 3, cmd, untextured, pageHi, clutHi);
+    return d;
+}
+static int skySplitFace(const uint8_t *verts, const uint8_t *fe, uint32_t cmd, bool untextured,
+                        uint32_t pageHi, uint32_t clutHi) {
+    const SkyV a = skyVert(verts, fe[4]), b = skyVert(verts, fe[5]), c = skyVert(verts, fe[6]);
+    int d = skyClipTri(a, b, c, cmd, untextured, pageHi, clutHi);
+    if (fe[0] == 4) d += skyClipTri(b, skyVert(verts, fe[7]), c, cmd, untextured, pageHi, clutHi);
+    return d;
+}
+
 static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigned nv, unsigned nf,
                              uint32_t pageHi, uint32_t clutHi, unsigned cullMode,
                              bool isTrans, bool untextured, uint32_t flatBgr, uint32_t tintRgb,
@@ -545,13 +652,15 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
         const unsigned i0 = fe[4], i1 = fe[5], i2 = fe[6], i3 = fe[7];
         const int32_t sz0 = s_rec[i0].sz, sz1 = s_rec[i1].sz, sz2 = s_rec[i2].sz;
         const int minSz = isSky ? 2 : 12;
-        if (sz0 < minSz || sz1 < minSz || sz2 < minSz) continue;
         const int32_t xy0 = s_rec[i0].sxy, xy1 = s_rec[i1].sxy, xy2 = s_rec[i2].sxy;
-        int32_t xy3 = 0, sz3 = 0;
-        if (n == 4) {
-            sz3 = s_rec[i3].sz;
-            if (sz3 < minSz) continue;
-            xy3 = s_rec[i3].sxy;
+        const int32_t sz3 = n == 4 ? s_rec[i3].sz : sz0;
+        const int32_t xy3 = n == 4 ? s_rec[i3].sxy : 0;
+        if (sz0 < minSz || sz1 < minSz || sz2 < minSz || sz3 < minSz) {
+            if (isSky && !preTransformed) {
+                drawn += skySplitFace(verts, fe, untextured ? colWord : cmdTri, untextured, pageHi, clutHi);
+                continue;
+            }
+            continue;
         }
         /* Enforce exact PS1 GPU hardware limits: 11-bit signed coords [-1020..1020] and span < 1020x508. */
         int16_t x0 = (int16_t)(xy0 & 0xFFFF), y0 = (int16_t)(xy0 >> 16);
@@ -568,8 +677,14 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
             if (y3 < minY) minY = y3; if (y3 > maxY) maxY = y3;
         }
         if (maxX < 0 || minX >= 320 || maxY < 0 || minY >= 240) continue;
-        if (minX < -1020 || maxX > 1020 || minY < -510 || maxY > 510) continue;
-        if ((int)maxX - (int)minX >= 1020 || (int)maxY - (int)minY >= 508) continue;
+        if (minX < -1020 || maxX > 1020 || minY < -510 || maxY > 510 ||
+            (int)maxX - (int)minX >= 1020 || (int)maxY - (int)minY >= 508) {
+            if (isSky && !preTransformed) {
+                drawn += skySplitFace(verts, fe, untextured ? colWord : cmdTri, untextured, pageHi, clutHi);
+                continue;
+            }
+            continue;
+        }
 
         if (cullMode != 0) {
             int32_t x0 = (int16_t)(xy0 & 0xFFFF), y0 = (int16_t)(xy0 >> 16);
@@ -956,6 +1071,7 @@ void bossCamSetExplicit(const int32_t eye[3], const int32_t at[3], const int32_t
 extern "C" {
 
 int g_boss_upload_textures = 1;
+int g_boss_force_sky = 0;   /* P15 cutscenes: the next draws are a scene's sky dome (PlayerDemo flag 2) */
 u8 *g_boss_debug_fb = nullptr;
 u32 g_boss_debug_color = 0;
 dcm_mtx_t g_boss_mtx_slot[32];
@@ -1012,11 +1128,23 @@ int boss_res_load_model(BossModelRes *r, const char *file) {
     return -1;
 }
 
+static int boss_ps1_pack_has_anim(const char *file) {
+    for (const char *tag : {"ANMT", "VIST"}) {
+        const Section *t = findSec(tag);
+        if (!t) continue;
+        for (unsigned i = 0; (i + 1u) * 72u <= t->size; i++)
+            if (strcmp(reinterpret_cast<const char *>(t->data + i * 72u), file) == 0) return 1;
+    }
+    return 0;
+}
+
 int boss_res_load_anim(BossAnimRes *r, const char *file) {
     memset(r, 0, sizeof(*r));
     if (!s_pakReady || !file) return -1;
-    /* Boss 7 shares resident M06.PAK / BLZ.PAK son.dca (all 81 anims, stride=2) & son.dcv directly! */
-    if (strcmp(file, "narc__player_lz7__son.dca") == 0) {
+    /* Boss 7 shares resident M06.PAK / BLZ.PAK son.dca (all 81 anims, stride=2) & son.dcv directly! A pack that
+     * carries its own copy (P15 cutscene scenes, which run with no stage resident) uses that one. */
+    if (boss_ps1_pack_has_anim(file)) {
+    } else if (strcmp(file, "narc__player_lz7__son.dca") == 0) {
         const uint8_t *p = nullptr; uint32_t sz = 0;
         sr::pm1GetPlayerDani(&p, &sz);
         if (p && sz >= 8) {
@@ -1026,7 +1154,7 @@ int boss_res_load_anim(BossAnimRes *r, const char *file) {
             return 0;
         }
     }
-    if (strcmp(file, "narc__player_lz7__son.dcv") == 0) {
+    if (!boss_ps1_pack_has_anim(file) && strcmp(file, "narc__player_lz7__son.dcv") == 0) {
         const uint8_t *p = nullptr; uint32_t sz = 0;
         sr::pm1GetPlayerDvis(&p, &sz);
         if (p && sz >= 20) {
@@ -1504,7 +1632,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     readDcmMtxFx(mtx ? mtx : &m->mdl_mtx, mdl12);
     mtx43MulQ12(mv12, mdl12, V12);
 
-    const bool isSky = (m == &data_ov000_0236a444.unkE0) ||
+    const bool isSky = g_boss_force_sky || (m == &data_ov000_0236a444.unkE0) ||
                        (mh.shift == 14 && (m->scale[0] >= 0x40000 || m->scale[1] >= 0x40000));
     const unsigned np = mh.np > 64 ? 64 : (mh.np ? mh.np : 1u);
 

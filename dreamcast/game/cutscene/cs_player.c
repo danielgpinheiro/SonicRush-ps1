@@ -268,6 +268,12 @@ static void PlayerDemoModel_ReleaseScene(PdModel *w) {
 
 static void PlayerDemoModel_LoadScene(PdModel *w) {
     const PdScene *e = w->ent;
+    {
+        /* PS1: each scene's 3D pack (pack_cs3d.py), loaded once the previous scene is released; nothing on the DC */
+        char pack[16];
+        snprintf(pack, sizeof(pack), "PD%02d_%d.PAK", gPlayerDemoId, w->scene);
+        cs3d_scene(pack);
+    }
     int j;
     w->count = (s8)(e->count > PD_MAX_MODELS ? PD_MAX_MODELS : e->count);
     cs_anim_load(&w->jnt, e->dca);

@@ -26,6 +26,7 @@
 #include "srbuild.h"
 
 extern "C" {
+void cs3d_shutdown(void);
 #include "cutscene/cs_internal.h"
 }
 #undef malloc
@@ -82,6 +83,36 @@ void *heapAlloc(size_t req) {
     return nullptr;
 }
 
+/* from the high end: the 3D scenes' packs and chain arena (cs3d_ps1.cpp) stay out of the way of the talks' and the
+ * scripts' small blocks, so the next scene's pack finds one hole again */
+void *heapAllocHigh(size_t req) {
+    if (req == 0) req = 8;
+    const uint32_t need = (uint32_t)((req + 7u) & ~7u);
+    HeapBlk *last = s_heapHead;
+    while (last && last->next) last = last->next;
+    for (HeapBlk *b = last; b; b = b->prev) {
+        if ((b->size & 1u) || b->size < need) continue;
+        if (b->size >= need + kHdrSz + 16u) {
+            const uint32_t keep = (b->size - need - kHdrSz) & ~7u;
+            HeapBlk *nb = reinterpret_cast<HeapBlk *>(reinterpret_cast<uint8_t *>(b) + kHdrSz + keep);
+            nb->size = b->size - keep - kHdrSz;
+            nb->prev = b;
+            nb->next = b->next;
+            if (nb->next) nb->next->prev = nb;
+            b->next = nb;
+            b->size = keep;
+            b = nb;
+        }
+        b->size |= 1u;
+        s_heapUsed += b->size & ~1u;
+        if (s_heapUsed > s_heapPeak) s_heapPeak = s_heapUsed;
+        return reinterpret_cast<uint8_t *>(b) + kHdrSz;
+    }
+    s_heapFails++;
+    printf("cutscene: heap full (%u B asked high, %u used)\n", (unsigned)req, (unsigned)s_heapUsed);
+    return nullptr;
+}
+
 uint32_t heapSize(void *p) { return (reinterpret_cast<HeapBlk *>(static_cast<uint8_t *>(p) - kHdrSz)->size) & ~1u; }
 
 void heapFree(void *p) {
@@ -111,6 +142,11 @@ void heapFree(void *p) {
  * full-screen cutscene runs), never across y = 256 (a texture page is 256 rows); CLUTs in the rows the frame buffers
  * leave: y 240..255 and 496..511 of x 0..319 (256-entry CLUTs at x 0, 16-entry ones at x 256..319). */
 constexpr int kVramX0 = 320, kVramX1 = 832;
+/* The 3D scenes (PlayerDemo / TransformDemo) draw through the boss runtime (boss_ps1.cpp), whose MTPG pages are fixed
+ * at (448,0), (768,0), (832,0) and x 448..1023 of y 256, its MTPL CLUTs at rows 498 and 506..511 of x 0..319: the 2D
+ * allocator keeps out of them always (they are reserved at start), leaving x 320..447 of both bands and x 512..767 of
+ * the top one, and CLUT rows 240..255, 496, 497, 499..505. */
+inline bool clutRowBoss(int y) { return y == 498 || y >= 506; }
 constexpr int kMaxRects = 48;
 struct VRect {
     int16_t x, y, w, h;
@@ -161,7 +197,7 @@ void vramFree(int slot) {
 
 int clut256Alloc(uint16_t *cx, uint16_t *cy) {
     for (int i = 0; i < 32; i++)
-        if (!(s_clut256Mask & (1u << i))) {
+        if (!(s_clut256Mask & (1u << i)) && !clutRowBoss(i < 16 ? 240 + i : 496 + (i - 16))) {
             s_clut256Mask |= 1u << i;
             *cx = 0;
             *cy = (uint16_t)(i < 16 ? 240 + i : 496 + (i - 16));
@@ -175,7 +211,7 @@ void clut256Free(int s) {
 }
 int clut16Alloc(uint16_t *cx, uint16_t *cy) {
     for (int i = 0; i < 128; i++)
-        if (!(s_clut16Mask[i >> 5] & (1u << (i & 31)))) {
+        if (!(s_clut16Mask[i >> 5] & (1u << (i & 31))) && !clutRowBoss((i >> 2) < 16 ? 240 + (i >> 2) : 496 + ((i >> 2) - 16))) {
             s_clut16Mask[i >> 5] |= 1u << (i & 31);
             const int row = i >> 2;
             *cx = (uint16_t)(256 + (i & 3) * 16);
@@ -341,6 +377,11 @@ void drawFlat(int ot, const CsQuad *q) {
 extern "C" {
 
 void *ps1_cs_malloc(size_t n) { return heapAlloc(n); }
+void *ps1_cs_malloc_high(size_t n) { return heapAllocHigh(n); }
+uint32_t ps1_cs_heap_free(void) {
+    const uint32_t all = (uint32_t)(s_heapEnd - s_heapBase);
+    return all > s_heapUsed ? all - s_heapUsed : 0;
+}
 void *ps1_cs_calloc(size_t n, size_t sz) {
     if (sz && n > 0xFFFFFFFFu / sz) return nullptr;
     void *p = heapAlloc(n * sz);
@@ -559,24 +600,6 @@ void cs_res_free(CsRes *r) {
     heapFree(r);
 }
 
-/* 3D (cs_3d.c on the Dreamcast): the PS1 path arrives with P15 step 4; until then the scenes draw their 2D only */
-void cs3d_begin(const CsCam *cam, const dcm_lights_t *lights) {
-    (void)cam;
-    (void)lights;
-}
-void cs3d_add(const CsInst *inst) { (void)inst; }
-void cs3d_draw_list(int pvr_list) { (void)pvr_list; }
-int cs3d_count(void) { return 0; }
-void cs3d_forget_model(const CsModel *m) { (void)m; }
-int cs3d_matanim_draws(void) { return 0; }
-void cs3d_reset(void) {}
-int cs3d_joint_pos(const CsInst *inst, const char *name, float out[3]) {
-    (void)inst;
-    (void)name;
-    (void)out;
-    return 0;
-}
-
 void cutscene_draw_list(int list) { (void)list; }
 
 }  // extern "C"
@@ -618,6 +641,9 @@ void csDraw() {
             drawTexQuad(ot, c, v->vx, v->vy, true, makeClut(v->cx, v->cy), c->tex->w);
         }
     }
+    /* the 3D scene (cs3d_ps1.cpp, boss runtime: OT 120..990), between the backdrop and the 2D in the OT; emitted after
+     * the 2D so that a scene that fills the chain arena loses its own last faces, never a caption or a talk */
+    cs3d_draw_list(0);
     if (g_cs_bright != 0) emitBrightnessOverlay(4, 0, 0, 320, 240, g_cs_bright);
     s_frames++;
 }
@@ -626,6 +652,9 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, const CsStory *story, int k
               const char *returnBank) {
     heapInit(heapBase, heapBytes);
     memset(s_rects, 0, sizeof(s_rects));
+    s_rects[0] = {448, 0, 64, 256, true};    /* boss runtime pages (see kVramX0) */
+    s_rects[1] = {768, 0, 64, 256, true};
+    s_rects[2] = {448, 256, 384, 256, true};
     s_clut256Mask = 0;
     memset(s_clut16Mask, 0, sizeof(s_clut16Mask));
     s_vramFails = s_clutFails = s_frames = s_quadsMax = s_quadsLast = 0;
@@ -650,6 +679,7 @@ int opsRunFrame(const InputState *in) { return cutscene_run_frame(in); }
 
 void opsShutdown() {
     cutscene_shutdown();
+    cs3d_shutdown();
     sr_vfs_unmount();
     printf("cutscene: end after %u frames, heap peak %u KiB fails %u, VRAM fails %u CLUT fails %u, quads max %u\n",
            (unsigned)s_frames, (unsigned)(s_heapPeak >> 10), (unsigned)s_heapFails, (unsigned)s_vramFails,

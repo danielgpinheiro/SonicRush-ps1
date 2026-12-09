@@ -456,6 +456,11 @@ if [ "$IS_MENU" = 1 ]; then
     cp build/ps1/packs/CS.PAK "$ISO/CS.PAK"
     CS_LINE="<file name=\"CUTSCENE.OVL\" type=\"data\" source=\"$ROOT/$ISO/CUTSCENE.OVL\" date=\"$DATE\"/>
 <file name=\"CS.PAK\" type=\"data\" source=\"$ROOT/$ISO/CS.PAK\" date=\"$DATE\"/>"
+    # the 3D scenes' packs in one file (tools/ps1/pack_cs3d.py: PlayerDemo PD<NN>_<S>.PAK, TransformDemo TR<N>.PAK)
+    [ -f build/ps1/packs/cs3d/CS3D.BIN ] || python3 -I tools/ps1/pack_cs3d.py build/ps1/packs/cs3d >/dev/null
+    cp build/ps1/packs/cs3d/CS3D.BIN "$ISO/CS3D.BIN"
+    CS_LINE="$CS_LINE
+<file name=\"CS3D.BIN\" type=\"data\" source=\"$ROOT/$ISO/CS3D.BIN\" date=\"$DATE\"/>"
     # the cutscenes' own sound banks (cs_snd_bank: sys_aNN; SYS_A06/07 are listed only on the zone-1 disc)
     for B in A02 A03 A04 A06 A07 A08 A09 A10 A11 A12 A13 A14 A15; do
         [ -f "build/ps1/audio/srb/SYS_$B.SRB" ] || continue

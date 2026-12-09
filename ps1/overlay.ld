@@ -136,6 +136,9 @@ SECTIONS {
             *cs_script.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *cs_talk.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *cs_sound.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs_player.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs_trans.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *cs3d_ps1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             . = ALIGN(4);
             __sru_cutsceneovl_end = .;
         }

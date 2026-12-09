@@ -229,13 +229,25 @@ typedef struct {
     dcm_model_t mdl;
     u8 *blob;
     int ok;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    void *ps1;   /* PS1: the boss runtime's model (cs3d_ps1.cpp); mdl / blob / ok are its BossModelRes */
+#endif
 } CsModel;
 int cs_model_load(CsModel *m, const char *file);
 void cs_model_free(CsModel *m);
 typedef struct {
     dca_set_t set;
     u8 *blob;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    int loaded;           /* PS1: the record is the boss runtime's BossAnimRes (DANI / DCV in the scene pack) */
+    const u16 *nframes;
+    u32 count;
+#endif
 } CsAnimSet;
+/* frames of animation idx of a set (0 when the set or the index is missing) */
+int cs_anim_frames(const CsAnimSet *a, int idx);
+/* PS1: the 3D pack of a scene ("PD01.PAK", "TR0.PAK"); a no-op on the DC */
+void cs3d_scene(const char *pack);
 int cs_anim_load(CsAnimSet *a, const char *file);
 void cs_anim_free(CsAnimSet *a);
 typedef struct {

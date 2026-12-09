@@ -86,6 +86,19 @@ int cs_anim_load(CsAnimSet *a, const char *file) {
     return 0;
 }
 
+int cs_anim_frames(const CsAnimSet *a, int idx) {
+    if (!a || !a->set.hdr || idx < 0 || idx >= a->set.hdr->num_anims)
+        return 0;
+    return a->set.anims[idx].num_frames;
+}
+void cs3d_scene(const char *pack) {
+#ifdef CS_HOST
+    if (getenv("CS_LOADLOG"))   /* tools/ps1/pack_cs3d.py: the files that follow go to this pack */
+        printf("csscene %s\n", pack);
+#endif
+    (void)pack;
+}
+
 void cs_anim_free(CsAnimSet *a) {
     free(a->blob);
     memset(a, 0, sizeof(*a));
