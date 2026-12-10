@@ -833,7 +833,7 @@ void AnimatorSprite_Draw(CsSpr *s) {
 
 /* ---------------------------------------------------------------- quads */
 #if defined(SRUSH_PS1) && defined(__mips__)
-/* PS1: 160 (13 KiB of CUTSCENE.OVL instead of 43): every scene measured draws at most 19 (cs_ps1.cpp's "quads max"
+/* PS1: 160 (13 KiB of CUTSCENE.OVL instead of 43): every scene measured draws at most 26 (cs_ps1.cpp's "quads max"
  * line); the slot's tail past the overlay holds the 3D scenes' boss work block (30 KiB) */
 #define QUAD_MAX 160
 #else

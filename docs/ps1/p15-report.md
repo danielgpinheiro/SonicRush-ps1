@@ -49,7 +49,7 @@ endings), `autopress=N` (Cross for 4 frames every N: talks and menus on an emula
 | RV-72 | `TRIG.BIN` copied for the cutscene (the pointer went into the reset Pack arena) |
 | RV-73 | Menu BG pixels streamed into VRAM, atlas pages uploaded one at a time: the act select fits |
 | RV-74 | 3D pack + reserved VRAM released before a staff roll; staff-roll pictures streamed; wider 2D area |
-| RV-75 | PS1 quad list 160 (max measured 19): overlay 226 → 197 KiB, link assert for the work block |
+| RV-75 | PS1 quad list 160 (max measured 26): overlay 226 → 197 KiB, link assert for the work block |
 | RV-76 | Debug / test crash report (`SRUSH CRASH`), chain stall report + list validator (`SRUSH GPU stall`) |
 | RV-06 | Cutscene requests from the menus served (VS stage stays with P17) |
 
