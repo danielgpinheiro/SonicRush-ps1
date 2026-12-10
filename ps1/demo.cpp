@@ -53,6 +53,10 @@ constexpr Face kFaces[8] = {
     {{1, 2, 4}, {20, 180, 70}},  {{1, 5, 2}, {60, 230, 100}}, {{1, 4, 3}, {40, 210, 90}}, {{1, 3, 5}, {20, 170, 60}},
 };
 
+/* this frame's draw buffer y (0 / 256): CUTSCENE.OVL's held-frame copy (GP0 80h takes absolute coordinates) */
+extern "C" int g_srFbY;
+int g_srFbY = 0;
+
 static inline void gteGap() { asm volatile("nop\nnop\nnop" ::: "memory"); }
 
 inline uint32_t word(int x, int y) { return ((uint32_t)(y & 0xffff) << 16) | (uint32_t)(x & 0xffff); }
@@ -213,6 +217,7 @@ void DemoScene::frame() {
         /* Deferred submission executes on the NEXT frame when parity flips: target (!parity)'s back buffer;
          * single-buffered external OT submits immediately onto current parity's back buffer! */
         const int fbY = chainIsSingleBuf() ? (gpu().getParity() ? 256 : 0) : (gpu().getParity() ? 0 : 256);
+        g_srFbY = fbY;
         fill(1023, fbY, (uint8_t)(bd & 0xffu), (uint8_t)((bd >> 8) & 0xffu), (uint8_t)((bd >> 16) & 0xffu));
 #else
         fill(1023, gpu().getParity() ? 256 : 0, (uint8_t)(bd & 0xffu), (uint8_t)((bd >> 8) & 0xffu),

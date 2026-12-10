@@ -804,6 +804,14 @@ void bossPakReset() {
     s_w = nullptr;
 }
 
+/* the pack goes, the work block stays: it comes from a bump arena that only the scene's end resets, so dropping it
+ * (bossPakReset) on every pack change would take a new one each time (a cutscene's second 3D scene found no room) */
+void bossPakResetKeepWork() {
+    BossPs1Work *keep = s_w;
+    bossPakReset();
+    s_w = keep;
+}
+
 bool bossPakAllocWork() {
     if (!s_w) s_w = static_cast<BossPs1Work *>(bossPs1ArenaAlloc((uint32_t)sizeof(BossPs1Work)));
     return s_w != nullptr;
@@ -904,7 +912,7 @@ bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint3
         r.pos.y = (int16_t)s_pageY[p];
         r.size.w = 64;
         r.size.h = 256;
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k), r);
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(scratch32k), r);
     }
 
     /* Stream MTPL CLUTs into rows 506..511 (118 slots) + row 498 (20 slots) = 138 CLUTs. */
@@ -927,7 +935,7 @@ bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint3
             psyqo::Rect r;
             r.pos.x = (int16_t)cx; r.pos.y = (int16_t)cy;
             r.size.w = 16; r.size.h = 1;
-            g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k + c * kClutBytes), r);
+            sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(scratch32k + c * kClutBytes), r);
         }
     }
 
@@ -939,9 +947,9 @@ bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint3
         flashRed[i]   = 0x29FF; /* bright red-white pinch/hit flash */
     }
     psyqo::Rect rw; rw.pos.x = 288; rw.pos.y = 511; rw.size.w = 16; rw.size.h = 1;
-    g_ps1GPU->uploadToVRAM(flashWhite, rw);
+    sr::gpuUploadVram(flashWhite, rw);
     psyqo::Rect rr; rr.pos.x = 304; rr.pos.y = 511; rr.size.w = 16; rr.size.h = 1;
-    g_ps1GPU->uploadToVRAM(flashRed, rr);
+    sr::gpuUploadVram(flashRed, rr);
     s_whiteClutHi = ((511u << 6) | (288u >> 4)) << 16;
     s_redClutHi   = ((511u << 6) | (304u >> 4)) << 16;
 

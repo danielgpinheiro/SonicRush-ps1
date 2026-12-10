@@ -35,6 +35,13 @@ struct MenusPs1Ops {
     const char *(*sceneName)();
     int (*textMask)(const char *s, uint8_t *out, int w, int h);
     int (*storyStageNew)(); /* StoryProgress_IsStageNew (CsStory.stage_new of the story cutscenes) */
+    /* P15 D15-2: a zone-map talk runs as a full-screen cutscene. runFrame returns MENU_REQ_UNAVAILABLE "TalkMap"
+     * (character, demo = the map step); talkResume copies where the zone map goes on; resumeZoneMap re-enters it
+     * there after the talk (call after start) */
+    void (*talkResume)(MenuZoneMapResume *out);
+    void (*resumeZoneMap)(const MenuZoneMapResume *r);
+    /* the staff roll ended with CS_NEXT_UNLOCK_NOTICES (call after start) */
+    void (*postStaffRoll)();
 };
 
 /* Resident storage filled by menus_ovl_register() right after MENUS.OVL is loaded. */

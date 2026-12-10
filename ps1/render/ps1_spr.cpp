@@ -355,14 +355,14 @@ static bool uiBgLoad(int idx, const char *id) {
         if (!sr_cdReadBlocking(first + sec, 1, g_srSector2k)) return false;
         sr::chainWait(); /* the GPU may still be drawing the previous frame (double-buffered chain) */
         const uint16_t rows = sec == 15 ? 15 : 16; /* row 255 carries the CLUTs, not texels */
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(g_srSector2k),
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(g_srSector2k),
                                {.pos = {{.x = (int16_t)s_uiPageX, .y = (int16_t)(s_uiPageY + sec * 16)}},
                                 .size = {{.w = 64, .h = (int16_t)rows}}});
         if (sec == 15) {
             const uint8_t *cl = g_srSector2k + 15 * 128;
             const unsigned sl[2] = {slot0, slot1};
             for (unsigned k = 0; k < 2; k++)
-                g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(cl + 32 * k),
+                sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(cl + 32 * k),
                                        {.pos = {{.x = (int16_t)((sl[k] % kClutsPerRow) * 16u),
                                                  .y = (int16_t)(kClutBaseY + sl[k] / kClutsPerRow)}},
                                         .size = {{.w = 16, .h = 1}}});
@@ -418,7 +418,7 @@ uint32_t ps1SprUpload(const uint8_t *pak, uint32_t size) {
     /* Upload 4bpp pages (SPPG) to the 13 free VRAM page slots */
     const unsigned nPages = sppgSz / 32768u;
     for (unsigned i = 0; i < nPages && i < kMaxSprPages; i++) {
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(sppg + i * 32768u),
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(sppg + i * 32768u),
                                {.pos = {{.x = (int16_t)kPageX[i], .y = (int16_t)kPageY[i]}},
                                 .size = {{.w = 64, .h = 256}}});
         SR_DBG(sr_dbgVramMark((int)kPageX[i], (int)kPageY[i], 64, 256));
@@ -427,7 +427,7 @@ uint32_t ps1SprUpload(const uint8_t *pak, uint32_t size) {
     const unsigned nCluts = spclSz / 32u;
     for (unsigned i = 0; i < nCluts && i < 120u; i++) {
         const unsigned row = i / kClutsPerRow, col = i % kClutsPerRow;
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(spcl + i * 32u),
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(spcl + i * 32u),
                                {.pos = {{.x = (int16_t)(col * 16u), .y = (int16_t)(kClutBaseY + row)}},
                                 .size = {{.w = 16, .h = 1}}});
         SR_DBG(sr_dbgVramMark((int)(col * 16u), (int)(kClutBaseY + row), 16, 1));
@@ -494,7 +494,7 @@ bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint
     for (unsigned i = 0; i < nPages && i < kMaxSprPages; i++) {
         const uint32_t off = sppgOff + i * 32768u;
         if (!sr_cdReadBlocking(pakLba + (off >> 11), 16, scratch32k)) return false;
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k),
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(scratch32k),
                                {.pos = {{.x = (int16_t)kPageX[i], .y = (int16_t)kPageY[i]}},
                                 .size = {{.w = 64, .h = 256}}});
         SR_DBG(sr_dbgVramMark((int)kPageX[i], (int)kPageY[i], 64, 256));
@@ -506,7 +506,7 @@ bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint
     const unsigned nCluts = spclSz / 32u;
     for (unsigned i = 0; i < nCluts && i < 120u; i++) {
         const unsigned row = i / kClutsPerRow, col = i % kClutsPerRow;
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(scratch32k + i * 32u),
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(scratch32k + i * 32u),
                                {.pos = {{.x = (int16_t)(col * 16u), .y = (int16_t)(kClutBaseY + row)}},
                                 .size = {{.w = 16, .h = 1}}});
         SR_DBG(sr_dbgVramMark((int)(col * 16u), (int)(kClutBaseY + row), 16, 1));

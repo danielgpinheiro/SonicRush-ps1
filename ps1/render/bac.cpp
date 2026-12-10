@@ -208,14 +208,14 @@ bool bacStartMem(const uint8_t *bcmh, uint32_t bcmhLen, const uint8_t *bcim, uin
         if (s_palSrc[p] >= palCount) { g_srBacErr = 23; return false; }
         const uint8_t *src = s_bcpl + 2 + (uint32_t)s_palSrc[p] * 32;
         for (unsigned i = 0; i < 16; i++) pal[i] = le16(src + i * 2);
-        g_ps1GPU->uploadToVRAM(pal, {.pos = {{.x = (int16_t)(576 + p * 16), .y = 504}}, .size = {{.w = 16, .h = 1}}});
+        sr::gpuUploadVram(pal, {.pos = {{.x = (int16_t)(576 + p * 16), .y = 504}}, .size = {{.w = 16, .h = 1}}});
     }
     const unsigned pageCount = le16(pgid);
     for (unsigned p = 0; p < s_nPages; p++) {
         unsigned slot = 0xffffffffu;
         for (unsigned q = 0; q < pageCount; q++) if (le16(pgid + 2 + q * 2) == s_pages[p].src) { slot = q; break; }
         if (slot == 0xffffffffu || (slot + 1) * kPageBytes > bcpgLen) { g_srBacErr = 24; return false; }
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(bcpg + slot * kPageBytes),
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(bcpg + slot * kPageBytes),
                                {.pos = {{.x = (int16_t)s_pages[p].vx, .y = (int16_t)s_pages[p].vy}},
                                 .size = {{.w = 64, .h = 256}}});
         s_pages[p].loaded = 1;
@@ -301,7 +301,7 @@ bool bacStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         if (s_palSrc[p] >= palCount) { g_srBacErr = 9; return false; }
         const uint8_t *src = s_bcpl + 2 + (uint32_t)s_palSrc[p] * 32;
         for (unsigned i = 0; i < 16; i++) pal[i] = le16(src + i * 2);
-        g_ps1GPU->uploadToVRAM(pal, {.pos = {{.x = (int16_t)(576 + p * 16), .y = 504}},
+        sr::gpuUploadVram(pal, {.pos = {{.x = (int16_t)(576 + p * 16), .y = 504}},
                                      .size = {{.w = 16, .h = 1}}});
     }
     /* Read and upload the pages the chosen images use, at (page*64, 256). */
@@ -309,7 +309,7 @@ bool bacStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
         const uint32_t pageOff = s_bcpgOff + (uint32_t)s_pages[p].src * kPageBytes;
         if (pageOff + kPageBytes > s_bcpgOff + s_bcpgSize || pageOff + kPageBytes > s_bacSize) { g_srBacErr = 10; return false; }
         if (!sr_cdReadBlocking(s_bacLba + pageOff / 2048u, kPageSectors, s_page)) { g_srBacErr = 11; return false; }
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(s_page),
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(s_page),
                                {.pos = {{.x = (int16_t)s_pages[p].vx, .y = (int16_t)s_pages[p].vy}},
                                 .size = {{.w = 64, .h = 256}}});
         s_pages[p].loaded = 1;

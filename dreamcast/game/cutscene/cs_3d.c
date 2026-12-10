@@ -91,6 +91,7 @@ int cs_anim_frames(const CsAnimSet *a, int idx) {
         return 0;
     return a->set.anims[idx].num_frames;
 }
+void cs3d_release(void) {}
 void cs3d_scene(const char *pack) {
 #ifdef CS_HOST
     if (getenv("CS_LOADLOG"))   /* tools/ps1/pack_cs3d.py: the files that follow go to this pack */

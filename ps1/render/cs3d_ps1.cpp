@@ -173,12 +173,22 @@ void cs3d_scene(const char *pack) {
     uint32_t lba = 0, size = 0;
     if (!pack || !pack[0] || strcmp(pack, s_pack) == 0) return;
     chainBig(false);
-    sr::bossPakReset();
+    /* the work block is this cutscene's only after its first pack (s_res): before that it may be the stage boss
+     * runtime's, in an arena the cutscene's start reset (the overlay slot now holds CUTSCENE.OVL) */
+    if (s_res) sr::bossPakResetKeepWork();
+    else sr::bossPakReset();
     s_pack[0] = 0;
     ps1_cs_free(s_res);
     s_res = nullptr;
-    if (!s_scratch) s_scratch = static_cast<uint8_t *>(ps1_cs_malloc(32768));
+    /* the CD bounce only for this load: freed below, the talks' messages and pictures need the room */
+    s_scratch = static_cast<uint8_t *>(ps1_cs_malloc(32768));
     if (!s_scratch) return;
+    struct Drop {
+        ~Drop() {
+            ps1_cs_free(s_scratch);
+            s_scratch = nullptr;
+        }
+    } drop;
     /* CS3D.BIN (pack_cs3d.py): sector 0 indexes the packs, {name[16], first sector, size} */
     uint32_t base = 0, all = 0;
     bool found = false;
@@ -226,6 +236,22 @@ void cs3d_scene(const char *pack) {
            s_chainBuf ? "doubled" : "single 58 KiB");
 }
 
+/* a 2D-only scene follows (the extra ending's PlayerDemo -> its staff roll): the pack, its pages and the chain arena
+ * go back to the heap; the work block stays (bump arena, as on a pack change) */
+void ps1_cs_release_3d_vram(void);   /* cs_ps1.cpp */
+void cs3d_release(void) {
+    if (!s_res && !s_pack[0]) return;
+    chainBig(false);
+    sr::bossPakResetKeepWork();
+    s_pack[0] = 0;
+    ps1_cs_free(s_res);
+    s_res = nullptr;
+    s_ninst = 0;
+    s_camOk = false;
+    ps1_cs_release_3d_vram();
+    printf("cutscene: 3D pack released\n");
+}
+
 /* the cutscene ends: its pack and the boss runtime's work go with the heap and the overlay */
 void cs3d_shutdown(void) {
     if (s_chainBuf || s_chainSingle) sr::chainSetExternalArena(nullptr, nullptr, 0);   /* the heap goes with the cutscene */
@@ -237,7 +263,7 @@ void cs3d_shutdown(void) {
     s_scratch = nullptr;
     s_ninst = 0;
     s_camOk = false;
-    printf("cutscene: 3D draws %u, failed %u\n", (unsigned)s_draws, (unsigned)s_drawFails);
+    printf("cutscene: 3D models drawn %u, off screen %u\n", (unsigned)s_draws, (unsigned)s_drawFails);
     s_draws = s_drawFails = 0;
 }
 

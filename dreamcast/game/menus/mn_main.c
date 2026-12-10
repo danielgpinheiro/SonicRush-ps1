@@ -199,6 +199,27 @@ static void ClearDemo_GoToNextScene(void) {
     }
 }
 
+void menus_debug_story_stage(int zone, int act, int character) {
+    /* Game_StartStoryStage, with the stage's own zone / act numbers (MenuRequest.zone / act) */
+    gGameState.unk0 = character;
+    gGameState.unk10 = MENU_MODE_STORY;
+    gGameState.unk18 &= ~0x30u;
+    gGameState.unk1C = (u8)zone;
+    gGameState.unk1D = (u8)act;
+    StoryProgress_RestoreFromSave();
+}
+
+MenuRequest menus_zonemap_resume(const MenuZoneMapResume *r) {
+    memset(&g_mn_request, 0, sizeof(g_mn_request));
+    Task_DestroyAll();
+    mn_display_reset();
+    mn_bgm_forget();
+    BRIGHT_MAIN = BRIGHT_SUB = -16;
+    ZoneMap_SetResume(r);
+    ZoneMap_StartFromStageWithFade();
+    return g_mn_request;
+}
+
 MenuRequest menus_stage_exit(MenuExit how, uint32_t score, int lives, int emeralds, uint32_t time) {
     memset(&g_mn_request, 0, sizeof(g_mn_request));
     Task_DestroyAll();

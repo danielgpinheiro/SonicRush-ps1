@@ -37,6 +37,7 @@ void bossExPs1DrawAll();
 
 /* Allocate transient boss-lifetime memory from PackArena (freed automatically on stage unload). */
 void *bossPs1ArenaAlloc(uint32_t bytes);
+void bossPakResetKeepWork();   /* bossPakReset without dropping the arena work block */
 
 /* Helpers shared with Extra Boss (.bossexovl). */
 const uint8_t *bossPakFindResidentSec(const char *tag, uint32_t *outSz);

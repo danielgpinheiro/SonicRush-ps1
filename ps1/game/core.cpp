@@ -16,6 +16,7 @@ extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap run
 
 #include "debug_overlay.h"
 #include "gpu_chain.hh"
+#include <psyqo/hardware/gpu.hh>
 #include "platform/arena.hh"
 #include "platform/cdread.hh"
 #include "platform/perf.hh"
@@ -212,16 +213,25 @@ static bool s_dbgAutoClearArmed = true; /* SRDEBUG autoclear: once per stage (re
 static bool s_audioInited = false, s_saveBackendInited = false, s_ramSaveWritten = false;
 static bool s_soakMode = false;
 /* P15: a full-screen cutscene (CUTSCENE.OVL) runs alone, then the core goes on with s_csAfter */
-enum class CsAfter { Menus, Stage, MenusCleared };
+enum class CsAfter { Menus, Stage, MenusCleared, ZoneMapResume, MenusEnding };
+static MenuZoneMapResume s_zmResume;   /* CsAfter::ZoneMapResume: where the zone map goes on after its talk */
+static CsNext s_csNext = CS_NEXT_NONE; /* the finished cutscene's CsResult.next */
 static uint32_t s_csScore = 0, s_csTime = 0; /* CsAfter::MenusCleared: the act results the menus get */
 static int s_csLives = 3;
 static bool s_inCutscene = false;
 static CsAfter s_csAfter = CsAfter::Menus;
 static MenuRequest s_csReq;         /* CsAfter::Stage: the stage request the menus made */
 static int s_storyStageNew = 1;     /* StoryProgress_IsStageNew() when the menus asked for the stage */
+extern "C" int g_srMenusDbgStory[3];
+int g_srMenusDbgStory[3] = {-1, 0, 0};    /* read by MENUS.OVL's opsStart: the story stage set without the menus */
 static int s_dbgStory[3] = {-1, 0, 0};    /* SRDEBUG story=zone,act,character: a story stage at boot */
 static int s_dbgCutscene[3] = {-1, 0, 0}; /* SRDEBUG cutscene=kind,id,character: run once before the menus */
 static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, const char *returnBank, CsAfter after);
+/* P15 D15-2: the zone map's last frame, copied to (448,256) for the talk that runs as a full-screen cutscene */
+extern "C" int g_srCsHeldFrame;
+extern "C" int g_srFbY;
+int g_srCsHeldFrame = 0;
+static void holdDisplayedFrame();
 static void startAfterCutscene();
 static uint32_t s_soakBaseHeap = 0, s_soakBaseSpu = 0, s_soakStepTick = 0;
 static int s_soakPhase = 0; /* 0=Title, 1=Stage, 2=ZoneMap */
@@ -1233,6 +1243,7 @@ extern "C" int ps1_file_load(const char *path, u8 **out, u32 *size) {
 /* Test aid (debug/test discs only), after the Dreamcast's /cd/debug switches: SRDEBUG.TXT on the disc holds
  * "key=value" lines. autoclear=N clears the act (goal / boss defeated) at stage frame N after the title card. */
 static int32_t s_dbgAutoClear = -1;
+static int32_t s_dbgAutoPress = 0;   /* SRDEBUG autopress=N */
 static void readDebugTxt() {
     uint32_t lba = 0, sz = 0;
     if (!sr_ftbFind("SRDEBUG.TXT", &lba, &sz) || sz == 0 || sz > 2047) return;
@@ -1246,6 +1257,13 @@ static void readDebugTxt() {
             for (c += 10; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
             s_dbgAutoClear = v;
             printf("SRUSH debug: autoclear at stage frame %d\n", (int)v);
+        }
+        if (strncmp(c, "autopress=", 10) == 0) {
+            /* Cross for 4 frames every N frames (talks, menus): a scripted route on an emulator with no pad input */
+            int32_t v = 0;
+            for (c += 10; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
+            s_dbgAutoPress = v;
+            printf("SRUSH debug: Cross every %d frames\n", (int)v);
         }
         if (strncmp(c, "story=", 6) == 0) {
             int v[3] = {0, 0, 0}, k = 0;
@@ -1317,6 +1335,9 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
             req.character = s_dbgStory[2];
             req.mode = UI_MODE_STORY;
             s_dbgStory[0] = -1;
+            g_srMenusDbgStory[0] = req.zone;
+            g_srMenusDbgStory[1] = req.act;
+            g_srMenusDbgStory[2] = req.character;
             s_lastReq = req;
             s_menuMode = req.mode;
             s_storyStageNew = 1;
@@ -1332,8 +1353,11 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
             s_csReq.character = s_dbgCutscene[2];
             const int kind = s_dbgCutscene[0];
             s_dbgCutscene[0] = -1;
-            if (startCutsceneInternal(static_cast<CsKind>(kind), s_dbgCutscene[1], 0, s_csReq.character, nullptr,
-                                      CsAfter::Menus))
+            /* the endings as the menus start them (run_ending: zone 7 / 8, then PostStaffRoll or the logo) */
+            const bool ending = kind == CS_ENDING || kind == CS_EXTRA_ENDING;
+            if (startCutsceneInternal(static_cast<CsKind>(kind), s_dbgCutscene[1],
+                                      kind == CS_ENDING ? 7 : kind == CS_EXTRA_ENDING ? 8 : 0, s_csReq.character,
+                                      ending ? "sys" : nullptr, ending ? CsAfter::MenusEnding : CsAfter::Menus))
                 return true;
         }
         return startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0);
@@ -1420,6 +1444,21 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
         uint8_t *end = reinterpret_cast<uint8_t *>(__sru_cutsceneovl_end);
         if (end > ovlDst + sz) memset(ovlDst + sz, 0, (size_t)(end - (ovlDst + sz)));
     }
+    /* TRIG.BIN (dcp_sin / dcp_cos: the transform, the boss runtime's camera): the pointer the last scene set is into
+     * the Pack arena just reset, which the cutscene's heap now overwrites (or NULL after a boot straight to a story
+     * stage), so the cutscene reads its own copy */
+    {
+        uint32_t tl = 0, ts = 0;
+        uint8_t *trigBuf = nullptr;
+        if (!sr_ftbFind("TRIG.BIN", &tl, &ts) || ts < 16640 ||
+            !(trigBuf = g_arena[kArPack].alloc((ts + 2047u) & ~2047u, 64)) ||
+            !sr_cdReadBlocking(tl, (ts + 2047u) >> 11, trigBuf)) {
+            printf("SRUSH cutscene: TRIG.BIN missing\n");
+            return false;
+        }
+        const s16 *trig = reinterpret_cast<const s16 *>(trigBuf);
+        dcp_set_trig(trig, trig + 8192);
+    }
     /* room() counts from the unaligned top: leave the 64-byte alignment slack */
     const uint32_t heapBytes = (g_arena[kArPack].room() - 64u) & ~63u;
     uint8_t *heapBase = g_arena[kArPack].alloc(heapBytes, 64);
@@ -1445,8 +1484,42 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
     return true;
 }
 
+/* the frame on screen (the last one the menus drew) into (448,256) with GP0 80h, once the GPU is idle: CUTSCENE.OVL
+ * keeps that rectangle for a CS_TALK_MAP and copies it behind the talk every frame */
+static void holdDisplayedFrame() {
+    chainWait();
+    /* coreTick runs after this frame's chainBegin: the menus' last drawn frame is in the other buffer */
+    const uint32_t srcY = g_srFbY ? 0u : 256u;
+    while ((psyqo::Hardware::GPU::Ctrl & (1u << 26)) == 0) {}
+    psyqo::Hardware::GPU::Data = 0x01000000u;   /* clear the cache */
+    while ((psyqo::Hardware::GPU::Ctrl & (1u << 26)) == 0) {}
+    psyqo::Hardware::GPU::Data = 0x80000000u;
+    psyqo::Hardware::GPU::Data = srcY << 16;
+    psyqo::Hardware::GPU::Data = (256u << 16) | 448u;
+    psyqo::Hardware::GPU::Data = (240u << 16) | 320u;
+    while ((psyqo::Hardware::GPU::Ctrl & (1u << 26)) == 0) {}
+    g_srCsHeldFrame = 1;
+}
+
 /* DC main.c cs_finish: DemoScript_Finish / TalkDemo_MarkSeen / StaffRoll_State_Finish write the save */
 static void startAfterCutscene() {
+    g_srCsHeldFrame = 0;
+    if (s_csAfter == CsAfter::ZoneMapResume) {
+        /* the talk over the zone map ended: the map again, at the step after the talk */
+        if (startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0) && g_ps1MenusOps) g_ps1MenusOps->resumeZoneMap(&s_zmResume);
+        return;
+    }
+    if (s_csAfter == CsAfter::MenusEnding) {
+        /* run_ending: PostStaffRoll's unlock notices, else the scene the staff roll goes to (SceneChange_ToSegaLogo) */
+        if (startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0) && g_ps1MenusOps && s_csNext == CS_NEXT_UNLOCK_NOTICES)
+            g_ps1MenusOps->postStaffRoll();
+        return;
+    }
+    if (s_csAfter == CsAfter::Menus && s_csNext == CS_NEXT_ZONEMAP) {
+        /* DemoScript 4 (SceneChange_ToZoneMap_1_0, progress saved): the zone map */
+        startMenusInternal(true, MENU_EXIT_QUIT, 0, s_csLives, gSaveData.unkF, 0);
+        return;
+    }
     if (s_csAfter == CsAfter::Stage) {
         char pakName[16];
         stagePakForRequest(s_csReq.zone, s_csReq.act, pakName);
@@ -1463,6 +1536,7 @@ static void startAfterCutscene() {
 
 static void finishCutscene() {
     const CsResult *r = g_ps1CutsceneOps ? g_ps1CutsceneOps->result() : nullptr;
+    s_csNext = r ? r->next : CS_NEXT_NONE;
     if (r) {
         const int chara = s_csReq.character;
         if (r->progress >= 0) {
@@ -1488,6 +1562,9 @@ static void finishCutscene() {
 
 void coreTick(uint32_t padButtons) {
     if (!s_ready) return;
+#if SR_DEBUG_OVERLAY || SR_TEST
+    if (s_dbgAutoPress > 0 && (g_srCoreTick % (uint32_t)s_dbgAutoPress) < 4u) padButtons |= 1u << 14;
+#endif
     const uint16_t l0 = lines();
     const uint32_t tick = g_srCoreTick;
 
@@ -1586,6 +1663,37 @@ void coreTick(uint32_t padButtons) {
         }
         s_prevSelect = selNow;
         MenuRequest req = g_ps1MenusOps->runFrame(&in);
+        if (req.kind == MENU_REQ_UNAVAILABLE && req.scene) {
+            /* P15: the scenes the menus hand to main.c (DC main.c: run_ending, run_cutscene, the talk hook) */
+            CsKind k = CS_NONE;
+            int id = 0, zone = 0;
+            CsAfter after = CsAfter::Menus;
+            if (!strcmp(req.scene, "TalkMap")) {
+                k = CS_TALK_MAP; id = -1 - req.demo; after = CsAfter::ZoneMapResume;
+                g_ps1MenusOps->talkResume(&s_zmResume);
+            } else if (!strcmp(req.scene, "Ending")) {
+                k = CS_ENDING; zone = 7; after = CsAfter::MenusEnding;
+            } else if (!strcmp(req.scene, "ExtraEnding")) {
+                k = CS_EXTRA_ENDING; zone = 8; after = CsAfter::MenusEnding;
+            } else if (!strcmp(req.scene, "DemoScript4")) {
+                k = CS_SCRIPT; id = 4; zone = 6;
+            }
+            if (k != CS_NONE) {
+                if (k == CS_TALK_MAP) holdDisplayedFrame();
+                g_ps1MenusOps->shutdown();
+                s_inMenus = false;
+                s_csReq = req;
+                s_csLives = req.lives > 0 ? req.lives : s_csLives;
+                if (startCutsceneInternal(k, id, zone, req.character, "sys", after)) return;
+                g_srCsHeldFrame = 0;
+                if (k == CS_TALK_MAP) {   /* no talk data: the map goes on as if it had ended (unk88 = 2) */
+                    if (startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0)) g_ps1MenusOps->resumeZoneMap(&s_zmResume);
+                } else {
+                    startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0);
+                }
+                return;
+            }
+        }
         if (req.kind != MENU_REQ_NONE && req.kind != MENU_REQ_STAGE && req.kind != MENU_REQ_DEMO) {
             static int s_lastLogged = -1;
             if (s_lastLogged != (int)req.kind) {
@@ -1819,6 +1927,10 @@ void coreTick(uint32_t padButtons) {
                 uint32_t csl = 0, css = 0;
                 const bool afterBoss = how == MENU_EXIT_CLEARED && s_isBoss && s_menuMode == UI_MODE_STORY &&
                                        s_lastReq.zone != 7 && sr_ftbFind("CUTSCENE.OVL", &csl, &css);
+#if SR_DEBUG_OVERLAY || SR_TEST
+                printf("SRUSH core: stage exit %d -> %d boss %d mode %d zone %d after-boss %d\n", ek, (int)how,
+                       (int)s_isBoss, s_menuMode, s_lastReq.zone, (int)afterBoss);
+#endif
                 teardownStage();
                 if (afterBoss) {
                     s_csReq = s_lastReq;

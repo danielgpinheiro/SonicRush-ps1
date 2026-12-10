@@ -1,10 +1,12 @@
 /* P03 WP2: see gpu_chain.hh. */
 #include "gpu_chain.hh"
+#include <stdio.h>
 #include "srbuild.h"
 
 #include <common/hardware/dma.h>
 #include <psyqo/fragments.hh>
 #include <psyqo/hardware/gpu.hh>
+#include <psyqo/gpu.hh>
 #include <psyqo/kernel.hh>
 
 #include "platform/perf.hh"
@@ -51,6 +53,10 @@ void sr::chainSetExternalArena(uint32_t *buf0, uint32_t *buf1, unsigned words) {
         for (unsigned i = 0; i < kChainBufs; i++) s_extArena[i] = nullptr;
         s_curCap = kArenaWords;
     }
+    /* the arena changed under this frame's list: the prims already linked live in the old one, which the next
+     * frame's build or a buffer free can overwrite while DMA2 still reads them (DuckStation hung after cutscene
+     * scene changes and the stage load that follows a cutscene, both inside a frame). The frame restarts its list. */
+    chainBegin();
 }
 
 void sr::chainEnableBossDoubleBuf(uint32_t *buf1, unsigned words) {
@@ -62,6 +68,7 @@ void sr::chainEnableBossDoubleBuf(uint32_t *buf1, unsigned words) {
         if (kChainBufs > 1) s_extArena[1] = buf1;
         s_curCap = words;
     }
+    chainBegin();   /* as chainSetExternalArena: the list restarts in the new arena */
 }
 
 void sr::chainEnableBigSingle() {
@@ -184,11 +191,90 @@ uint32_t sr::chainCrc() {
 
 bool sr::chainBusy() { return dmaBusy() || !gpuReady(); }
 
+
+#if SR_DEBUG_OVERLAY || SR_TEST
+/* debug and test builds: walks a linked list as DMA2 sends it and reports the first packet whose GP0 commands do
+ * not fill its length exactly (a short primitive leaves the GPU waiting for words after the list ends) */
+static unsigned gp0Words(const uint32_t *w, unsigned avail) {
+    const uint32_t c = w[0] >> 24;
+    if (c >= 0x20 && c < 0x40) {
+        const unsigned v = (c & 8) ? 4 : 3, t = (c & 4) ? 1 : 0, g = (c & 0x10) ? 1 : 0;
+        return 1 + v * (1 + t) + (g ? v - 1 : 0);
+    }
+    if (c >= 0x40 && c < 0x60) {
+        if (!(c & 8)) return (c & 0x10) ? 4 : 3;
+        for (unsigned i = 3; i < avail; i++)
+            if ((w[i] & 0xF000F000u) == 0x50005000u) return i + 1;
+        return 0xFFFFu;
+    }
+    if (c >= 0x60 && c < 0x80) return 2 + ((c & 4) ? 1 : 0) + (((c >> 3) & 3) == 0 ? 1 : 0);
+    if (c >= 0x80 && c < 0xA0) return 4;
+    if (c >= 0xA0 && c < 0xC0) {
+        if (avail < 3) return 0xFFFFu;
+        const uint32_t wd = w[2] & 0xFFFF, ht = w[2] >> 16;
+        return 3 + ((wd ? wd : 1024) * (ht ? ht : 512) + 1) / 2;
+    }
+    if (c >= 0xC0 && c < 0xE0) return 3;
+    if (c == 0x02) return 3;
+    return 1;
+}
+void sr::chainValidate(const void *head) {
+    uint32_t a = (uintptr_t)head & 0xFFFFFFu;
+    for (unsigned n = 0; n < 200000u; n++) {
+        if (a == 0xFFFFFFu) {
+            printf("SRUSH chain check: %u packets, ends cleanly\n", n);
+            return;
+        }
+        if (a >= 0x200000u || (a & 3)) {
+            printf("SRUSH chain check: packet %u: bad address %06x\n", n, (unsigned)a);
+            return;
+        }
+        const uint32_t *pk = reinterpret_cast<const uint32_t *>(0x80000000u | a);
+        const unsigned len = pk[0] >> 24;
+        const uint32_t *w = pk + 1;
+        unsigned off = 0;
+        while (off < len) {
+            const unsigned k = gp0Words(w + off, len - off);
+            if (off + k > len) {
+                printf("SRUSH chain check: packet %u at %06x len %u: cmd %08x at word %u needs %u\n", n, (unsigned)a,
+                       len, (unsigned)w[off], off, k);
+                return;
+            }
+            off += k;
+        }
+        a = pk[0] & 0xFFFFFFu;
+    }
+    printf("SRUSH chain check: over 200000 packets (a loop?)\n");
+}
+#endif
+
+extern psyqo::GPU *g_ps1GPU;
+
+void sr::gpuUploadVram(const uint16_t *data, psyqo::Rect rect) {
+    if (!g_ps1GPU) return;
+    chainWait();
+    g_ps1GPU->uploadToVRAM(data, rect);
+}
+
 void sr::chainWait() {
     if (!chainBusy()) return;
     const uint16_t l0 = lines();
+#if SR_DEBUG_OVERLAY || SR_TEST
+    /* debug and test builds: a list the GPU never finishes is reported once (a hang otherwise shows nothing) */
+    uint32_t spins = 0;
+    while (dmaBusy() || !gpuReady()) {
+        if (++spins == 4000000u) {
+            printf("SRUSH GPU stall: MADR %08x CHCR %08x GPUSTAT %08x ra %p list %p..%p\n",
+                   (unsigned)DMA_CTRL[DMA_GPU].MADR, (unsigned)DMA_CTRL[DMA_GPU].CHCR,
+                   (unsigned)psyqo::Hardware::GPU::Ctrl, __builtin_return_address(0), curArena(), curArena() + s_curCap);
+            chainValidate(&s_otBuf[0][kOtBuckets]);
+            if (kChainBufs > 1) chainValidate(&s_otBuf[1][kOtBuckets]);
+        }
+    }
+#else
     while (dmaBusy() || !gpuReady()) {
     }
+#endif
     g_srChainWaits = g_srChainWaits + 1;
     (void)l0;
 }

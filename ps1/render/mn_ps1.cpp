@@ -43,6 +43,8 @@ extern "C" {
 #undef calloc
 #undef free
 
+extern "C" int g_srMenusDbgStory[3];   /* core.cpp: SRDEBUG story= (zone, act, character), -1 = none */
+
 namespace {
 
 inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -84,7 +86,11 @@ void mnHeapInit(uint8_t *base, uint32_t bytes) {
     s_heapHead->prev = nullptr;
 }
 
+void *mnHeapAllocHigh(size_t req);
+constexpr size_t kHighBytes = 64u * 1024u;   /* allocations this size and up come from the heap's top */
+
 void *mnHeapAlloc(size_t req) {
+    if (req >= kHighBytes) return mnHeapAllocHigh(req);
     if (req == 0) req = 8;
     const uint32_t need = (uint32_t)((req + 7u) & ~7u);
     for (HeapBlk *b = s_heapHead; b; b = b->next) {
@@ -105,6 +111,37 @@ void *mnHeapAlloc(size_t req) {
         if (s_heapUsed > s_heapPeak) s_heapPeak = s_heapUsed;
         s_heapAllocs++;
         return reinterpret_cast<uint8_t *>(b) + kHdrSz;
+    }
+    s_heapFails++;
+    return nullptr;
+}
+
+/* the same heap from its top (the last free block that fits, its top part), for every block of kHighBytes and up:
+ * a big temporary buffer freed under a small block made after it split the heap (the zone map's navigator faces,
+ * 368 KiB of 467, found 105 + 319 KiB free around a 24-byte block) */
+void *mnHeapAllocHigh(size_t req) {
+    if (req == 0) req = 8;
+    const uint32_t need = (uint32_t)((req + 7u) & ~7u);
+    HeapBlk *last = s_heapHead;
+    while (last && last->next) last = last->next;
+    for (HeapBlk *b = last; b; b = b->prev) {
+        if (b->size & 1u) continue;
+        if (b->size < need) continue;
+        HeapBlk *u = b;
+        if (b->size >= need + kHdrSz + 16u) {
+            u = reinterpret_cast<HeapBlk *>(reinterpret_cast<uint8_t *>(b) + kHdrSz + b->size - need - kHdrSz);
+            u->size = need;
+            u->prev = b;
+            u->next = b->next;
+            if (u->next) u->next->prev = u;
+            b->next = u;
+            b->size -= need + kHdrSz;
+        }
+        u->size |= 1u;
+        s_heapUsed += (u->size & ~1u);
+        if (s_heapUsed > s_heapPeak) s_heapPeak = s_heapUsed;
+        s_heapAllocs++;
+        return reinterpret_cast<uint8_t *>(u) + kHdrSz;
     }
     s_heapFails++;
     return nullptr;
@@ -142,6 +179,17 @@ const uint8_t *s_toc = nullptr;
 uint32_t s_tocCount = 0;
 bool s_needXaResume = false;
 MenuRequest s_exitReq; /* menus_stage_exit's request, served by the first opsRunFrame */
+/* P15 D15-2: ZoneMap_State_PlayTalkDemo's talk, handed to the core as a full-screen cutscene */
+int s_talkPending = 0, s_talkChar = 0, s_talkStep = 0;
+MenuZoneMapResume s_talkResume;
+int hookTalkStart(int character, int step) {
+    menus_zonemap_snapshot(&s_talkResume);
+    s_talkChar = character;
+    s_talkStep = step;
+    s_talkPending = 1;
+    return 0;
+}
+int hookTalkActive(void) { return 1; }   /* the menus stop here: the core takes over the frame the talk starts */
 
 uint32_t fnv1aLower(const char *s) {
     uint32_t h = 2166136261u;
@@ -440,6 +488,107 @@ void uploadBgPixelsFrom(const uint8_t *px, int w, int h, const Ps1BgTex *t) {
     }
 }
 
+/* MNDATA.PAK file -> a chunk buffer from the menu heap (16 KiB, less when the heap is short, one sector at
+ * least) -> one VRAM row at a time. Rows start at byte 528 (MNBG header + palette). Returns false when the file is
+ * missing, short or no sector fits. */
+bool streamBgPixels(const char *path, int w, int h, const Ps1BgTex *t) {
+    char norm[160];
+    uint32_t secOff = 0, byteSz = 0;
+    if (!normalizeMenuPath(path, norm) || !tocFind(fnv1aLower(norm), &secOff, &byteSz)) return false;
+    if (byteSz < 528u + (uint32_t)w * (uint32_t)h || w > 768) return false;
+    /* the whole file in one read when the heap has room (one seek, as the DC's single fread), else halves of it:
+     * every read pays a seek, so 8-sector chunks made a ZoneMap / ActSelect load ~2x slower */
+    const uint32_t fileSecs = (byteSz + 2047u) >> 11;
+    uint32_t chunkSecs = fileSecs < 32u ? fileSecs : 32u;
+    uint8_t *chunk = nullptr;
+    while (chunkSecs && !(chunk = static_cast<uint8_t *>(mnHeapAlloc(chunkSecs << 11)))) chunkSecs >>= 1;
+    if (!chunk) return false;
+#if SR_AUDIO
+    if (PS1XaPlaying()) {
+        PS1XaPause();
+        s_needXaResume = true;
+    }
+#endif
+    const uint32_t totalSecs = fileSecs;
+    const int hw = (w + 1) >> 1;
+    const int hwEven = (hw + 1) & ~1;
+    alignas(4) uint16_t rowBuf[384];
+    uint8_t *row = reinterpret_cast<uint8_t *>(rowBuf);
+    uint32_t pos = 0;      /* file offset of chunk[0] */
+    uint32_t rowFill = 0;  /* bytes of the current row gathered */
+    int y = 0;
+    bool ok = true;
+    for (uint32_t sec = 0; sec < totalSecs && y < h; sec += chunkSecs) {
+        const uint32_t n = totalSecs - sec < chunkSecs ? totalSecs - sec : chunkSecs;
+        if (!sr_cdReadBlocking(s_mndataLba + secOff + sec, n, chunk)) {
+            ok = false;
+            break;
+        }
+        const uint32_t end = pos + (n << 11);
+        uint32_t off = pos < 528u ? 528u - pos : 0u;
+        while (pos + off < end && y < h) {
+            const uint32_t take = (uint32_t)w - rowFill < end - (pos + off) ? (uint32_t)w - rowFill : end - (pos + off);
+            memcpy(row + rowFill, chunk + off, take);
+            rowFill += take;
+            off += take;
+            if (rowFill == (uint32_t)w) {
+                if (hwEven * 2 > w) memset(row + w, 0, (size_t)(hwEven * 2 - w));
+                vramUploadSync(rowBuf, t->vx, t->vy + y, hwEven, 1);
+                rowFill = 0;
+                y++;
+            }
+        }
+        pos = end;
+    }
+    mnHeapFree(chunk);
+    return ok && y == h;
+}
+
+/* mn_bg_load on the PS1 (mn_core.c): the MNBG header and palette from the file's first sector, the pixels
+ * streamed into VRAM by ensureBgUploaded; img->idx stays NULL, as it is after every PS1 upload */
+extern "C" MnBgImg *ps1_mn_bg_load(const char *path, const char *name) {
+    char norm[160];
+    uint32_t secOff = 0, byteSz = 0;
+    if (!normalizeMenuPath(path, norm) || !tocFind(fnv1aLower(norm), &secOff, &byteSz) || byteSz < 528u) {
+        printf("menus: missing %s\n", path);
+        return nullptr;
+    }
+    uint8_t *hdr = static_cast<uint8_t *>(mnHeapAlloc(2048));
+    if (!hdr) {
+        printf("menus: OOM reading %s header\n", norm);
+        return nullptr;
+    }
+#if SR_AUDIO
+    if (PS1XaPlaying()) {
+        PS1XaPause();
+        s_needXaResume = true;
+    }
+#endif
+    MnBgImg *img = nullptr;
+    if (sr_cdReadBlocking(s_mndataLba + secOff, 1, hdr) && memcmp(hdr, "MNBG", 4) == 0) {
+        const uint16_t w = (uint16_t)(hdr[4] | (hdr[5] << 8)), h = (uint16_t)(hdr[6] | (hdr[7] << 8));
+        if (528u + (uint32_t)w * h <= byteSz) img = static_cast<MnBgImg *>(ps1_mn_calloc(1, sizeof(MnBgImg)));
+        if (img) {
+            img->w = w;
+            img->h = h;
+            img->type = (uint16_t)(hdr[8] | (hdr[9] << 8));
+            img->pofs = (uint16_t)(hdr[10] | (hdr[11] << 8));
+            img->pslot = (uint16_t)(hdr[12] | (hdr[13] << 8));
+            memcpy(img->pal, hdr + 16, 512);
+        }
+    }
+    mnHeapFree(hdr);
+    if (!img) return nullptr;
+    for (img->tw = 8; img->tw < img->w; img->tw *= 2) {
+    }
+    for (img->th = 8; img->th < img->h; img->th *= 2) {
+    }
+    snprintf(img->name, sizeof(img->name), "%s", name);
+    img->dirty = 1;
+    ps1_mn_bg_on_load(img);
+    return img;
+}
+
 void uploadBgPixels(const MnBgImg *b, const Ps1BgTex *t) {
     uploadBgPixelsFrom(b->idx, b->w, b->h, t);
 }
@@ -481,17 +630,11 @@ Ps1BgTex *ensureBgUploaded(MnBgImg *b, bool freeIdxAfter) {
                 b->idx = nullptr;
             }
         } else if (b->name[0]) {
-            /* Reload evicted BG pixels on demand from MNDATA.PAK (0 permanent heap cost!). */
+            /* the pixels straight from MNDATA.PAK into VRAM, a few sectors at a time (first load and after an
+             * eviction): a 256x192 picture never needs its 48 KiB in the menu heap */
             char path[128];
             snprintf(path, sizeof(path), "%s/bg/%s.mnbg", g_mn_dir, b->name);
-            uint8_t *tmp = nullptr;
-            uint32_t tmpSz = 0;
-            if (ps1_mn_load_file(path, &tmp, &tmpSz) == 0) {
-                if (tmpSz >= 528u + (uint32_t)b->w * b->h) {
-                    uploadBgPixelsFrom(tmp + 528, b->w, b->h, t);
-                }
-                mnHeapFree(tmp);
-            }
+            streamBgPixels(path, b->w, b->h, t);
         }
         uploadBgClut(b, t);
         b->dirty = 0;
@@ -715,11 +858,19 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, uint32_t mndataLba, const u
     menuEnsureSysBank();
 #endif
 
+    g_menu_hooks.talk_demo_start = hookTalkStart;
+    g_menu_hooks.talk_demo_active = hookTalkActive;
+    s_talkPending = 0;
     if (menus_init() != 0) return false;
     s_exitReq.kind = MENU_REQ_NONE;
     if (resumeFromStage) {
         /* the original goes straight on from some exits (act 1 -> act 2, retry, next boss...): keep that request
          * for the first menu frame instead of dropping it (it left the game on a blank SegaLogo state, RV-51) */
+        if (g_srMenusDbgStory[0] >= 0) {
+            /* SRDEBUG story=: the stage was started without the menus; set what the story zone map had set */
+            menus_debug_story_stage(g_srMenusDbgStory[0], g_srMenusDbgStory[1], g_srMenusDbgStory[2]);
+            g_srMenusDbgStory[0] = -1;
+        }
         s_exitReq = menus_stage_exit(exitHow, score, lives, emeralds, time);
     }
     return true;
@@ -733,6 +884,14 @@ MenuRequest opsRunFrame(const InputState *in) {
         return r;
     }
     MenuRequest req = menus_run_frame(in);
+    if (s_talkPending == 1 && req.kind == MENU_REQ_NONE) {
+        s_talkPending = 2;
+        memset(&req, 0, sizeof(req));
+        req.kind = MENU_REQ_UNAVAILABLE;
+        req.scene = "TalkMap";
+        req.character = s_talkChar;
+        req.demo = s_talkStep;
+    }
 #if SR_AUDIO
     if (s_needXaResume && req.kind == MENU_REQ_NONE && PS1XaPaused()) {
         PS1XaResume();
@@ -904,6 +1063,11 @@ void opsSetSavePreset(uint32_t flags, uint16_t sonicProg, uint16_t blazeProg, ui
 const char *opsSceneName() { return mn_scene_name(); }
 int opsTextMask(const char *s, uint8_t *out, int w, int h) { return menus_text_mask(s, out, w, h); }
 int opsStoryStageNew() { return StoryProgress_IsStageNew() ? 1 : 0; }
+void opsTalkResume(MenuZoneMapResume *out) {
+    if (out) *out = s_talkResume;
+}
+void opsResumeZoneMap(const MenuZoneMapResume *r) { s_exitReq = menus_zonemap_resume(r); }
+void opsPostStaffRoll() { menus_post_staff_roll(); }
 
 const sr::MenusPs1Ops s_menusOps = {
     opsStart,
@@ -917,6 +1081,9 @@ const sr::MenusPs1Ops s_menusOps = {
     opsSceneName,
     opsTextMask,
     opsStoryStageNew,
+    opsTalkResume,
+    opsResumeZoneMap,
+    opsPostStaffRoll,
 };
 
 }  // namespace
@@ -952,7 +1119,15 @@ int ps1_mn_load_file(const char *path, uint8_t **out, uint32_t *size) {
     const uint32_t secCnt = (byteSz + 2047u) >> 11;
     uint8_t *buf = static_cast<uint8_t *>(mnHeapAlloc(secCnt << 11));
     if (!buf) {
-        printf("menus: OOM reading %s (%u B, used=%u)\n", norm, (unsigned)byteSz, (unsigned)s_heapUsed);
+        uint32_t big = 0, nfree = 0;
+        for (HeapBlk *b = s_heapHead; b; b = b->next)
+            if (!(b->size & 1u)) {
+                nfree++;
+                if (b->size > big) big = b->size;
+            }
+        printf("menus: OOM reading %s (%u B, used=%u, largest free %u in %u blocks, heap %u)\n", norm,
+               (unsigned)byteSz, (unsigned)s_heapUsed, (unsigned)big, (unsigned)nfree,
+               (unsigned)(s_heapEnd - s_heapBase));
         return -1;
     }
     if (!sr_cdReadBlocking(s_mndataLba + secOff, secCnt, buf)) {
@@ -968,8 +1143,11 @@ void ps1_mn_bg_on_load(MnBgImg *b) {
     ensureBgUploaded(b, true);
 }
 
-void ps1_mn_res_on_load(MnRes *r, int page_is_pt8_mask) {
-    if (!r || !g_ps1GPU) return;
+/* mn_res_load on the PS1 (mn_core.c): the VRAM handle and the PAL4 palettes once the palettes are parsed, then
+ * each atlas page uploaded (and its file freed) before the next page is read: the menu heap holds one page at a
+ * time, not the whole atlas (the act select over the zone map ran out with three 16 KiB pages) */
+extern "C" void ps1_mn_res_begin(MnRes *r) {
+    if (!r || !g_ps1GPU || r->atlas) return;
     Ps1ResTex *rt = static_cast<Ps1ResTex *>(mnHeapAlloc(sizeof(Ps1ResTex)));
     if (!rt) return;
     memset(rt, 0, sizeof(*rt));
@@ -998,53 +1176,54 @@ void ps1_mn_res_on_load(MnRes *r, int page_is_pt8_mask) {
             }
         }
     }
+    r->atlas = rt;
+}
 
-    /* Keep CPU-side 4bpp texels ONLY for resources that call mn_image_texel / mn_image_opaque! */
+extern "C" void ps1_mn_res_page(MnRes *r, int i, int is8) {
+    if (!r || i < 0 || i >= 4) return;
+    Ps1ResTex *rt = static_cast<Ps1ResTex *>(r->atlas);
+    if (!rt) return; /* no handle: the texels stay in the heap, as before */
     const bool keepTexels = (strncmp(r->id, "act__mnu_titl", 13) == 0) ||
                             (strncmp(r->id, "act__mnu_msg", 12) == 0);
-
-    for (int i = 0; i < r->n_pages && i < 4; i++) {
-        if (!r->texels[i]) continue;
-        const uint16_t w = r->pages[i].w, h = r->pages[i].h;
-        rt->pw[i] = w;
-        rt->ph[i] = h;
-        if (page_is_pt8_mask & (1 << i)) {
-            rt->is8bpp[i] = 1;
-            const int hw = (w + 1) >> 1;
+    if (!r->texels[i]) return;
+    const uint16_t w = r->pages[i].w, h = r->pages[i].h;
+    rt->pw[i] = w;
+    rt->ph[i] = h;
+    if (is8) {
+        rt->is8bpp[i] = 1;
+        const int hw = (w + 1) >> 1;
+        rt->rectSlot[i] = vramAllocRect(hw, h, hw > 64, &rt->vx[i], &rt->vy[i]);
+        while (rt->rectSlot[i] < 0 && evictOneInactiveBg(nullptr)) {
             rt->rectSlot[i] = vramAllocRect(hw, h, hw > 64, &rt->vx[i], &rt->vy[i]);
-            while (rt->rectSlot[i] < 0 && evictOneInactiveBg(nullptr)) {
-                rt->rectSlot[i] = vramAllocRect(hw, h, hw > 64, &rt->vx[i], &rt->vy[i]);
-            }
+        }
+        rt->pt8ClutSlot[i] = allocClut256(&rt->pt8Cx[i], &rt->pt8Cy[i]);
+        while (rt->pt8ClutSlot[i] < 0 && evictOneInactiveBg(nullptr)) {
             rt->pt8ClutSlot[i] = allocClut256(&rt->pt8Cx[i], &rt->pt8Cy[i]);
-            while (rt->pt8ClutSlot[i] < 0 && evictOneInactiveBg(nullptr)) {
-                rt->pt8ClutSlot[i] = allocClut256(&rt->pt8Cx[i], &rt->pt8Cy[i]);
-            }
-            if (rt->rectSlot[i] >= 0 && rt->pt8ClutSlot[i] >= 0) {
-                alignas(4) uint16_t clut[256];
-                const uint16_t *srcPal = reinterpret_cast<const uint16_t *>(r->texels[i]);
-                for (int k = 0; k < 256; k++) clut[k] = (k == 0 || srcPal[k] == 0) ? 0 : (uint16_t)(0x8000u | (srcPal[k] & 0x7FFFu));
-                vramUploadSync(clut, rt->pt8Cx[i], rt->pt8Cy[i], 256, 1);
-                vramUploadSync(reinterpret_cast<const uint16_t *>(r->texels[i] + 512), rt->vx[i], rt->vy[i], hw, h);
-            }
+        }
+        if (rt->rectSlot[i] >= 0 && rt->pt8ClutSlot[i] >= 0) {
+            alignas(4) uint16_t clut[256];
+            const uint16_t *srcPal = reinterpret_cast<const uint16_t *>(r->texels[i]);
+            for (int k = 0; k < 256; k++) clut[k] = (k == 0 || srcPal[k] == 0) ? 0 : (uint16_t)(0x8000u | (srcPal[k] & 0x7FFFu));
+            vramUploadSync(clut, rt->pt8Cx[i], rt->pt8Cy[i], 256, 1);
+            vramUploadSync(reinterpret_cast<const uint16_t *>(r->texels[i] + 512), rt->vx[i], rt->vy[i], hw, h);
+        }
+        mnHeapFree(r->texels[i]);
+        r->texels[i] = nullptr;
+    } else {
+        rt->is8bpp[i] = 0;
+        const int hw = w >> 2; /* 4bpp: 4 pixels per 16-bit halfword */
+        rt->rectSlot[i] = vramAllocRect(hw, h, hw > 64, &rt->vx[i], &rt->vy[i]);
+        while (rt->rectSlot[i] < 0 && evictOneInactiveBg(nullptr)) {
+            rt->rectSlot[i] = vramAllocRect(hw, h, hw > 64, &rt->vx[i], &rt->vy[i]);
+        }
+        if (rt->rectSlot[i] >= 0) {
+            vramUploadSync(reinterpret_cast<const uint16_t *>(r->texels[i]), rt->vx[i], rt->vy[i], hw, h);
+        }
+        if (!keepTexels) {
             mnHeapFree(r->texels[i]);
             r->texels[i] = nullptr;
-        } else {
-            rt->is8bpp[i] = 0;
-            const int hw = w >> 2; /* 4bpp: 4 pixels per 16-bit halfword */
-            rt->rectSlot[i] = vramAllocRect(hw, h, hw > 64, &rt->vx[i], &rt->vy[i]);
-            while (rt->rectSlot[i] < 0 && evictOneInactiveBg(nullptr)) {
-                rt->rectSlot[i] = vramAllocRect(hw, h, hw > 64, &rt->vx[i], &rt->vy[i]);
-            }
-            if (rt->rectSlot[i] >= 0) {
-                vramUploadSync(reinterpret_cast<const uint16_t *>(r->texels[i]), rt->vx[i], rt->vy[i], hw, h);
-            }
-            if (!keepTexels) {
-                mnHeapFree(r->texels[i]);
-                r->texels[i] = nullptr;
-            }
         }
     }
-    r->atlas = rt;
 }
 
 void mn_bg_release_tex(MnBgImg *b) {

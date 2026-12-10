@@ -123,6 +123,23 @@ void menus_vs_set_cpu(int on);
 /* ASCII text in the name plates' font (font8.bin glyphs, 8 px each) as an ink mask (1 = ink), w x h;
  * returns the width drawn (0: no font) */
 int menus_text_mask(const char *text, unsigned char *mask, int w, int h);
+/* A zone-map talk that the integrator runs apart from the menus (the PS1: the talk is a full-screen cutscene in
+ * the overlay slot the menus left). menus_zonemap_snapshot, called from talk_demo_start, records where the story
+ * goes on after the talk (the step ZoneMap_State_PlayTalkDemo goes on to, the node and the character's position);
+ * menus_zonemap_resume re-enters the zone map there (menus_stage_exit's zone-map entry, with the fade) once the
+ * talk has ended. The talk's own end (the 15 frames, the model fade-in) is the new zone map's fade-in. */
+typedef struct {
+    int valid;
+    int character;   /* ZmState.mode: 0 Sonic, 1 Blaze */
+    int step;        /* the pending story step (unk94 / unk98) */
+    int node;        /* unk14 */
+    int32_t x, y;    /* unk64 / unk68 */
+} MenuZoneMapResume;
+/* test aid (the PS1's SRDEBUG story=): a story stage entered without the menus; gGameState as the story zone map
+ * leaves it for that stage (StoryProgress / ZoneMap_StartAct), so menus_stage_exit goes on as after a real visit */
+void menus_debug_story_stage(int zone, int act, int character);
+void menus_zonemap_snapshot(MenuZoneMapResume *r);
+MenuRequest menus_zonemap_resume(const MenuZoneMapResume *r);
 void menus_shutdown(void);
 /* The staff roll ended with CS_NEXT_UNLOCK_NOTICES (PostStaffRoll): show the unlock
  * notices the save calls for (player-select page, sound test), then the SEGA logo.

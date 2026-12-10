@@ -458,6 +458,102 @@ int cs_pack_read(CsPic *p, const char *path, int i) {
     return 0;
 }
 
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* PS1: a picture's CSI1 header and palette only (blob = those bytes, img.px = NULL); cs_pic_stream_px puts the
+ * pixels into a texture from the disc a few sectors at a time, so a 256x192 picture never needs 48 KiB of heap */
+int cs_pic_load_head(CsPic *p, const char *name) {
+    char path[200];
+    u8 h[16];
+    FILE *f;
+    u32 npal, hsz;
+    memset(p, 0, sizeof(*p));
+    if (!name || !name[0])
+        return -1;
+    snprintf(path, sizeof(path), "%s/bg/%s.csi", g_cs_dir, name);
+    f = fopen(path, "rb");
+    if (!f)
+        goto fail;
+    if (fread(h, 1, 16, f) != 16 || memcmp(h, "CSI1", 4) != 0) {
+        fclose(f);
+        goto fail;
+    }
+    npal = rd16(h + 12);
+    hsz = 16u + 2u * npal;
+    p->blob = (u8 *)malloc(hsz);
+    if (!p->blob) {
+        fclose(f);
+        goto fail;
+    }
+    memcpy(p->blob, h, 16);
+    if (npal && fread(p->blob + 16, 1, 2u * npal, f) != 2u * npal) {
+        fclose(f);
+        free(p->blob);
+        p->blob = NULL;
+        goto fail;
+    }
+    fclose(f);
+    p->img.w = rd16(h + 4);
+    p->img.h = rd16(h + 6);
+    p->img.type = rd16(h + 8);
+    p->img.flags = rd16(h + 10);
+    p->img.npal = (u16)npal;
+    p->img.pofs = rd16(h + 14);
+    p->img.pal = (const u16 *)(p->blob + 16);
+    p->img.px = NULL;
+    return 0;
+fail:
+    printf("cutscene: missing %s\n", path);
+    return -1;
+}
+/* the pixel rows of name's CSI1 into t (rows 0..t->h - 1), read in whole sectors through a 4 KiB buffer */
+int cs_pic_stream_px(CsTex *t, const char *name, const CsImg *img, const u16 *pal) {
+    char path[200];
+    FILE *f;
+    u8 *buf, row[256];
+    u32 pos, end, sec, fill = 0;
+    int y = 0;
+    const int w = img->w, h = t->h < img->h ? t->h : img->h;
+    if (w <= 0 || w > 256)
+        return -1;
+    snprintf(path, sizeof(path), "%s/bg/%s.csi", g_cs_dir, name);
+    f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    buf = (u8 *)malloc(4096);
+    if (!buf) {
+        fclose(f);
+        return -1;
+    }
+    pos = 16u + 2u * img->npal;              /* the first pixel's file offset */
+    end = pos + (u32)w * (u32)h;
+    for (sec = pos & ~2047u; sec < end && y < h; sec += 4096u) {
+        u32 n, off;
+        if (fseek(f, (long)sec, SEEK_SET) != 0)
+            break;
+        n = (u32)fread(buf, 1, 4096, f);
+        if (!n)
+            break;
+        off = pos > sec ? pos - sec : 0u;
+        while (off < n && y < h) {
+            u32 take = (u32)w - fill;
+            if (take > n - off)
+                take = n - off;
+            memcpy(row + fill, buf + off, take);
+            fill += take;
+            off += take;
+            if (fill == (u32)w) {
+                cs_tex_put(t, 0, y, w, 1, row, w, pal);
+                fill = 0;
+                y++;
+            }
+        }
+    }
+    free(buf);
+    fclose(f);
+    return y == h ? 0 : -1;
+}
+#endif
+
 void cs_pic_free(CsPic *p) {
     free(p->blob);
     memset(p, 0, sizeof(*p));
@@ -736,7 +832,13 @@ void AnimatorSprite_Draw(CsSpr *s) {
 }
 
 /* ---------------------------------------------------------------- quads */
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* PS1: 160 (13 KiB of CUTSCENE.OVL instead of 43): every scene measured draws at most 19 (cs_ps1.cpp's "quads max"
+ * line); the slot's tail past the overlay holds the 3D scenes' boss work block (30 KiB) */
+#define QUAD_MAX 160
+#else
 #define QUAD_MAX 512
+#endif
 static CsQuad s_quads[QUAD_MAX];
 static int s_nquads;
 CsView g_cs_view;

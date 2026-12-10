@@ -132,6 +132,9 @@ typedef struct {
     u8 *blob;
     CsImg img;
 } CsPic;
+#if defined(SRUSH_PS1) && defined(__mips__)
+int cs_pic_load_head(CsPic *p, const char *name);   /* PS1: header + palette only, img.px = NULL */
+#endif
 int cs_pic_load(CsPic *p, const char *name);
 int cs_pack_read(CsPic *p, const char *path, int i);
 void cs_pack_cache_drop(void);   /* close the packs cs_pack_read keeps open (at the end of a cutscene) */
@@ -158,6 +161,9 @@ void cs_tex_free(CsTex *t);
  * CLUT; a row of w / 2 bytes (left texel in the low nibble, NULL = empty) uploads as it is */
 int cs_tex_init4(CsTex *t, int w, int h);
 void cs_tex_put4_row(CsTex *t, int y, const u8 *row4, const u16 *pal);
+/* the pixel rows of bg/<name>.csi (img from cs_pic_load_head) into t from the disc; cs_tex_put with idx NULL then
+ * changes only the palette (the fades) */
+int cs_pic_stream_px(CsTex *t, const char *name, const CsImg *img, const u16 *pal);
 #endif
 u16 cs_bgr_to_argb(u16 c);
 
@@ -258,6 +264,8 @@ typedef struct {
 int cs_anim_frames(const CsAnimSet *a, int idx);
 /* PS1: the 3D pack of a scene ("PD01.PAK", "TR0.PAK"); a no-op on the DC */
 void cs3d_scene(const char *pack);
+/* PS1: drop the scene's 3D pack before a 2D-only scene (the staff rolls); a no-op on the DC */
+void cs3d_release(void);
 int cs_anim_load(CsAnimSet *a, const char *file);
 void cs_anim_free(CsAnimSet *a);
 typedef struct {

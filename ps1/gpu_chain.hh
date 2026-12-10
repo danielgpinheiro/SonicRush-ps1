@@ -14,7 +14,15 @@
 
 #include <stdint.h>
 
+#include <psyqo/primitives/common.hh>
+
 namespace sr {
+
+/* psyqo's GPU::uploadToVRAM writes GP0 from the CPU and reprograms DMA2 without knowing this chain: one called while
+ * the previous frame's deferred list (chainKickPending) is still on DMA2 cuts that list short and the GPU stops
+ * (a timing race: DuckStation hung after cutscenes, PCSX-Redux finishes DMA at once). Every upload goes through here. */
+void gpuUploadVram(const uint16_t *data, psyqo::Rect rect);
+void chainValidate(const void *head);   /* debug/test builds: report a packet its commands do not fill */
 
 constexpr unsigned kOtBuckets = 1024;
 

@@ -257,7 +257,7 @@ static void buildTintPalette(const StagePack &pack) {
         tint[i] = (uint16_t)((c & 0x8000) | ((r * 3) / 5) | ((g ? g - 1 : 0) << 5) | (b << 10));
         s_bgRgb24[1][i] = ps1Bgr555ToRgb24(tint[i]);
     }
-    g_ps1GPU->uploadToVRAM(tint, {.pos = {{.x = 0, .y = 498}}, .size = {{.w = 256, .h = 1}}});
+    sr::gpuUploadVram(tint, {.pos = {{.x = 0, .y = 498}}, .size = {{.w = 256, .h = 1}}});
     SR_DBG(sr_dbgVramMark(0, 498, 256, 1));
 }
 
@@ -274,7 +274,7 @@ static void animateNeon(const StagePack &pack, unsigned frame) {
                              ((b > 31 ? 31 : b) << 10));
         s_bgRgb24[0][i] = ps1Bgr555ToRgb24(bank[i]);
     }
-    g_ps1GPU->uploadToVRAM(bank, {.pos = {{.x = 0, .y = 497}}, .size = {{.w = 16, .h = 1}}});
+    sr::gpuUploadVram(bank, {.pos = {{.x = 0, .y = 497}}, .size = {{.w = 16, .h = 1}}});
 }
 
 /* Emit one horizontal BG1 tile slice covering screen rows [sy0, sy0 + stripH) from tilemap row ty,
@@ -625,7 +625,7 @@ bool stageUpload(StagePack &pack) {
         const StageSection *src = stageSection(pack, tag);
         if (!src || w == 0 || h == 0 || x + w > 1024 || y + h > 512) continue;
         if (w * h * 2 > src->size) continue;
-        g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(src->data),
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(src->data),
                                {.pos = {{.x = (int16_t)x, .y = (int16_t)y}},
                                 .size = {{.w = (int16_t)w, .h = (int16_t)h}}});
         SR_DBG(sr_dbgVramMark((int)x, (int)y, (int)w, (int)h));
@@ -789,7 +789,7 @@ void stageZoneFxSync(const StagePack &pack) {
             if (isBg) s_bgRgb24[bgBank][i] = ps1Bgr555ToRgb24(ps1c);
         }
         sr::chainWait();
-        g_ps1GPU->uploadToVRAM(tmp, {.pos = {{.x = (int16_t)lo, .y = kRow[k]}}, .size = {{.w = (int16_t)(hi - lo), .h = 1}}});
+        sr::gpuUploadVram(tmp, {.pos = {{.x = (int16_t)lo, .y = kRow[k]}}, .size = {{.w = (int16_t)(hi - lo), .h = 1}}});
         if (!s_zfxSentOk[k]) {
             SR_DBG(sr_dbgVramMark(0, kRow[k], 256, 1));
             s_zfxSentOk[k] = 1;
@@ -907,7 +907,7 @@ static bool texUploadBlock(const StagePack &pack, unsigned id, unsigned slot) {
     const int x = (int)kVramPageX + (int)(cell & 3) * 32;
     const int y = (int)page * 256 + (int)(cell >> 2) * 64;
     sr::chainWait();
-    g_ps1GPU->uploadToVRAM(s_texWords,
+    sr::gpuUploadVram(s_texWords,
                            {.pos = {{.x = (int16_t)x, .y = (int16_t)y}},
                             .size = {{.w = 32, .h = 64}}});
     SR_DBG(sr_dbgVramMark(x, y, 32, 64));

@@ -124,6 +124,86 @@ class SrApp final : public psyqo::Application {
 SrApp g_app;
 sr::DemoScene g_scene;
 
+#if SR_DEBUG_OVERLAY || SR_TEST
+/* debug and test builds: a CPU exception other than an interrupt or a syscall prints its registers on the TTY and
+ * stops (the retail BIOS only loops; the headless DuckStation runs read the TTY). Vector 0x80 jumps to srExcStub,
+ * which hands interrupts and syscalls to the BIOS handler the vector named before. */
+extern "C" {
+uint32_t g_srBiosExc;
+uint32_t g_srCrashRegs[8];
+uint32_t g_srCrashStack[256];
+void srExcStub();
+[[noreturn]] void srCrashTty() {
+    uint32_t epc, bad, cause;
+    asm volatile("mfc0 %0, $14; nop" : "=r"(epc));
+    asm volatile("mfc0 %0, $8; nop" : "=r"(bad));
+    asm volatile("mfc0 %0, $13; nop" : "=r"(cause));
+    const uint32_t *r = g_srCrashRegs;
+    printf("SRUSH CRASH cause %08x epc %08x badv %08x ra %08x sp %08x\n", (unsigned)cause, (unsigned)epc,
+           (unsigned)bad, (unsigned)r[0], (unsigned)r[1]);
+    printf("SRUSH CRASH a0 %08x a1 %08x v0 %08x v1 %08x s0 %08x s1 %08x\n", (unsigned)r[2], (unsigned)r[3],
+           (unsigned)r[4], (unsigned)r[5], (unsigned)r[6], (unsigned)r[7]);
+    for (;;) {
+    }
+}
+}
+asm(R"(
+    .section .text.srExcStub, "ax", @progbits
+    .set push
+    .set noreorder
+    .set noat
+    .global srExcStub
+srExcStub:
+    mfc0  $k0, $13
+    nop
+    andi  $k0, $k0, 0x3c
+    beqz  $k0, 1f
+    addiu $k1, $k0, -0x20
+    beqz  $k1, 1f
+    nop
+    lui   $k0, %hi(g_srCrashRegs)
+    addiu $k0, $k0, %lo(g_srCrashRegs)
+    sw    $ra, 0($k0)
+    sw    $sp, 4($k0)
+    sw    $a0, 8($k0)
+    sw    $a1, 12($k0)
+    sw    $v0, 16($k0)
+    sw    $v1, 20($k0)
+    sw    $s0, 24($k0)
+    sw    $s1, 28($k0)
+    lui   $sp, %hi(g_srCrashStack + 1000)
+    addiu $sp, $sp, %lo(g_srCrashStack + 1000)
+    lui   $k0, %hi(srCrashTty)
+    addiu $k0, $k0, %lo(srCrashTty)
+    jr    $k0
+    nop
+1:
+    lui   $k0, %hi(g_srBiosExc)
+    addiu $k0, $k0, %lo(g_srBiosExc)
+    lw    $k0, 0($k0)
+    nop
+    jr    $k0
+    nop
+    .set pop
+)");
+static void srInstallCrashTty() {
+    volatile uint32_t *v = reinterpret_cast<volatile uint32_t *>(0x80000080u);
+    /* the BIOS vector: lui k0, hi; addiu/ori k0, k0, lo; jr k0; nop */
+    if ((v[0] & 0xffff0000u) != 0x3c1a0000u || ((v[1] & 0xffff0000u) != 0x275a0000u && (v[1] & 0xffff0000u) != 0x375a0000u) ||
+        v[2] != 0x03400008u) {
+        printf("SRUSH crash TTY: vector not the BIOS's (%08x %08x %08x)\n", (unsigned)v[0], (unsigned)v[1], (unsigned)v[2]);
+        return;
+    }
+    const uint32_t hi = v[0] & 0xffffu;
+    const uint32_t lo = v[1] & 0xffffu;
+    g_srBiosExc = (v[1] & 0xffff0000u) == 0x275a0000u ? (hi << 16) + (uint32_t)(int32_t)(int16_t)lo : (hi << 16) | lo;
+    const uintptr_t a = reinterpret_cast<uintptr_t>(srExcStub);
+    v[0] = 0x3c1a0000u | (uint32_t)(a >> 16);      /* lui k0, hi */
+    v[1] = 0x375a0000u | (uint32_t)(a & 0xffffu);  /* ori k0, k0, lo */
+    syscall_flushCache();
+}
+#endif
+
 void SrApp::prepare() {
     psyqo::GPU::Configuration config;
     config.set(psyqo::GPU::Resolution::W320)
@@ -135,6 +215,9 @@ void SrApp::prepare() {
     g_ps1GPU = &gpu();
     g_ps1CDRom = &m_cdrom;
     PS1IrqGuardInstall();
+#if SR_DEBUG_OVERLAY || SR_TEST
+    srInstallCrashTty();
+#endif
     PS1DetectGpu();
     sr::arenaInit();
 }

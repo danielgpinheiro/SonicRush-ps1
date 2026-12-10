@@ -34,7 +34,7 @@ bool vcachePut(unsigned slot, const void *src, uint32_t bytes) {
     int16_t x, y;
     slotRect(slot, x, y);
     const int16_t h = (int16_t)((bytes + 127u) / 128u);
-    g_ps1GPU->uploadToVRAM(reinterpret_cast<const uint16_t *>(src),
+    sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(src),
                            {.pos = {{.x = x, .y = y}}, .size = {{.w = 64, .h = h}}});
     waitGpuReady();
     return true;

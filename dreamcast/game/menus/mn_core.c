@@ -335,6 +335,11 @@ MnBgImg *mn_bg_load(const char *bbg_path) {
     memcpy(name, base, n);
     name[n] = 0;
     snprintf(path, sizeof(path), "%s/bg/%s.mnbg", g_mn_dir, name);
+#if defined(SRUSH_PS1) && defined(__mips__)
+    /* the PS1 streams the pixels into VRAM (mn_ps1.cpp): no 48 KiB file + 48 KiB idx copy in the menu heap */
+    (void)b; (void)size;
+    return ps1_mn_bg_load(path, name);
+#endif
     if (mn_load_file(path, &b, &size) != 0) {
         fprintf(stderr, "menus: missing %s\n", path);
         return NULL;
@@ -518,32 +523,31 @@ MnRes *mn_res_load(const char *bac_path) {
         memset(&r->pal, 0, sizeof(r->pal));
     }
 #if defined(SRUSH_PS1) && defined(__mips__)
-    {
-        int pt8_mask = 0;
-        for (i = 0; i < r->n_pages; i++) {
-            u8 *px;
-            u32 psz;
-            if (sprpal_page_is_pal4(&r->pal, i)) {
-                snprintf(path, sizeof(path), "%s/%s/atlas%d.pt4", g_mn_sprite_dir, id, i);
-                if (mn_load_file(path, &px, &psz) == 0) {
-                    if (psz == (u32)r->pages[i].w * r->pages[i].h / 2) {
-                        r->texels[i] = px;
-                        continue;
-                    }
-                    free(px);
-                }
-            }
-            snprintf(path, sizeof(path), "%s/%s/atlas%d.pt8", g_mn_sprite_dir, id, i);
+    /* each page into VRAM (and its file freed) before the next is read: one page in the menu heap at a time */
+    ps1_mn_res_begin(r);
+    for (i = 0; i < r->n_pages; i++) {
+        u8 *px;
+        u32 psz;
+        if (sprpal_page_is_pal4(&r->pal, i)) {
+            snprintf(path, sizeof(path), "%s/%s/atlas%d.pt4", g_mn_sprite_dir, id, i);
             if (mn_load_file(path, &px, &psz) == 0) {
-                if (psz == 512u + (u32)r->pages[i].w * r->pages[i].h) {
+                if (psz == (u32)r->pages[i].w * r->pages[i].h / 2) {
                     r->texels[i] = px;
-                    pt8_mask |= (1 << i);
+                    ps1_mn_res_page(r, i, 0);
                     continue;
                 }
                 free(px);
             }
         }
-        ps1_mn_res_on_load(r, pt8_mask);
+        snprintf(path, sizeof(path), "%s/%s/atlas%d.pt8", g_mn_sprite_dir, id, i);
+        if (mn_load_file(path, &px, &psz) == 0) {
+            if (psz == 512u + (u32)r->pages[i].w * r->pages[i].h) {
+                r->texels[i] = px;
+                ps1_mn_res_page(r, i, 1);
+                continue;
+            }
+            free(px);
+        }
     }
 #else
     for (i = 0; i < r->n_pages; i++) {

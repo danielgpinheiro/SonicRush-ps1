@@ -27,7 +27,9 @@ int ps1_mn_load_file(const char *path, uint8_t **out, uint32_t *size);
 struct MnBgImg;
 struct MnRes;
 void ps1_mn_bg_on_load(struct MnBgImg *b);
-void ps1_mn_res_on_load(struct MnRes *r, int page_is_pt8_mask);
+struct MnBgImg *ps1_mn_bg_load(const char *path, const char *name);
+void ps1_mn_res_begin(struct MnRes *r);
+void ps1_mn_res_page(struct MnRes *r, int page, int is8);
 #define malloc ps1_mn_malloc
 #define calloc ps1_mn_calloc
 #define free ps1_mn_free
@@ -518,6 +520,7 @@ void PlayerSelectMenu_StartMode(int mode);
 void ZoneMap_StartDefault(void);          /* SceneChange_ToZoneMap */
 void ZoneMap_StartFromStage(void);        /* SceneChange_ToZoneMap_1_1: straight to the act select */
 void ZoneMap_StartFromStageWithFade(void); /* SceneChange_ToZoneMap_1_0 */
+void ZoneMap_SetResume(const MenuZoneMapResume *r);   /* menus_zonemap_resume */
 void ZoneActSelectMode_Start(void);
 void Options_StartFromTitleMenu(void);
 /* Options at PLAYER DATA (OptionsMenu_Create(.., page, child)): back from Records,

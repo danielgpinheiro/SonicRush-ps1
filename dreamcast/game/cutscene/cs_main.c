@@ -36,10 +36,12 @@ const CsResult *cutscene_result(void) { return &g_cs_result; }
 void cs_scene_change(CsNext next) {
     switch (next) {
     case CS_NEXT_STAFFROLL:
+        cs3d_release();
         cs_log("scene StaffRoll");
         StaffRoll_Create(g_cs_story.character == 0 ? 0 : 1);
         return;
     case CS_NEXT_EXTRA_STAFFROLL:
+        cs3d_release();   /* the extra ending's PlayerDemo 0x2a pack (PD42) */
         cs_log("scene ExtraStaffRoll");
         StaffRoll_Create(2);
         return;

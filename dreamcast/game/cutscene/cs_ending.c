@@ -175,21 +175,33 @@ static void layer_pal(EdLayer *l) {
     }
 }
 static CsTex *layer_tex(EdLayer *l) {
+    int fresh;
     if (!l->ok)
         return NULL;
 #if defined(SRUSH_PS1) && defined(__mips__)
+    /* a lazy picture: its header and palette only; the pixels go from the disc straight into the new texture (the
+     * extra staff roll's three credit maps leave no 48 KiB hole for a whole picture) */
     if (l->lazy[0] && !l->pic.blob) {
-        if (cs_pic_load(&l->pic, l->lazy) != 0) {
+        if (cs_pic_load_head(&l->pic, l->lazy) != 0) {
             l->ok = 0;
             return NULL;
         }
+        if (l->tex.argb)
+            cs_tex_free(&l->tex);
         l->dirty = 1;
     }
 #endif
+    fresh = !l->tex.argb;
     if (!l->tex.argb && cs_tex_init(&l->tex, l->pic.img.w, l->pic.img.h > 1024 ? 1024 : l->pic.img.h) != 0)
         return NULL;
-    if (l->dirty) {
+    if (l->dirty || fresh) {
         layer_pal(l);
+#if defined(SRUSH_PS1) && defined(__mips__)
+        if (l->lazy[0] && fresh) {
+            if (cs_pic_stream_px(&l->tex, l->lazy, &l->pic.img, l->pal) != 0)
+                printf("cutscene: picture %s short\n", l->lazy);
+        } else
+#endif
         cs_tex_put(&l->tex, 0, 0, l->pic.img.w, l->tex.h, l->pic.img.px, l->pic.img.w, l->pal);
         l->dirty = 0;
     }

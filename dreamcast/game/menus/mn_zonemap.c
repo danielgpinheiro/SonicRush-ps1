@@ -1324,6 +1324,22 @@ static void ZoneMap_RunBlazeStoryStep(void);
 
 #define ZS TASK_WORK(ZmState)
 
+static MenuZoneMapResume s_zm_resume;   /* menus_zonemap_resume: applied by the next ZoneMap_CreateState */
+
+void menus_zonemap_snapshot(MenuZoneMapResume *r) {
+    ZmState *w = ZS;
+    memset(r, 0, sizeof(*r));
+    if (!w)
+        return;
+    r->valid = 1;
+    r->character = w->mode;
+    r->step = w->mode == 0 ? w->unk94 : w->unk98;
+    r->node = w->unk14;
+    r->x = w->unk64;
+    r->y = w->unk68;
+}
+void ZoneMap_SetResume(const MenuZoneMapResume *r) { s_zm_resume = *r; }
+
 static void ZoneMap_SelectNextState(void) {
     ZmState *w = ZS;
     w->unk74 = 0;
@@ -2499,6 +2515,18 @@ static ZmState *ZoneMap_CreateState(ZoneMapWork *map, s32 alt, s32 mode) {
     ZoneMap_RevealNodesForStory(w);
     w->unk64 = map->nodes.pts[w->unk14].x << 12;
     w->unk68 = map->nodes.pts[w->unk14].y << 12;
+    if (s_zm_resume.valid && s_zm_resume.character == w->mode) {
+        /* back from a talk run apart (menus_zonemap_resume): the step after it, where the character stood */
+        if (w->mode == 0)
+            w->unk4 = s_zm_resume.step;
+        else
+            w->unk8 = s_zm_resume.step;
+        w->unk14 = s_zm_resume.node;
+        w->unk64 = s_zm_resume.x;
+        w->unk68 = s_zm_resume.y;
+        w->unk90 = 0;
+    }
+    s_zm_resume.valid = 0;
     ZoneMap_SetCharModelRotY(&map->cm, 0x1000);
     ZoneMap_CalcClampedScroll(&map->map, w->unk64 >> 12, w->unk68 >> 12, &w->unk6c, &w->unk70);
     map->map.idx = w->unkc;

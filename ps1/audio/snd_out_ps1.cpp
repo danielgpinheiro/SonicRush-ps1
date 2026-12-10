@@ -132,22 +132,59 @@ bool mapPathToFtb(const char *path, char out[32]) {
     return false;
 }
 
+/* A temporary CD scratch: the largest chunk (16, 8, 4 or 2 KiB) whose `perChunk` buffers (each chunk + `extra`
+ * bytes) fit in the overlay arena, else in the pool. A cutscene's 3D work can leave the overlay slot with less than
+ * the 16 KiB chunk (CS_SCRIPT 0: TR0's work, then the sound bank of PlayerDemo 30): smaller chunks, more reads. The
+ * caller releases `*arena` to `*mark`. */
+void *(*s_tempAlloc)(uint32_t) = nullptr;   /* ps1_audio_set_temp_heap: the scene's heap, when the arenas are full */
+void (*s_tempFree)(void *) = nullptr;
+
+uint32_t cdScratch(unsigned perChunk, uint32_t extra, uint8_t **bufs, sr::Arena **arena, uint8_t **mark) {
+    static const sr::ArenaKind kinds[1] = {sr::kArOverlay};
+    for (uint32_t chunk = kStreamChunk; chunk >= 2048u; chunk >>= 1) {
+        for (const sr::ArenaKind k : kinds) {
+            sr::Arena &a = sr::g_arena[k];
+            if (a.room() < perChunk * (chunk + extra + 64u)) continue;
+            uint8_t *m = a.mark();
+            bool ok = true;
+            for (unsigned i = 0; i < perChunk && ok; i++) ok = (bufs[i] = a.alloc(chunk + (i == 0 ? extra : 0u), 64)) != nullptr;
+            if (!ok) { a.release(m); continue; }
+            *arena = &a;
+            *mark = m;
+            return chunk;
+        }
+        /* last: a block of the scene's heap (no arena; *mark is the block to free) */
+        if (s_tempAlloc) {
+            uint8_t *blk = static_cast<uint8_t *>(s_tempAlloc(perChunk * (chunk + 64u) + extra + 64u));
+            if (blk) {
+                uint8_t *p = reinterpret_cast<uint8_t *>(((uintptr_t)blk + 63u) & ~(uintptr_t)63u);
+                for (unsigned i = 0; i < perChunk; i++) {
+                    bufs[i] = p;
+                    p += ((chunk + (i == 0 ? extra : 0u)) + 63u) & ~63u;
+                }
+                *arena = nullptr;
+                *mark = blk;
+                return chunk;
+            }
+        }
+    }
+    return 0;
+}
+
 /* Stream `size` bytes from CD (`lba`, byte offset `fileOff`) directly into SPU RAM at `spuDst`
  * using a temporary 16 KiB scratch slice from OverlaySlot (released before returning -> 0 permanent RAM). */
 bool streamCdToSpu(uint32_t lba, uint32_t fileOff, uint32_t size, uint32_t spuDst) {
     if (size == 0) return true;
     if ((spuDst & 7u) || spuDst + size > PS1_SPU_SAMPLE_END) return false;
 
-    sr::Arena &ovl = sr::g_arena[sr::kArOverlay];
-    uint8_t *mark = ovl.mark();
-    /* Use 16 KiB chunks normally, or 8 KiB chunks when MENUS.OVL (~218 KiB) leaves ~38 KiB in OverlaySlot. */
-    const uint32_t chunk = (ovl.room() >= kStreamChunk * 2u + 2048u) ? kStreamChunk : (8u * 1024u);
-    uint8_t *cdBuf = ovl.alloc(chunk + 2048u, 64);
-    uint8_t *spuBuf = ovl.alloc(chunk, 64);
-    if (!cdBuf || !spuBuf) {
-        ovl.release(mark);
-        return false;
-    }
+    /* 16 KiB chunks normally; smaller when MENUS.OVL (~218 KiB) or a cutscene's 3D work leaves less room */
+    uint8_t *bufs[2] = {nullptr, nullptr};
+    sr::Arena *arena = nullptr;
+    uint8_t *mark = nullptr;
+    const uint32_t chunk = cdScratch(2, 2048u, bufs, &arena, &mark);
+    if (!chunk) return false;
+    uint8_t *cdBuf = bufs[0];
+    uint8_t *spuBuf = bufs[1];
 
     uint32_t rem = size;
     uint32_t curOff = fileOff;
@@ -173,26 +210,25 @@ bool streamCdToSpu(uint32_t lba, uint32_t fileOff, uint32_t size, uint32_t spuDs
         rem -= take;
     }
 
-    ovl.release(mark);
+    if (arena) arena->release(mark);
+    else if (s_tempFree) s_tempFree(mark);
     return ok;
 }
 
 /* Read `size` bytes from CD (`lba`, byte offset `fileOff`) into `dst` via OverlaySlot scratch. */
 bool readCdRange(uint32_t lba, uint32_t fileOff, uint32_t size, uint8_t *dst) {
     if (size == 0) return true;
-    sr::Arena &ovl = sr::g_arena[sr::kArOverlay];
-    uint8_t *mark = ovl.mark();
-    uint8_t *cdBuf = ovl.alloc(kStreamChunk + 2048u, 64);
-    if (!cdBuf) {
-        ovl.release(mark);
-        return false;
-    }
+    uint8_t *cdBuf = nullptr;
+    sr::Arena *arena = nullptr;
+    uint8_t *mark = nullptr;
+    const uint32_t chunk = cdScratch(1, 2048u, &cdBuf, &arena, &mark);
+    if (!chunk) return false;
     uint32_t rem = size;
     uint32_t curOff = fileOff;
     uint32_t dstOff = 0;
     bool ok = true;
     while (rem > 0) {
-        const uint32_t take = rem < kStreamChunk ? rem : kStreamChunk;
+        const uint32_t take = rem < chunk ? rem : chunk;
         const uint32_t startSec = curOff >> 11;
         const uint32_t skip = curOff & 2047u;
         const uint32_t endSec = (curOff + take + 2047u) >> 11;
@@ -205,7 +241,8 @@ bool readCdRange(uint32_t lba, uint32_t fileOff, uint32_t size, uint8_t *dst) {
         dstOff += take;
         rem -= take;
     }
-    ovl.release(mark);
+    if (arena) arena->release(mark);
+    else if (s_tempFree) s_tempFree(mark);
     return ok;
 }
 
@@ -463,6 +500,13 @@ void snd_out_stop(int ch) {
     s_chMask &= ~(1u << ch);
     g_srSndStops = g_srSndStops + 1u;
     logEvent(2, ch, 0, 0, 0, 0);
+}
+
+/* CUTSCENE.OVL's heap (cs_ps1.cpp): a cutscene takes the pack and pool arenas for its heap and its 3D work the rest
+ * of the overlay slot, so the bank reads borrow their CD scratch from that heap for the length of one read */
+void ps1_audio_set_temp_heap(void *(*alloc)(uint32_t), void (*release)(void *)) {
+    s_tempAlloc = alloc;
+    s_tempFree = release;
 }
 
 void *snd_out_read_file(const char *path, uint32_t off, uint32_t size) {

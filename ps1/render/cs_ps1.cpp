@@ -33,6 +33,12 @@ void cs3d_shutdown(void);
 #undef calloc
 #undef free
 
+/* resident (ps1/game/core.cpp, ps1/demo.cpp): a zone map frame held at (448,256) for a CS_TALK_MAP; this frame's
+ * draw buffer y */
+extern "C" void ps1_audio_set_temp_heap(void *(*alloc)(uint32_t), void (*release)(void *));
+extern "C" int g_srCsHeldFrame;
+extern "C" int g_srFbY;
+
 namespace {
 
 /* ============================================================================ heap */
@@ -80,6 +86,17 @@ void *heapAlloc(size_t req) {
     }
     s_heapFails++;
     printf("cutscene: heap full (%u B asked, %u used)\n", (unsigned)req, (unsigned)s_heapUsed);
+#if SR_DEBUG_OVERLAY || SR_TEST
+    /* debug and test builds: the blocks once, the first time it is short */
+    static bool s_dumped = false;
+    if (!s_dumped) {
+        s_dumped = true;
+        for (HeapBlk *b = s_heapHead; b; b = b->next)
+            if ((b->size & ~1u) >= 4096u)
+                printf("cutscene: heap %s %u at +%u\n", (b->size & 1u) ? "used" : "free", (unsigned)(b->size & ~1u),
+                       (unsigned)(reinterpret_cast<uint8_t *>(b) - s_heapBase));
+    }
+#endif
     return nullptr;
 }
 
@@ -147,6 +164,7 @@ constexpr int kVramX0 = 320, kVramX1 = 832;
  * allocator keeps out of them always (they are reserved at start), leaving x 320..447 of both bands and x 512..767 of
  * the top one, and CLUT rows 240..255, 496, 497, 499..505 (only in the kinds that can play one: opsStart). */
 bool s_res3d;   /* this cutscene can play a 3D scene: the boss runtime's VRAM stays reserved */
+bool s_held;    /* CS_TALK_MAP over the zone map's held frame (D15-2) */
 inline bool clutRowBoss(int y) { return s_res3d && (y == 498 || y >= 506); }
 constexpr int kMaxRects = 48;
 struct VRect {
@@ -176,10 +194,13 @@ int vramAlloc(int hw, int h, uint16_t *ox, uint16_t *oy) {
     /* a rectangle of up to 64 halfwords stays inside one 64-halfword page column; wider ones start on one */
     const int xstep = hw <= 64 ? 4 : 64;
     const int h8 = (h + 7) & ~7;
+    /* a 2D-only cutscene (no 3D scene reserved, or its pack released) also has x 832..1023: the boss runtime's
+     * pages are the only thing there (the extra staff roll shows three 256x192 pictures with the credit maps) */
+    const int x1 = s_res3d ? kVramX1 : 1024;
     for (int band = 0; band < 2; band++) {
         const int yb = band * 256;
         for (int y = yb; y + h8 <= yb + 256; y += 8)
-            for (int x = kVramX0; x + hw <= kVramX1; x += xstep) {
+            for (int x = kVramX0; x + hw <= x1; x += xstep) {
                 if (hw <= 64 && (x >> 6) != ((x + hw - 1) >> 6)) continue;
                 if (!rectFree(x, y, hw, h8)) continue;
                 s_rects[slot] = {(int16_t)x, (int16_t)y, (int16_t)hw, (int16_t)h8, true};
@@ -190,6 +211,16 @@ int vramAlloc(int hw, int h, uint16_t *ox, uint16_t *oy) {
     }
     s_vramFails++;
     printf("cutscene: VRAM full (%dx%d)\n", hw, h);
+#if SR_DEBUG_OVERLAY || SR_TEST
+    /* debug and test builds: the rectangles once, the first time it is short */
+    static bool s_dumped = false;
+    if (!s_dumped) {
+        s_dumped = true;
+        for (int i = 0; i < kMaxRects; i++)
+            if (s_rects[i].used)
+                printf("cutscene: vram %d (%d,%d) %dx%d\n", i, s_rects[i].x, s_rects[i].y, s_rects[i].w, s_rects[i].h);
+    }
+#endif
     return -1;
 }
 void vramFree(int slot) {
@@ -437,6 +468,12 @@ int cs_tex_init(CsTex *t, int w, int h) {
 void cs_tex_put(CsTex *t, int x, int y, int w, int h, const u8 *idx, int stride, const u16 *pal) {
     TexVram *v = static_cast<TexVram *>(t->pvr);
     if (!v) return;
+    if (!idx) {
+        /* a streamed picture (cs_pic_stream_px): its pixels are in VRAM already, a fade changes the CLUT only */
+        uploadClut(v, pal, t->fill);
+        t->dirty = 0;
+        return;
+    }
     /* clip to the texture; 8 bpp texels go two to a halfword: an odd start / width takes one more texel of the
      * source row (index 0 = transparent: the rows the modules compose are padded) */
     if (x < 0) { idx -= x; w += x; x = 0; }
@@ -651,6 +688,14 @@ void cs_res_free(CsRes *r) {
 
 void cutscene_draw_list(int list) { (void)list; }
 
+/* cs3d_release (cs3d_ps1.cpp): no 3D scene follows (the extra ending's staff roll), so the boss runtime's pages
+ * and CLUT rows reserved by opsStart go back to the 2D allocator */
+void ps1_cs_release_3d_vram(void) {
+    if (!s_res3d) return;
+    for (int i = 0; i < 3; i++) s_rects[i].used = false;
+    s_res3d = false;
+}
+
 }  // extern "C"
 
 /* ============================================================================ draw + ops */
@@ -662,7 +707,17 @@ void csDraw() {
     s_quadsLast = (uint32_t)n;
     if ((uint32_t)n > s_quadsMax) s_quadsMax = (uint32_t)n;
     /* full-screen: the backdrop (black when the module sets none: the DC clears to black) */
-    if (cutscene_is_fullscreen() || !g_cs_backdrop) emitFlatRect(1020, 0, 0, 320, 240, g_cs_backdrop | 0xFF000000u);
+    if (s_held) {
+        /* GP0 80h: the held map frame into this frame's draw buffer, behind everything (no drawing offset) */
+        if (uint32_t *w = sr::chainPrim(4, 1021)) {
+            w[0] = 0x80000000u;
+            w[1] = (256u << 16) | 448u;
+            w[2] = ((uint32_t)g_srFbY << 16) | 0u;
+            w[3] = (240u << 16) | 320u;
+        }
+    } else if (cutscene_is_fullscreen() || !g_cs_backdrop) {
+        emitFlatRect(1020, 0, 0, 320, 240, g_cs_backdrop | 0xFF000000u);
+    }
     /* back to front: the first quad is the farthest. chainPrim links at the head of a bucket and the GPU draws the
      * higher buckets first, so the walk goes front (last) to back with increasing buckets */
     int ot = 16;
@@ -697,6 +752,9 @@ void csDraw() {
     s_frames++;
 }
 
+void *audioTempAlloc(uint32_t n) { return heapAlloc(n); }
+void audioTempFree(void *p) { heapFree(p); }
+
 bool opsStart(uint8_t *heapBase, uint32_t heapBytes, const CsStory *story, int kind, int id, int character,
               const char *returnBank) {
     heapInit(heapBase, heapBytes);
@@ -709,6 +767,11 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, const CsStory *story, int k
         s_rects[1] = {768, 0, 64, 256, true};
         s_rects[2] = {448, 256, 384, 256, true};
     }
+    /* a zone-map talk (D15-2): the map's last frame, held at (448,256) by the core, is the talk's background */
+    s_held = kind == CS_TALK_MAP && g_srCsHeldFrame;
+    if (s_held) s_rects[2] = {448, 256, 320, 240, true};
+    /* the map step of a zone-map talk (the core passes -1 - step): ZoneMap_SelectTalkDemo's talk id */
+    if (kind == CS_TALK_MAP && id < 0) id = cutscene_zonemap_talk_id(character, -1 - id);
     s_clut256Mask = 0;
     memset(s_clut16Mask, 0, sizeof(s_clut16Mask));
     s_vramFails = s_clutFails = s_frames = s_quadsMax = s_quadsLast = 0;
@@ -718,6 +781,7 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, const CsStory *story, int k
         printf("cutscene: CS.PAK missing\n");
         return false;
     }
+    ps1_audio_set_temp_heap(audioTempAlloc, audioTempFree);
     cutscene_set_paths("/cd/cutscene", "/cd/cssp", "/cd/models", "/cd/music");
     cutscene_set_story(story);
     cutscene_set_return_bank(returnBank);
@@ -733,6 +797,7 @@ int opsRunFrame(const InputState *in) { return cutscene_run_frame(in); }
 
 void opsShutdown() {
     cutscene_shutdown();
+    ps1_audio_set_temp_heap(nullptr, nullptr);
     cs3d_shutdown();
     sr_vfs_unmount();
     printf("cutscene: end after %u frames, heap peak %u KiB fails %u, VRAM fails %u CLUT fails %u, quads max %u\n",

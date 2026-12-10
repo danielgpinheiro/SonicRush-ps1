@@ -124,8 +124,9 @@ void cs_snd_bank(int ssar) {
     if (ssar == s_bank_ssar)
         return;
     snprintf(name, sizeof(name), "sys_a%02d", ssar);
-    if (sound_load_bank(name) != 0) {
-        printf("cutscene: sound bank %s missing\n", name);
+    int rc = sound_load_bank(name);
+    if (rc != 0) {
+        printf("cutscene: sound bank %s missing (%d)\n", name, rc);
         s_bank_ssar = -1;
         return;
     }
