@@ -24,6 +24,9 @@ extern SrCard g_srCard;
  * is another one at the next save */
 extern int32_t g_srCardFail, g_srCardSwap;
 
+/* P16c: the build stamp from VERSION.TXT, drawn on the title screen (bottom left); empty without the file */
+extern char g_srVersion[20];
+
 #ifdef __cplusplus
 }
 namespace sr {

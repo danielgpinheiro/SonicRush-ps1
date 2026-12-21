@@ -24,6 +24,7 @@
 #include "srbuild.h"
 #include "platform/cdread.hh"
 #include "platform/perf.hh"
+#include "render/loading.hh"
 
 #include <psyqo/kernel.hh>
 
@@ -252,6 +253,7 @@ bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst) {
         bool abortSent = false, gaveUp = false;
         while (!done) {
             psyqo::Kernel::Internal::pumpCallbacks();
+            sr::loadingTick();
             const uint32_t now = sr::lines();
             const uint32_t d = (now - last) & 0xFFFFu;
             waited += d;

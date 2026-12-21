@@ -6,6 +6,7 @@
  *   0x01000..0x30FFF (192 KiB) : CORE.SRB (sys_a05, resident from boot)
  *   0x31000..0x38FFF ( 32 KiB) : JINGLE.SRB (SEQ_1up / SEQ_muteki / SEQ_brethless)
  *   0x39000..0x68FFF (192 KiB) : Active zone Z_*.SRB (streamed via SPU DMA4)
+ *   0x7AFC0..0x7F7FF ( 18 KiB) : the loading picture (render/loading.cpp)
  *   0x7F800..0x7F9FF ( 256 B ) : 8 exact 56-sample (7x8) DS PSG duty ADPCM loops
  *   0x7FFE0..0x7FFEF (  16 B ) : Silent looping ADPCM park block
  */
@@ -175,7 +176,7 @@ uint32_t cdScratch(unsigned perChunk, uint32_t extra, uint8_t **bufs, sr::Arena 
  * using a temporary 16 KiB scratch slice from OverlaySlot (released before returning -> 0 permanent RAM). */
 bool streamCdToSpu(uint32_t lba, uint32_t fileOff, uint32_t size, uint32_t spuDst) {
     if (size == 0) return true;
-    if ((spuDst & 7u) || spuDst + size > PS1_SPU_SAMPLE_END) return false;
+    if ((spuDst & 7u) || spuDst + size > PS1_SPU_PSG_BASE) return false;
 
     /* 16 KiB chunks normally; smaller when MENUS.OVL (~218 KiB) or a cutscene's 3D work leaves less room */
     uint8_t *bufs[2] = {nullptr, nullptr};
@@ -299,6 +300,17 @@ int ps1AudioResolvePath(const char *path, uint32_t *lba, uint32_t *size) {
     return sr_ftbFind(ftbName, lba, size) ? 1 : 0;
 }
 
+/* the loading picture goes to its place in SPU RAM before the first long load; false without the file */
+bool ps1AudioLoadIcon(void) {
+    if (!s_spuInited) {
+        PS1SpuInit();
+        s_spuInited = true;
+    }
+    uint32_t lba = 0, sz = 0;
+    return sr_ftbFind("LOADICON.BIN", &lba, &sz) && sz == PS1_SPU_ICON_BYTES &&
+           streamCdToSpu(lba, 0, sz, PS1_SPU_ICON_BASE);
+}
+
 int ps1AudioBootPreload(void) {
     if (!s_spuInited) {
         PS1SpuInit();
@@ -412,7 +424,7 @@ int snd_out_upload_stream(SndBank *b, const char *path, uint32_t off, uint32_t s
     if (!mapPathToFtb(path, ftbName) || !sr_ftbFind(ftbName, &lba, &fsz) || off + size > fsz) return -1;
 
     /* Only CORE.SRB (gameplay sys_a05 subset) shares the resident 192 KiB core slot;
-     * full menu SYS.SRB / SYS_A06.SRB / SYS_A07.SRB load into the 272 KiB zone slot! */
+     * full menu SYS.SRB / SYS_A06.SRB / SYS_A07.SRB load into the 264 KiB zone slot! */
     const bool isCore = (strcmp(ftbName, "CORE.SRB") == 0);
     if (isCore) {
         if (size > PS1_SPU_CORE_CAP) return -1;

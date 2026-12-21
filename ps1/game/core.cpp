@@ -23,6 +23,7 @@ extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap run
 #include "platform/perf.hh"
 #include "platform/vcache.hh"
 #include "render/stage.hh"
+#include "render/loading.hh"
 
 #if SR_MODEL_BENCH
 #include "render/pm1.hh"
@@ -347,6 +348,7 @@ static void teardownStage() {
 
 static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t score, int lives, int emeralds,
                                uint32_t time) {
+    loadingScene();
     uint32_t lba = 0, sz = 0;
     s_ready = s_inMenus = false;
 #if SR_AUDIO
@@ -698,6 +700,7 @@ bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize)
 #if SR_MODEL_BENCH
 static bool startStageInternal(const char *forcePak, int forceChara, int forceMode, int forceDiff, int forceLang,
                                bool isDemo) {
+    loadingScene();
     uint32_t lba = 0, sz = 0;
     s_ready = s_hasStage = s_hasModel = s_hasObj = s_hasUi = s_hasAudio = false;
     s_isBoss = s_isExtraBoss = s_bossStarted = false;
@@ -1369,6 +1372,19 @@ static void readDebugTxt() {
 }
 #endif
 
+/* VERSION.TXT (tools/ps1/gen_version.py): one line, the commit the disc was built from */
+extern "C" { char g_srVersion[20]; }
+static void readVersionTxt() {
+    uint32_t lba = 0, sz = 0;
+    if (!sr_ftbFind("VERSION.TXT", &lba, &sz) || sz == 0 || !sr_cdReadBlocking(lba, 1, g_srSector2k)) return;
+    g_srVersion[0] = 'v';
+    g_srVersion[1] = ' ';
+    unsigned n = 2;
+    for (uint32_t i = 0; i < sz && n < sizeof(g_srVersion) - 1 && g_srSector2k[i] > ' ' && g_srSector2k[i] < 0x7f; i++)
+        g_srVersion[n++] = (char)g_srSector2k[i];
+    g_srVersion[n] = 0;
+}
+
 bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     s_ready = s_hasStage = s_hasModel = s_hasObj = s_hasUi = s_hasAudio = false;
     g_srCoreOk = 0; g_srCoreVcacheOk = 0; g_srCoreTick = 0; g_srCoreSimLines = 0; g_srCoreSimMax = 0;
@@ -1382,6 +1398,10 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     g_arena[kArPool].reset();
     g_arena[kArOverlay].reset();
     if (vcacheSelfTest()) g_srCoreVcacheOk = 1;
+#if SR_AUDIO
+    loadingEnable(ps1AudioLoadIcon());
+#endif
+    readVersionTxt();
 #if SR_DEBUG_OVERLAY || SR_TEST
     readDebugTxt();
 #endif
@@ -1479,6 +1499,7 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
  * ============================================================================ */
 namespace {
 static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, const char *returnBank, CsAfter after) {
+    loadingScene();
     uint32_t lba = 0, sz = 0;
     s_ready = s_inMenus = s_inCutscene = false;
     s_csAfter = after;
@@ -1558,6 +1579,7 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
 /* the frame on screen (the last one the menus drew) into (448,256) with GP0 80h, once the GPU is idle: CUTSCENE.OVL
  * keeps that rectangle for a CS_TALK_MAP and copies it behind the talk every frame */
 static void holdDisplayedFrame() {
+    loadingEnd(); /* never the loading picture in the kept frame */
     chainWait();
     /* coreTick runs after this frame's chainBegin: the menus' last drawn frame is in the other buffer */
     const uint32_t srcY = g_srFbY ? 0u : 256u;

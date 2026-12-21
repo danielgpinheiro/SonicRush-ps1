@@ -362,7 +362,7 @@ struct TextBlock {
     Rect *r = nullptr;
     uint16_t n = 0, cap = 0;
 };
-TextBlock s_box, s_line;
+TextBlock s_box, s_line, s_stamp;
 enum Colour : uint8_t { kCoWhite, kCoBlack, kCoBlue };
 constexpr uint32_t kRgb[3] = {0xffffffffu, 0xff000000u, 0xff0038a8u};
 
@@ -395,7 +395,7 @@ void textAdd(TextBlock &t, const char *&s, int cx, int y, Colour colour, int dig
     unsigned n = decodeLine(s, code, 39);
     if (digit >= 0) code[n++] = (uint16_t)('0' + digit);
     if (!t.r) {
-        t.cap = 900;
+        if (!t.cap) t.cap = 900;
         t.r = static_cast<Rect *>(ps1_mn_malloc(t.cap * sizeof(Rect)));
         t.n = 0;
     }
@@ -679,7 +679,7 @@ void cardBoot() {
     s_job = kJobNone;
     s_screen = kScNone;
     s_boxLang = s_lineLang = s_lineKind = -1;
-    s_box = s_line = TextBlock{};
+    s_box = s_line = s_stamp = TextBlock{};
     s_anyXfer = false;
     s_quiet = 0;
     s_atBoot = false;
@@ -773,7 +773,22 @@ bool cardSelect() {
     return false;
 }
 
+/* P16c: the build stamp, only on the title screen, under its fades (OT 4) */
+static void stampDraw() {
+    if (!g_srVersion[0] || !g_mn_scene || strcmp(g_mn_scene, "TitleScreen")) {
+        if (s_stamp.r) textFree(s_stamp);
+        return;
+    }
+    if (!s_stamp.r) {
+        const char *s = g_srVersion;
+        s_stamp.cap = 200;
+        textAdd(s_stamp, s, -8, 226, kCoWhite);
+    }
+    textDraw(s_stamp, 6);
+}
+
 void cardDraw() {
+    stampDraw();
     if (s_line.n) {
         const int x0 = s_line.r[0].x - 6;
         int x1 = x0;
@@ -801,6 +816,7 @@ void cardShutdown() {
     s_screen = kScNone;
     textFree(s_box);
     textFree(s_line);
+    textFree(s_stamp);
     menus_glyphs_close();
 }
 

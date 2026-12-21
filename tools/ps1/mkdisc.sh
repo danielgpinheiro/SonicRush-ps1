@@ -484,6 +484,24 @@ if [ "$IS_MENU" = 1 ]; then
 $CS_LINE" ;;
     esac
 fi
+# P16b / P16c: the loading picture (the user's GIF, outside the repository) and the build stamp
+if [ "$IS_CORE" = 1 ] || [ "$IS_MENU" = 1 ] || [ "$IS_BOSS" = 1 ]; then
+    python3 -I tools/ps1/gen_version.py "$ISO/VERSION.TXT" "$ROOT" >/dev/null
+    AID_LINE="<file name=\"VERSION.TXT\" type=\"data\" source=\"$ROOT/$ISO/VERSION.TXT\" date=\"$DATE\"/>"
+    LOADGIF="$ROOT/../../data/media/Memcard icons/sonic-rush-loading.gif"
+    if [ "${SR_LOADICON:-1}" = 0 ]; then : # test aid: a disc without the picture, to compare load times
+    elif [ -f "$LOADGIF" ]; then
+        python3 -I tools/ps1/pack_loadicon.py "$LOADGIF" "$ISO/LOADICON.BIN" >/dev/null
+        AID_LINE="$AID_LINE
+<file name=\"LOADICON.BIN\" type=\"data\" source=\"$ROOT/$ISO/LOADICON.BIN\" date=\"$DATE\"/>"
+    else echo "mkdisc.sh: $LOADGIF missing: no loading picture on this disc" >&2; fi
+    case "$PAK_LINE" in
+    "<dir name=\"DATA\">"*) PAK_LINE="${PAK_LINE%</dir>}$AID_LINE
+</dir>" ;;
+    *) PAK_LINE="$PAK_LINE
+$AID_LINE" ;;
+    esac
+fi
 python3 -I tools/ps1/filetable.py blank "$ISO/FILES.TBL"
 python3 - "$ISO/PAD.BIN" <<'PY'
 import sys

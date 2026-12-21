@@ -25,6 +25,7 @@ platform/cdread.cpp \
 platform/pad.cpp \
 platform/perf.cpp \
 platform/stack.cpp \
+render/loading.cpp \
 render/stage.cpp \
 render/bac.cpp \
 render/bench.cpp

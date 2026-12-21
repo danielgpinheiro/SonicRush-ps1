@@ -13,13 +13,15 @@
 #define PS1_SPU_CORE_CAP     (192u * 1024u)
 #define PS1_SPU_JINGLE_BASE  0x31000u /*  32 KiB: JINGLE.SRB (1-UP/Invinc/Drowning, 30 KiB) */
 #define PS1_SPU_JINGLE_CAP   (32u * 1024u)
-#define PS1_SPU_ZONE_BASE    0x39000u /* 272 KiB: active Z_*.SRB (<= 146 KiB) or SYS.SRB (<= 256 KiB) */
-#define PS1_SPU_ZONE_CAP     (272u * 1024u)
+#define PS1_SPU_ZONE_BASE    0x39000u /* 264 KiB: active Z_*.SRB (<= 146 KiB) or SYS.SRB (<= 256 KiB) */
+#define PS1_SPU_ICON_BYTES   18496u   /* LOADICON.BIN: the loading picture (render/loading.cpp), kept for good */
+#define PS1_SPU_ICON_BASE    0x7AFC0u /* just under the PSG loops; the largest bank, SYS_A08, ends at 0x78DD0 */
+#define PS1_SPU_ZONE_CAP     (PS1_SPU_ICON_BASE - PS1_SPU_ZONE_BASE)
 #define PS1_SPU_ZONE2_BASE   0x5E000u /* Battle Play optional 2nd bank when zone1 <= 148 KiB */
 #define PS1_SPU_PSG_BASE     0x7F800u /* 256 B: 8 x 32 B (56-sample = 7x8 DS PSG loops) */
 #define PS1_SPU_DUMMY_ADDR   0x7FFE0u /*  16 B: silent looping ADPCM block */
 #define PS1_SPU_REVERB_ADDR  0x7FFF0u /*  16 B: reverb park (reverb disabled) */
-#define PS1_SPU_SAMPLE_END   0x7F800u
+#define PS1_SPU_SAMPLE_END   PS1_SPU_ICON_BASE
 #define PS1_SPU_PITCH_UNIT   4096u    /* 0x1000 = 44100 Hz */
 
 void PS1SpuInit();

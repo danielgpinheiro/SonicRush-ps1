@@ -32,6 +32,7 @@ struct Ps1SndEvent {
 
 /* Boot-time preload of CORE.SRB (0x01000..0x30FFF) and JINGLE.SRB (0x31000..0x38FFF) into SPU RAM. */
 int ps1AudioBootPreload(void);
+bool ps1AudioLoadIcon(void);
 /* Look up a resident jingle in JINGLE.SRB by slug ("SEQ_1up", "SEQ_muteki", "SEQ_brethless"). */
 const struct Ps1JingleInfo *ps1AudioFindJingle(const char *name);
 /* Count currently active hardware SPU voices (0..23) via ENVX != 0. */

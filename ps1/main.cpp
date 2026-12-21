@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "srbuild.h"
+#include "render/loading.hh"
 #include "srush.hh"
 
 #include <common/syscalls/syscalls.h>
@@ -335,6 +336,7 @@ psyqo::Coroutine<> SrApp::boot() {
 
 #if SR_CORE
     if (ftbOk) sr::coreStart(ftb, files, &m_cdrom);
+    sr::loadingEnd(); /* the boot load runs outside a frame: before the next flip */
 #elif SR_STAGE_BENCH && SR_MODEL_BENCH
     if (ftbOk) {
         bool mOk = sr::modelBenchLoad(ftb, files, &m_cdrom);
