@@ -3,7 +3,7 @@
  *
  * Every frame: where am I on my line (the frame to play next, found around the expected one, so
  * standing still or a loop keeps the place)? On the line: play its pad. Off it: the nearest point of
- * any line with the least time left to the goal (a grid of the points) and play from there; nothing
+ * any line with the least time left to the goal and play from there; nothing
  * near: steer back to a line point ahead with a player's moves. No progress for 3 s: recovery moves.
  */
 #include <stdlib.h>
@@ -14,20 +14,42 @@
 
 #define VSC_BUTTONS (VSC_A | VSC_B | VSC_X | VSC_Y | VSC_R | VSC_L)
 #define NEAR_PX 40          /* on the line within this distance */
+#define ON_PX 10            /* on a packed line's expected frame within this distance (more than its error) */
 #define JOIN_PX 64          /* another line's point this near can be taken */
 #define WIN_BACK 90         /* local search window (frames) around the expected one */
 #define WIN_AHEAD 240
-#define GCELL 128           /* point grid cell (px) */
 #define NFAIL 32            /* places where a line failed, remembered */
 #define FAIL_PX 320         /* a failed line is not taken within this distance of the place */
 #define FAIL_T 1800         /* for 30 s (a gimmick comes back, a platform cycles; then it is tried again) */
 
+/* the rival's path this race: a ring of position knots (every RV_STEP frames and wherever its way bends) and
+ * of pad changes; RV_N of each reach minutes back */
+#define RV_N 1024           /* a power of two */
+#define RV_STEP 8
+#define RV_BEND 4           /* px a frame of change of speed */
+#define RV_MAX 65000
+typedef struct RvKnot { u16 f, x, y; } RvKnot;
+typedef struct RvRun { u16 f, pad; } RvRun;
+typedef struct RvPath { RvKnot k[RV_N]; RvRun r[RV_N]; } RvPath;
+
+/* where a path was read last (the readers go by frames near each other) */
+typedef struct Cur {
+    int l;                   /* line (-1: none) */
+    int sg, i0, i1;          /* knot, its point, the next knot's */
+    s32 x0, y0, sx, sy;      /* position there, slope (Q12) */
+    int rl, rn, r0, r1;      /* run (of line rl), its points r0 .. r1 - 1 */
+    u16 pad;
+} Cur;
+
 typedef struct Cpu {
-    const VsRouteLine *ln;
+    const VsRouteLine *ln;   /* a vs_route.h file as made by the route tool */
     const VsRoutePoint *pt;
+    const VsrpLine *pl;      /* or the packed one */
+    const VsrpKBlock *kb; const u16 *rb; const u32 *kn; const u8 *rn; const u16 *pv;
+    int xbits;
+    Cur *q;                  /* the reader's place on the lines, */
+    Cur *qr;                 /* and on the rival's path */
     int nl, n;               /* lines, points */
-    u32 *gidx; u32 *gstart;  /* points by grid cell */
-    int gw, gh;
     u32 seed, rng;
     int skill;
     u32 t;
@@ -44,9 +66,11 @@ typedef struct Cpu {
     int incomplete;          /* the stage's line 0 does not reach the goal (partial) */
     int ru_l, ru_k, ru_n, ru_at;  /* run-up: line, point to go back to, tries at this place, the place (point) */
     int delay;               /* reaction at GO: frames without keys (variation; the line waits, time shifts) */
-    VsRoutePoint *rv;        /* the rival's path this race (position after each frame, its pad) */
-    int rvn, rvcap;
+    RvPath *rv;              /* the rival's path this race (position after each frame, its pad) */
+    int rvn, rvcap;          /* frames recorded */
+    int rvk, rvr;            /* knots, runs made (the ring holds the last RV_N) */
     s32 rvx, rvy;            /* the rival's position before its first recorded frame */
+    s32 rlx, rly, rldx, rldy; /* its last position and step */
     int ridx;                /* the rival's place on line 0 (-1) */
     int rw_l, rw_b, rw_t;    /* a ride missed (the line rides from point rw_b of line rw_l, we are not on it): wait
                                 at its boarding place for it to come back (rw_l -1: none) */
@@ -64,31 +88,179 @@ static Cpu C[2];
 static u32 hash(u32 a) { a ^= a >> 16; a *= 0x7feb352du; a ^= a >> 15; a *= 0x846ca68bu; a ^= a >> 16; return a; }
 static u32 rnd(Cpu *c) { c->rng = c->rng * 1103515245u + 12345u; return (c->rng >> 16) & 0x7fff; }
 
-static void free_grid(Cpu *c) { free(c->gidx); free(c->gstart); free(c->rv); c->gidx = NULL; c->gstart = NULL; c->rv = NULL; }
-static int build_grid(Cpu *c) {
-    int i, mx = 0, my = 0, cells;
-    u32 *cnt;
-    for (i = 0; i < c->n; i++) { if (c->pt[i].x > mx) mx = c->pt[i].x; if (c->pt[i].y > my) my = c->pt[i].y; }
-    c->gw = mx / GCELL + 1; c->gh = my / GCELL + 1;
-    cells = c->gw * c->gh;
-    c->gstart = (u32 *)calloc((size_t)cells + 1, sizeof(u32));
-    c->gidx = (u32 *)malloc(sizeof(u32) * (size_t)c->n);
-    cnt = (u32 *)calloc((size_t)cells, sizeof(u32));
-    if (!c->gstart || !c->gidx || !cnt) { free(cnt); free_grid(c); return -1; }
-    for (i = 0; i < c->n; i++) c->gstart[(c->pt[i].y / GCELL) * c->gw + c->pt[i].x / GCELL + 1]++;
-    for (i = 0; i < cells; i++) c->gstart[i + 1] += c->gstart[i];
-    for (i = 0; i < c->n; i++) {
-        int g = (c->pt[i].y / GCELL) * c->gw + c->pt[i].x / GCELL;
-        c->gidx[c->gstart[g] + cnt[g]++] = (u32)i;
+static Cur s_cur[2][2];
+
+static void free_path(Cpu *c) { free(c->rv); c->rv = NULL; }
+
+/* ------------------------------------------------------------------ the lines */
+static int l_count(const Cpu *c, int l) { return c->pl ? (int)c->pl[l].count : (int)c->ln[l].count; }
+static s32 l_rest(const Cpu *c, int l) { return c->pl ? (s32)c->pl[l].rest : (s32)c->ln[l].rest; }
+static s32 l_t0(const Cpu *c, int l) { return (s32)(c->pl ? c->pl[l].t0 : c->ln[l].t0); }
+static const u8 s_dt[32] = VSRP_DT;
+static s32 kn_x(const Cpu *c, u32 k) { return (s32)(k & ((1u << c->xbits) - 1)) << 1; }
+static s32 kn_y(const Cpu *c, u32 k) { return (s32)((k & 0x7ffffff) >> c->xbits) << 1; }
+
+/* the segment from knot sg (at point i0) of packed line l */
+static void cur_segment(const Cpu *c, int l, int sg, int i0) {
+    const u32 *k = &c->kn[c->pl[l].k0 + (u32)sg];
+    Cur *q = c->q;
+    q->l = l; q->sg = sg; q->i0 = i0;
+    q->x0 = kn_x(c, k[0]); q->y0 = kn_y(c, k[0]);
+    if (sg + 1 < c->pl[l].nk) {
+        int dt = s_dt[k[0] >> 27];
+        q->i1 = i0 + dt;
+        q->sx = ((kn_x(c, k[1]) - q->x0) * 4096) / dt;
+        q->sy = ((kn_y(c, k[1]) - q->y0) * 4096) / dt;
+    } else { q->i1 = i0; q->sx = q->sy = 0; }
+}
+static void cur_seek(const Cpu *c, int l, int i) {
+    Cur *q = c->q;
+    const VsrpLine *n = &c->pl[l];
+    if (q->l == l) {
+        if (i >= q->i0 && i <= q->i1) return;
+        if (i > q->i1 && i <= q->i1 + 8 && q->sg + 2 < n->nk) {
+            do cur_segment(c, l, q->sg + 1, q->i1); while (i > q->i1 && q->sg + 2 < n->nk);
+            return;
+        }
+        if (i < q->i0 && i >= q->i0 - 8 && q->sg > 0) {
+            do {
+                int sg = q->sg - 1;
+                cur_segment(c, l, sg, q->i0 - s_dt[c->kn[n->k0 + (u32)sg] >> 27]);
+            } while (i < q->i0 && q->sg > 0);
+            return;
+        }
     }
-    free(cnt);
-    return 0;
+    {
+        int lo = 0, hi = (n->nk + VSRP_KB - 1) / VSRP_KB - 1, sg, at;
+        while (lo < hi) {
+            int m = (lo + hi + 1) >> 1;
+            if (c->kb[n->kb + m].at <= i) lo = m; else hi = m - 1;
+        }
+        sg = lo * VSRP_KB; at = c->kb[n->kb + lo].at;
+        while (sg + 2 < n->nk) {
+            int e = at + s_dt[c->kn[n->k0 + (u32)sg] >> 27];
+            if (i <= e) break;
+            at = e; sg++;
+        }
+        cur_segment(c, l, sg, at);
+    }
+}
+/* the position after frame i of line l */
+static void P_pos(const Cpu *c, int l, int i, s32 *x, s32 *y) {
+    if (c->pl) {
+        const Cur *q = c->q;
+        cur_seek(c, l, i);
+        *x = q->x0 + ((q->sx * (i - q->i0)) >> 12);
+        *y = q->y0 + ((q->sy * (i - q->i0)) >> 12);
+    } else {
+        const VsRoutePoint *p = &c->pt[c->ln[l].first + (u32)i];
+        *x = p->x; *y = p->y;
+    }
+}
+static s32 P_x(const Cpu *c, int l, int i) { s32 x, y; P_pos(c, l, i, &x, &y); return x; }
+/* the pad held in frame i of line l */
+static u16 P_pad(const Cpu *c, int l, int i) {
+    if (c->pl) {
+        const VsrpLine *n = &c->pl[l];
+        const u8 *r = &c->rn[n->r0 * 2u];
+        Cur *q = c->q;
+        if (q->rl != l || i < q->r0 || i >= q->r1) {
+            int k, at;
+            if (q->rl == l && i >= q->r1 && i < q->r1 + 64) { k = q->rn; at = q->r0; }
+            else if (q->rl == l && i < q->r0 && i >= q->r0 - 64) {
+                k = q->rn; at = q->r0;
+                while (at > i && k > 0) { k--; at -= r[k * 2 + 1]; }
+            } else {
+                int lo = 0, hi = (n->nr + VSRP_RB - 1) / VSRP_RB - 1;
+                while (lo < hi) {
+                    int m = (lo + hi + 1) >> 1;
+                    if (c->rb[n->rb + m] <= i) lo = m; else hi = m - 1;
+                }
+                k = lo * VSRP_RB; at = c->rb[n->rb + lo];
+            }
+            while (k + 1 < n->nr && at + r[k * 2 + 1] <= i) { at += r[k * 2 + 1]; k++; }
+            q->rl = l; q->rn = k; q->r0 = at; q->r1 = at + r[k * 2 + 1];
+            q->pad = c->pv[r[k * 2]];
+        }
+        return q->pad;
+    }
+    return c->pt[c->ln[l].first + (u32)i].pad;
+}
+
+/* ------------------------------------------------------------------ the rival's path */
+static void rv_knot(Cpu *c, int f, s32 x, s32 y) {
+    RvKnot *k = &c->rv->k[c->rvk++ & (RV_N - 1)];
+    k->f = (u16)f; k->x = (u16)x; k->y = (u16)y;
+}
+static void rv_add(Cpu *c, s32 x, s32 y, u16 pad) {
+    int n = c->rvn;
+    if (n == 0) { rv_knot(c, 0, x, y); c->rldx = c->rldy = 0; }
+    else {
+        s32 dx = x - c->rlx, dy = y - c->rly;
+        int last = c->rv->k[(c->rvk - 1) & (RV_N - 1)].f;
+        /* (the knot goes to the point before a bend) */
+        if (last < n - 1 && (n - 1 - last >= RV_STEP || DCP_ABS(dx - c->rldx) > RV_BEND || DCP_ABS(dy - c->rldy) > RV_BEND))
+            rv_knot(c, n - 1, c->rlx, c->rly);
+        c->rldx = dx; c->rldy = dy;
+    }
+    c->rlx = x; c->rly = y;
+    if (c->rvr == 0 || c->rv->r[(c->rvr - 1) & (RV_N - 1)].pad != pad) {
+        RvRun *r = &c->rv->r[c->rvr++ & (RV_N - 1)];
+        r->f = (u16)n; r->pad = pad;
+    }
+    c->rvn++;
+    c->qr->l = c->qr->rl = -1;   /* (its last segment and run grow) */
+}
+/* the oldest frame still held */
+static int rv_lo(const Cpu *c) {
+    int a = c->rvk > RV_N ? c->rv->k[c->rvk & (RV_N - 1)].f : 0;
+    int b = c->rvr > RV_N ? c->rv->r[c->rvr & (RV_N - 1)].f : 0;
+    return a > b ? a : b;
+}
+static void rv_segment(const Cpu *c, int sg) {
+    const RvKnot *k = &c->rv->k[sg & (RV_N - 1)], *e = &c->rv->k[(sg + 1) & (RV_N - 1)];
+    Cur *q = c->qr;
+    s32 x1, y1;
+    int dt;
+    q->l = 0; q->sg = sg; q->i0 = k->f; q->x0 = k->x; q->y0 = k->y;
+    if (sg + 1 < c->rvk) { q->i1 = e->f; x1 = e->x; y1 = e->y; }
+    else { q->i1 = c->rvn - 1; x1 = c->rlx; y1 = c->rly; }
+    dt = q->i1 - q->i0;
+    if (dt > 0) { q->sx = ((x1 - q->x0) * 4096) / dt; q->sy = ((y1 - q->y0) * 4096) / dt; }
+    else q->sx = q->sy = 0;
+}
+/* the rival's position after its frame i */
+static void rv_pos(const Cpu *c, int i, s32 *x, s32 *y) {
+    Cur *q = c->qr;
+    if (q->l != 0 || i < q->i0 || i > q->i1) {
+        if (q->l == 0 && i > q->i1 && i <= q->i1 + RV_STEP) {
+            while (i > q->i1 && q->sg + 1 < c->rvk) rv_segment(c, q->sg + 1);
+        } else {
+            int lo = c->rvk > RV_N ? c->rvk - RV_N : 0, hi = c->rvk - 1;
+            while (lo < hi) {
+                int m = (lo + hi + 1) >> 1;
+                if (c->rv->k[m & (RV_N - 1)].f <= i) lo = m; else hi = m - 1;
+            }
+            rv_segment(c, lo);
+        }
+    }
+    *x = q->x0 + ((q->sx * (i - q->i0)) >> 12);
+    *y = q->y0 + ((q->sy * (i - q->i0)) >> 12);
+}
+static s32 rv_x(const Cpu *c, int i) { s32 x, y; rv_pos(c, i, &x, &y); return x; }
+static u16 rv_pad(const Cpu *c, int i) {
+    int lo = c->rvr > RV_N ? c->rvr - RV_N : 0, hi = c->rvr - 1;
+    while (lo < hi) {
+        int m = (lo + hi + 1) >> 1;
+        if (c->rv->r[m & (RV_N - 1)].f <= i) lo = m; else hi = m - 1;
+    }
+    return c->rv->r[lo & (RV_N - 1)].pad;
 }
 
 int vs_cpu_begin(int who, const void *route, u32 route_size, u32 seed, int skill) {
     Cpu *c = &C[who & 1];
     const VsRouteHeader *h = (const VsRouteHeader *)route;
-    free_grid(c);
+    free_path(c);
     memset(c, 0, sizeof *c);
     c->seed = seed;
     c->rng = seed ? seed : 1;
@@ -96,6 +268,8 @@ int vs_cpu_begin(int who, const void *route, u32 route_size, u32 seed, int skill
     c->ridx = -1;
     c->ban = -1;
     c->rw_l = -1;
+    c->q = &s_cur[who & 1][0]; c->qr = &s_cur[who & 1][1];
+    c->q->l = c->q->rl = c->qr->l = c->qr->rl = -1;
     c->delay = 0;   /* (a reaction delay at GO would shift the objects' timing against the line: none) */
     c->tl = -1;
     c->best_rem = 0x7fffffff;
@@ -108,16 +282,31 @@ int vs_cpu_begin(int who, const void *route, u32 route_size, u32 seed, int skill
         c->nl = h->nlines; c->n = (int)h->points;
         for (i = 0; i < c->nl; i++)
             if (c->ln[i].count == 0 || c->ln[i].first + c->ln[i].count > h->points) ok = 0;
-        if (!ok || build_grid(c) != 0) { c->ln = NULL; c->pt = NULL; c->nl = c->n = 0; }
+        if (!ok) { c->ln = NULL; c->pt = NULL; c->nl = c->n = 0; }
+    } else if (h != NULL && route_size >= sizeof(VsrpHeader) && !memcmp(h->magic, "VSRP", 4)) {
+        const VsrpHeader *v = (const VsrpHeader *)route;
+        if (v->version == VSRP_VERSION && v->nlines > 0 && v->nlines <= VSRP_MAX_LINES &&
+            route_size >= sizeof *v + v->nlines * sizeof(VsrpLine) + v->nkb * sizeof(VsrpKBlock) + v->nrb * 2u +
+                          v->nknots * 4u + v->nruns * 2u + v->npads * 2u) {
+            int i;
+            c->pl = (const VsrpLine *)(v + 1);
+            c->kb = (const VsrpKBlock *)(c->pl + v->nlines);
+            c->kn = (const u32 *)(c->kb + v->nkb);
+            c->rb = (const u16 *)(c->kn + v->nknots);
+            c->pv = c->rb + v->nrb;
+            c->rn = (const u8 *)(c->pv + v->npads);
+            c->nl = v->nlines; c->xbits = v->xbits;
+            for (i = 0; i < c->nl; i++) c->n += c->pl[i].count;
+        }
     }
-    c->incomplete = c->nl && (h->flags & VSR_INCOMPLETE);
-    c->rvcap = 0x8ca0;   /* the race time limit */
-    c->rv = (VsRoutePoint *)malloc(sizeof(VsRoutePoint) * (size_t)c->rvcap);
+    c->incomplete = c->nl && ((c->pl ? ((const VsrpHeader *)route)->flags : h->flags) & VSR_INCOMPLETE);
+    c->rvcap = RV_MAX;
+    c->rv = (RvPath *)malloc(sizeof(RvPath));
     if (!c->rv) c->rvcap = 0;
-    c->st.line_len = c->nl ? (int)c->ln[0].count : 0;
+    c->st.line_len = c->nl ? l_count(c, 0) : 0;
     return c->nl ? 0 : -1;
 }
-void vs_cpu_end(int who) { free_grid(&C[who & 1]); }
+void vs_cpu_end(int who) { free_path(&C[who & 1]); }
 const VsCpuStats *vs_cpu_stats(int who) { return &C[who & 1].st; }
 
 /* ------------------------------------------------------------------ senses */
@@ -125,13 +314,13 @@ static u32 layer(const DcPlayer *p) { return (p->obj_flags & 1) | RLVL_Q_SKIP_TO
 static s32 wall_dist(const DcPlayer *p, s32 x, s32 y, int dir) {
     return rlvl_probe_distance_long(g_dcp_col.map, x, y, layer(p), dir > 0 ? RLVL_DIR_RIGHT : RLVL_DIR_LEFT, NULL, NULL);
 }
-static const VsRoutePoint *P(const Cpu *c, int l, int i) { return &c->pt[c->ln[l].first + (u32)i]; }
 /* frames to the goal from frame k of line l */
-static s32 left(const Cpu *c, int l, int k) { return (s32)c->ln[l].count - k + (s32)c->ln[l].rest; }
+static s32 left(const Cpu *c, int l, int k) { return (s32)l_count(c, l) - k + l_rest(c, l); }
 /* the position before frame k of line l (k = 0: the line's start) */
 static void before(const Cpu *c, int l, int k, s32 *x, s32 *y) {
-    if (k <= 0) { *x = c->ln[l].sx; *y = c->ln[l].sy; }
-    else { *x = P(c, l, k - 1)->x; *y = P(c, l, k - 1)->y; }
+    if (k > 0) P_pos(c, l, k - 1, x, y);
+    else if (c->pl) { *x = c->pl[l].sx; *y = c->pl[l].sy; }
+    else { *x = c->ln[l].sx; *y = c->ln[l].sy; }
 }
 static s32 sq(s32 dx, s32 dy) {
     if (dx < -4000 || dx > 4000 || dy < -4000 || dy > 4000) return 0x7fffffff;
@@ -140,16 +329,34 @@ static s32 sq(s32 dx, s32 dy) {
 /* on line l: the frame to play next from (x, y), around the expected one (time goes on: a cost per
  * frame away from it, so standing still or a loop does not lose the place) */
 static int track(const Cpu *c, int l, int expect, s32 x, s32 y, s32 *dist2) {
-    int i, lo = expect - WIN_BACK, hi = expect + WIN_AHEAD, best = -1, cnt = (int)c->ln[l].count;
+    int i, lo = expect - WIN_BACK, hi = expect + WIN_AHEAD, best = -1, cnt = l_count(c, l);
     s32 bc = 0x7fffffff, bd = 0x7fffffff;
     if (lo < 0) lo = 0;
     if (hi > cnt - 1) hi = cnt - 1;
-    for (i = lo; i <= hi; i++) {
+    if (c->pl && expect >= lo && expect <= hi) {
+        /* a packed line is a few px off the way it was run: as long as the expected frame fits, it is that one
+         * (a neighbour that looks nearer would shift the pads in time) */
+        s32 px, py, d;
+        before(c, l, expect, &px, &py);
+        d = sq(px - x, py - y);
+        if (d <= ON_PX * ON_PX) { *dist2 = d; return expect; }
+    }
+    /* outwards from the expected frame, as far as the frames alone cost less than the best (of equal costs the
+     * earliest frame) */
+    for (i = expect > hi ? hi : expect; i >= lo && 8 * (expect - i) <= bc; i--) {
         s32 px, py, d, cost;
         before(c, l, i, &px, &py);
         d = sq(px - x, py - y);
         if (d == 0x7fffffff) continue;
-        cost = d + 8 * (i > expect ? i - expect : expect - i);
+        cost = d + 8 * (expect - i);
+        if (cost <= bc) { bc = cost; bd = d; best = i; }
+    }
+    for (i = expect + 1 < lo ? lo : expect + 1; i <= hi && 8 * (i - expect) < bc; i++) {
+        s32 px, py, d, cost;
+        before(c, l, i, &px, &py);
+        d = sq(px - x, py - y);
+        if (d == 0x7fffffff) continue;
+        cost = d + 8 * (i - expect);
         if (cost < bc) { bc = cost; bd = d; best = i; }
     }
     *dist2 = bd;
@@ -171,56 +378,92 @@ static void add_fail(Cpu *c, int l, s32 x, s32 y) {
 }
 /* integer square root (small values) */
 static s32 isqrt(s32 v) { s32 r = 0; while ((r + 8) * (r + 8) <= v) r += 8; while ((r + 1) * (r + 1) <= v) r++; return r; }
-/* any line: the point within r px (by the grid) with the least time left to the goal (distance counted
- * as time, about 4 px a frame); *line / *k: the frame to play next */
+/* any line: the point within r px with the least time left to the goal (distance counted as time, about 4 px a
+ * frame); *line / *k: the frame to play next */
+typedef struct Join { s32 x, y, r, now, best, d2; int l, i; } Join;
+static void join_point(const Cpu *c, Join *j, int l, int a, s32 px, s32 py) {
+    s32 d = sq(px - j->x, py - j->y), cost, dt;
+    int i, cnt = l_count(c, l);
+    if (d > j->r * j->r) return;
+    i = a + 1;                                                 /* the point is the position before frame i */
+    if (i >= cnt) i = cnt - 1;
+    /* + the time apart: the line's pads were found in the world as it was at its own time (objects
+     * move on the race clock), a line made at about this time fits the world as it is now */
+    dt = j->now - (l_t0(c, l) + i);
+    if (dt < 0) dt = -dt;
+    cost = left(c, l, i) + isqrt(d) / 4 + (dt > 1200 ? 1200 : dt) / 4;
+    if (cost < j->best) { j->best = cost; j->l = l; j->i = i; j->d2 = d; }
+}
 static int join(const Cpu *c, s32 x, s32 y, s32 r, int not_line, int *line, int *k, s32 *dist2) {
-    int gx0 = (x - r) / GCELL, gx1 = (x + r) / GCELL, gy0 = (y - r) / GCELL, gy1 = (y + r) / GCELL, gx, gy, l;
-    s32 best = 0x7fffffff, now = (s32)g_dcp_world.frame, dt;
-    u32 j;
-    if (gx0 < 0) gx0 = 0;
-    if (gy0 < 0) gy0 = 0;
-    if (gx1 >= c->gw) gx1 = c->gw - 1;
-    if (gy1 >= c->gh) gy1 = c->gh - 1;
-    *line = -1;
-    for (gy = gy0; gy <= gy1; gy++)
-        for (gx = gx0; gx <= gx1; gx++) {
-            int g = gy * c->gw + gx;
-            for (j = c->gstart[g]; j < c->gstart[g + 1]; j++) {
-                int a = c->gidx[j], i;
-                s32 d = sq(c->pt[a].x - x, c->pt[a].y - y), cost;
-                if (d > r * r) continue;
-                for (l = 0; l < c->nl - 1; l++)
-                    if ((u32)a < c->ln[l].first + c->ln[l].count) break;
-                if (l == not_line || failed_here(c, l, x, y)) continue;
-                i = a - (int)c->ln[l].first + 1;                       /* the point is the position before frame i */
-                if (i >= (int)c->ln[l].count) i = (int)c->ln[l].count - 1;
-                /* + the time apart: the line's pads were found in the world as it was at its own time (objects
-                 * move on the race clock), a line made at about this time fits the world as it is now */
-                dt = now - (s32)(c->ln[l].t0 + (u32)i);
-                if (dt < 0) dt = -dt;
-                cost = left(c, l, i) + isqrt(d) / 4 + (dt > 1200 ? 1200 : dt) / 4;
-                if (cost < best) { best = cost; *line = l; *k = i; *dist2 = d; }
+    Join j;
+    int l, a;
+    j.x = x; j.y = y; j.r = r; j.now = (s32)g_dcp_world.frame; j.best = 0x7fffffff; j.l = -1; j.i = 0; j.d2 = 0;
+    for (l = 0; l < c->nl; l++) {
+        if (l == not_line || failed_here(c, l, x, y)) continue;
+        if (!c->pl) {
+            for (a = 0; a < l_count(c, l); a++) {
+                s32 px, py;
+                P_pos(c, l, a, &px, &py);
+                if (DCP_ABS(px - x) <= r && DCP_ABS(py - y) <= r) join_point(c, &j, l, a, px, py);
+            }
+        } else {
+            const VsrpLine *n = &c->pl[l];
+            const VsrpKBlock *kb = &c->kb[n->kb];
+            int sg0, at, last = n->nk - 1;
+            for (sg0 = 0; sg0 < n->nk; sg0 += VSRP_KB, kb++) {
+                const u32 *kn = &c->kn[n->k0 + (u32)sg0];
+                int sg, end = sg0 + VSRP_KB < last ? sg0 + VSRP_KB : last;
+                if (kb->x0 > x + r || kb->x1 < x - r || kb->y0 > y + r || kb->y1 < y - r) continue;
+                /* (the block's last point is the nearest to the goal) */
+                if (left(c, l, sg0 + VSRP_KB < n->nk ? kb[1].at + 1 : (int)n->count) >= j.best) continue;
+                at = kb->at;
+                if (sg0 == last) join_point(c, &j, l, at, kn_x(c, kn[0]), kn_y(c, kn[0]));
+                for (sg = sg0; sg < end; sg++, kn++) {
+                    int dt = s_dt[kn[0] >> 27], e = at + dt;
+                    s32 xa = kn_x(c, kn[0]), ya = kn_y(c, kn[0]), xb = kn_x(c, kn[1]), yb = kn_y(c, kn[1]);
+                    if (!((xa > x + r && xb > x + r) || (xa < x - r && xb < x - r) ||
+                          (ya > y + r && yb > y + r) || (ya < y - r && yb < y - r))) {
+                        s32 sx = ((xb - xa) * 4096) / dt, sy = ((yb - ya) * 4096) / dt, ox = 0, oy = 0;
+                        for (a = at; a < e; a++, ox += sx, oy += sy)
+                            join_point(c, &j, l, a, xa + (ox >> 12), ya + (oy >> 12));
+                        if (sg + 1 == last) join_point(c, &j, l, e, xb, yb);
+                    }
+                    at = e;
+                }
             }
         }
-    return *line >= 0;
+    }
+    *line = j.l;
+    if (j.l < 0) return 0;
+    *k = j.i; *dist2 = j.d2;
+    return 1;
 }
 /* the rival's path: the position before its frame k */
 static void rv_before(const Cpu *c, int k, s32 *x, s32 *y) {
     if (k <= 0) { *x = c->rvx; *y = c->rvy; }
-    else { *x = c->rv[k - 1].x; *y = c->rv[k - 1].y; }
+    else rv_pos(c, k - 1, x, y);
 }
 /* on the rival's path: the frame to play next around the expected one (as track) */
 static int rv_track(const Cpu *c, int expect, s32 x, s32 y, s32 *dist2) {
-    int i, lo = expect - WIN_BACK, hi = expect + WIN_AHEAD, best = -1;
+    int i, lo = expect - WIN_BACK, hi = expect + WIN_AHEAD, best = -1, old = rv_lo(c);
     s32 bc = 0x7fffffff, bd = 0x7fffffff;
-    if (lo < 0) lo = 0;
+    if (old > 0) old++;
+    if (lo < old) lo = old;
     if (hi > c->rvn - 1) hi = c->rvn - 1;
-    for (i = lo; i <= hi; i++) {
+    for (i = expect > hi ? hi : expect; i >= lo && 8 * (expect - i) <= bc; i--) {
         s32 px, py, d, cost;
         rv_before(c, i, &px, &py);
         d = sq(px - x, py - y);
         if (d == 0x7fffffff) continue;
-        cost = d + 8 * (i > expect ? i - expect : expect - i);
+        cost = d + 8 * (expect - i);
+        if (cost <= bc) { bc = cost; bd = d; best = i; }
+    }
+    for (i = expect + 1 < lo ? lo : expect + 1; i <= hi && 8 * (i - expect) < bc; i++) {
+        s32 px, py, d, cost;
+        rv_before(c, i, &px, &py);
+        d = sq(px - x, py - y);
+        if (d == 0x7fffffff) continue;
+        cost = d + 8 * (i - expect);
         if (cost < bc) { bc = cost; bd = d; best = i; }
     }
     *dist2 = bd;
@@ -229,22 +472,31 @@ static int rv_track(const Cpu *c, int expect, s32 x, s32 y, s32 *dist2) {
 /* the rival's path: the furthest point it has been to within r px (the most progress), at least 2 s
  * behind the rival (so there is a way on to follow) */
 static int rv_join(const Cpu *c, s32 x, s32 y, s32 r, s32 *dist2) {
-    int i;
-    for (i = c->rvn - 120; i >= 0; i -= 2) {
-        s32 d = sq(c->rv[i].x - x, c->rv[i].y - y);
-        if (d <= r * r) { *dist2 = d; return i + 1; }
+    int sg, i, end = c->rvn - 120, old = c->rvk > RV_N ? c->rvk - RV_N : 0, lo = rv_lo(c);
+    if (end < lo) return -1;
+    for (sg = c->rvk - 2; sg >= old; sg--) {
+        const RvKnot *a = &c->rv->k[sg & (RV_N - 1)], *b = &c->rv->k[(sg + 1) & (RV_N - 1)];
+        if (a->f > end) continue;
+        if ((a->x > x + r && b->x > x + r) || (a->x < x - r && b->x < x - r) ||
+            (a->y > y + r && b->y > y + r) || (a->y < y - r && b->y < y - r)) continue;
+        for (i = b->f < end ? b->f : end; i >= a->f && i >= lo; i--) {
+            s32 px, py, d;
+            rv_pos(c, i, &px, &py);
+            d = sq(px - x, py - y);
+            if (d <= r * r) { *dist2 = d; return i + 1; }
+        }
     }
     return -1;
 }
 
 /* drop the line's boost on this stretch? (skill; never just before one of the line's jumps) */
 static int skip_boost(Cpu *c, int k, int behind) {
-    int s = k, i, cnt = (int)c->ln[c->cl].count;
+    int s = k, i, cnt = l_count(c, c->cl);
     u32 pct;
     if (c->skill >= VSC_HARD || behind) return 0;
-    while (s > 0 && (P(c, c->cl, s - 1)->pad & VSC_X)) s--;
+    while (s > 0 && (P_pad(c, c->cl, s - 1) & VSC_X)) s--;
     for (i = k; i < k + 60 && i < cnt; i++)
-        if ((P(c, c->cl, i)->pad & VSC_A) && !(P(c, c->cl, i > 0 ? i - 1 : 0)->pad & VSC_A)) return 0;
+        if ((P_pad(c, c->cl, i) & VSC_A) && !(P_pad(c, c->cl, i > 0 ? i - 1 : 0) & VSC_A)) return 0;
     pct = hash(((u32)s + ((u32)c->cl << 16)) * 2654435761u ^ c->seed) % 100;
     return c->skill == VSC_EASY && (int)pct < 50;
 }
@@ -271,7 +523,7 @@ static int crouch_near(const Cpu *c, int k) {
     int i;
     if (c->cl < 0 || k < 0) return 0;
     for (i = k - 12; i <= k + 12; i++)
-        if (i >= 0 && i < (int)c->ln[c->cl].count && (P(c, c->cl, i)->pad & VSC_DOWN)) return 1;
+        if (i >= 0 && i < l_count(c, c->cl) && (P_pad(c, c->cl, i) & VSC_DOWN)) return 1;
     return 0;
 }
 
@@ -322,9 +574,7 @@ void vs_cpu_pad(int who, const DcPlayer *self, const DcPlayer *rival, u16 *held,
     if (rival != NULL && c->rvcap > 0 && !(rival->pf & DCP_PF_DEAD)) {
         if (c->rvn == 0) { c->rvx = rival->x >> 8; c->rvy = rival->y >> 8; }
         if (c->rvn < c->rvcap) {
-            c->rv[c->rvn].x = (u16)(rival->x >> 8); c->rv[c->rvn].y = (u16)(rival->y >> 8);
-            c->rv[c->rvn].pad = rival->held & (u16)~VSR_RIDE;
-            c->rvn++;
+            rv_add(c, rival->x >> 8, rival->y >> 8, rival->held & (u16)~VSR_RIDE);
         }
     }
     if (c->nl > 0 || c->rvn > 0) {
@@ -347,8 +597,8 @@ void vs_cpu_pad(int who, const DcPlayer *self, const DcPlayer *rival, u16 *held,
         else if (c->nl > 0 && c->cl != ban && !failed_here(c, c->cl, x, y)) k = track(c, c->cl, c->k, x, y, &dist2);
         /* the end of a branch (it joins an earlier line there), off the line, or a banned line: another line */
         if (k < 0 || dist2 > NEAR_PX * NEAR_PX ||
-            (c->cl >= 0 && k >= (int)c->ln[c->cl].count - 1 && (c->ln[c->cl].rest > 0))) {
-            int l2 = -1, k2 = 0, at_end = c->cl >= 0 && k >= 0 && k >= (int)c->ln[c->cl].count - 1;
+            (c->cl >= 0 && k >= l_count(c, c->cl) - 1 && (l_rest(c, c->cl) > 0))) {
+            int l2 = -1, k2 = 0, at_end = c->cl >= 0 && k >= 0 && k >= l_count(c, c->cl) - 1;
             s32 d2 = 0x7fffffff, dr = 0x7fffffff;
             int excl = at_end ? c->cl : ban, kr = -1;
             int got = c->nl > 0 && join(c, x, y, JOIN_PX, excl, &l2, &k2, &d2);
@@ -366,7 +616,7 @@ void vs_cpu_pad(int who, const DcPlayer *self, const DcPlayer *rival, u16 *held,
             on = 0;   /* (going back for a run-up: the line is not played) */
         } else if (k >= 0 && c->cl >= 0) {
             int rem = (int)left(c, c->cl, k);
-            c->k = k + 1 < (int)c->ln[c->cl].count ? k + 1 : k;
+            c->k = k + 1 < l_count(c, c->cl) ? k + 1 : k;
             if (dist2 <= NEAR_PX * NEAR_PX && rem < c->best_rem - 4) { c->best_rem = rem; c->best_t = c->t; c->stuck_n = 0; }
             if (c->cl == 0) c->st.idx = k;
         } else if (k >= 0 && c->cl == -2) {
@@ -415,11 +665,11 @@ void vs_cpu_pad(int who, const DcPlayer *self, const DcPlayer *rival, u16 *held,
         c->best_t = c->t;
         c->st.recover++;
     }
-    if (on && c->rec == 0 && c->cl >= 0 && !riding && (P(c, c->cl, k)->pad & VSR_RIDE) && c->rw_l < 0) {
+    if (on && c->rec == 0 && c->cl >= 0 && !riding && (P_pad(c, c->cl, k) & VSR_RIDE) && c->rw_l < 0) {
         /* the line rides here (ship, crane, rope, rocket...) and we are not on board: the ride went without
          * us (we came late or early). Further on the line runs into the air: wait at the boarding place */
         int b = k;
-        while (b > 0 && (P(c, c->cl, b - 1)->pad & VSR_RIDE)) b--;
+        while (b > 0 && (P_pad(c, c->cl, b - 1) & VSR_RIDE)) b--;
         if (k - b >= 6 && b > 0) { c->rw_l = c->cl; c->rw_b = b; c->rw_t = 0; }
     }
     if (c->rw_l >= 0) {
@@ -449,9 +699,9 @@ void vs_cpu_pad(int who, const DcPlayer *self, const DcPlayer *rival, u16 *held,
         h = steer(c, p, tx, ty);
     } else if (on && c->rec == 0) {
         /* on the line: the pad the line used from here */
-        const VsRoutePoint *q = c->cl == -2 ? &c->rv[k] : P(c, c->cl, k);
-        const VsRoutePoint *q0 = c->cl == -2 ? &c->rv[k > 0 ? k - 1 : 0] : P(c, c->cl, k > 0 ? k - 1 : 0);
-        u16 want = q->pad & (u16)~VSR_RIDE, edge = (u16)(want & ~q0->pad);
+        u16 pad = c->cl == -2 ? rv_pad(c, k) : P_pad(c, c->cl, k);
+        u16 pad0 = c->cl == -2 ? rv_pad(c, k > 0 ? k - 1 : 0) : P_pad(c, c->cl, k > 0 ? k - 1 : 0);
+        u16 want = pad & (u16)~VSR_RIDE, edge = (u16)(want & ~pad0);
         c->st.on_line++;
         c->wait = 0; c->jump_hold = 0; c->tl = -1;
         if (k == 0) edge = want;
@@ -461,9 +711,9 @@ void vs_cpu_pad(int who, const DcPlayer *self, const DcPlayer *rival, u16 *held,
         /* the line holds A from before here and we do not (we joined it, or let go): pressing it now would
          * jump where the line did not (its press was long ago, the jump done or not taken). Not pressed
          * until the line lets go and presses again; a press of the last 3 frames is still made (late) */
-        if (c->cl >= 0 && k > 0 && (want & q0->pad & VSC_A) && !(c->prev & VSC_A)) {
+        if (c->cl >= 0 && k > 0 && (want & pad0 & VSC_A) && !(c->prev & VSC_A)) {
             int j = k - 1;
-            while (j > 0 && k - j <= 4 && (P(c, c->cl, j - 1)->pad & VSC_A)) j--;
+            while (j > 0 && k - j <= 4 && (P_pad(c, c->cl, j - 1) & VSC_A)) j--;
             if (k - j > 3) want &= (u16)~VSC_A;
         }
         if (c->cl >= 0 && (want & VSC_X) && skip_boost(c, k, behind)) want &= (u16)~VSC_X;
@@ -471,11 +721,11 @@ void vs_cpu_pad(int who, const DcPlayer *self, const DcPlayer *rival, u16 *held,
     } else if (c->rec) {
         u16 fw = VSC_RIGHT, bk = VSC_LEFT;
         if (k >= 0 && c->cl >= 0) {
-            int a = k + 30 < (int)c->ln[c->cl].count ? k + 30 : (int)c->ln[c->cl].count - 1;
-            if (P(c, c->cl, a)->x < x) { fw = VSC_LEFT; bk = VSC_RIGHT; }
+            int a = k + 30 < l_count(c, c->cl) ? k + 30 : l_count(c, c->cl) - 1;
+            if (P_x(c, c->cl, a) < x) { fw = VSC_LEFT; bk = VSC_RIGHT; }
         } else if (k >= 0 && c->cl == -2) {
             int a = k + 30 < c->rvn ? k + 30 : c->rvn - 1;
-            if (c->rv[a].x < x) { fw = VSC_LEFT; bk = VSC_RIGHT; }
+            if (rv_x(c, a) < x) { fw = VSC_LEFT; bk = VSC_RIGHT; }
         }
         switch (c->rec) {
         case 4: {                                                                /* run-up: back to an earlier point */
@@ -501,11 +751,10 @@ void vs_cpu_pad(int who, const DcPlayer *self, const DcPlayer *rival, u16 *held,
         if (--c->rec_t <= 0) c->rec = 0;
     } else if (c->nl > 0 && k >= 0 && c->cl >= 0 && !(c->t < c->lost_until && c->rvn > 0)) {
         /* off the line (lost: to the rival's path, below). A ride ahead (ship, cargo...) that left without us: wait at its boarding place */
-        const VsRoutePoint *q = P(c, c->cl, k);
         int b = k;
         c->st.off_line++;
-        while (b > 0 && (P(c, c->cl, b - 1)->pad & VSR_RIDE)) b--;
-        if (!riding && (q->pad & VSR_RIDE) && b > 0 && c->wait < 3600) {
+        while (b > 0 && (P_pad(c, c->cl, b - 1) & VSR_RIDE)) b--;
+        if (!riding && (P_pad(c, c->cl, k) & VSR_RIDE) && b > 0 && c->wait < 3600) {
             s32 bx, by;
             before(c, c->cl, b, &bx, &by);
             if (sq(bx - x, by - y) < 96 * 96) {
@@ -532,8 +781,10 @@ void vs_cpu_pad(int who, const DcPlayer *self, const DcPlayer *rival, u16 *held,
             before(c, c->tl, c->tk, &tx, &ty);
             h = steer(c, p, tx, ty);
         } else {
-            int a = k + 40 < (int)c->ln[c->cl].count ? k + 40 : (int)c->ln[c->cl].count - 1;
-            h = steer(c, p, P(c, c->cl, a)->x, P(c, c->cl, a)->y);
+            int a = k + 40 < l_count(c, c->cl) ? k + 40 : l_count(c, c->cl) - 1;
+            s32 tx, ty;
+            P_pos(c, c->cl, a, &tx, &ty);
+            h = steer(c, p, tx, ty);
         }
     } else {
         /* no line near: the furthest place of the rival's path within reach, else straight on */
