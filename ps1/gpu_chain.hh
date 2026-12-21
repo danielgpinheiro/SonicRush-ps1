@@ -29,6 +29,8 @@ constexpr unsigned kOtBuckets = 1024;
 void chainBegin();                     /* reset the arena and clear the ordering table */
 void chainSetExternalArena(uint32_t *buf0, uint32_t *buf1, unsigned words); /* boss 3D oversized OT arena */
 void chainEnableBossDoubleBuf(uint32_t *buf1, unsigned words);
+/* the built-in primitive buffers as scratch for a load inside a frame; chainBegin() before the next primitive */
+uint8_t *chainBorrow(uint32_t bytes);
 void chainEnableBigSingle(); /* the built-in pair as one single-buffered arena (cutscene scenes without heap room) */ /* reuse contiguous 52 KiB s_arenaBuf as buf0 + buf1 */
 bool chainIsSingleBuf();               /* true when external arena shares 1 oversized 64 KiB buffer */
 uint32_t *chainPrim(unsigned words, int z); /* n words to fill, linked into bucket z; null when the arena is full */

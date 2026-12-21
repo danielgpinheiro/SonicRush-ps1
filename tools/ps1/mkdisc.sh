@@ -130,7 +130,7 @@ playz*) IS_CORE=1; IS_PLAY=1; STG_ID=$(echo "$KIND" | sed 's/^play//; s/dbg$//')
 esac
 
 if [ "$IS_MENU" = 1 ]; then
-    [ -f build/ps1/packs/MNDATA.PAK ] && [ -f build/ps1/packs/MN3D.PAK ] && [ -f build/ps1/audio/srb/SYS.SRB ] || \
+    [ build/ps1/packs/MNDATA.PAK -nt tools/ps1/pack_menus.py ] && [ -f build/ps1/packs/MN3D.PAK ] && [ -f build/ps1/audio/srb/SYS.SRB ] || \
         python3 -I tools/ps1/pack_menus.py >/dev/null
     [ -f "$BIN_OUT/Overlay.menusovl" ] || { echo "mkdisc.sh: Overlay.menusovl missing" >&2; exit 1; }
     [ -f "$BIN_OUT/Overlay.zonesovl" ] || { echo "mkdisc.sh: Overlay.zonesovl missing" >&2; exit 1; }
@@ -211,6 +211,14 @@ if [ "$IS_MENU" = 1 ]; then
         python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BLZ.PAK" --chara blz --stride 3 >/dev/null
         PAK_LINE="$PAK_LINE
 <file name=\"BLZ.PAK\" type=\"data\" source=\"$ROOT/$ISO/BLZ.PAK\" date=\"$DATE\"/>"
+        # bosses 7 and F: the same player packs their own discs use (all animations / fewer key frames);
+        # the final boss needs about 41 KiB of Pack room after the packs, which Blaze leaves only at stride 5
+        for PP in "SON7:son:--all-anims --stride 4" "BLZ7:blz:--all-anims --stride 4" "SONF:son:--stride 4" "BLZF:blz:--stride 5"; do
+            IFS=: read -r P_NAME P_CHR P_OPT <<<"$PP"
+            python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/$P_NAME.PAK" --chara "$P_CHR" $P_OPT >/dev/null
+            PAK_LINE="$PAK_LINE
+<file name=\"$P_NAME.PAK\" type=\"data\" source=\"$ROOT/$ISO/$P_NAME.PAK\" date=\"$DATE\"/>"
+        done
         for OVL_PAIR in boss1ovl:BOSS1.OVL boss2ovl:BOSS2.OVL boss3ovl:BOSS3.OVL boss4ovl:BOSS4.OVL boss6ovl:BOSS6.OVL boss7ovl:BOSS7.OVL bossfovl:BOSSF.OVL bossexovl:BOSSEX.OVL; do
             SRC_OVL=${OVL_PAIR%%:*}; DST_OVL=${OVL_PAIR#*:}
             cp "$BIN_OUT/Overlay.$SRC_OVL" "$ISO/$DST_OVL"

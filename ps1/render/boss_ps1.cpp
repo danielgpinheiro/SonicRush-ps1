@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <common/syscalls/syscalls.h>
 #include <psyqo/gpu.hh>
 #include <psyqo/gte-kernels.hh>
 #include <psyqo/gte-registers.hh>
@@ -790,6 +791,9 @@ void *bossPs1ArenaAlloc(uint32_t bytes) {
     if (!p) p = g_arena[kArPack].alloc(bytes, 4);
     if (!p) p = g_arena[kArPool].alloc(bytes, 4);
     if (p) memset(p, 0, bytes);
+#if SR_DEBUG_OVERLAY || SR_TEST
+    else ramsyscall_printf("SRUSH boss: no room for %u B\n", (unsigned)bytes);
+#endif
     return p;
 }
 

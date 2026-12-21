@@ -42,7 +42,11 @@ void arenaInit();
 void arenaSetMergedPackPool(bool merged);
 void arenaExtendPackIntoPool();
 void arenaRestorePackPoolSplit();
-/* p lies in the Pack / Pool arenas (a heap spill block, never freed singly) */
+/* `bytes` from the top end of an arena, keeping `keep` free below: safe beside a mark() / release() pair in progress.
+ * overlayRestoreEnd() gives the overlay slot its full size back. */
+uint8_t *arenaTakeTop(ArenaKind kind, uint32_t bytes, uint32_t keep);
+void overlayRestoreEnd();
+/* p lies in one of the arenas (a heap spill block, never freed singly) */
 bool arenaOwns(const void *p);
 
 }  // namespace sr

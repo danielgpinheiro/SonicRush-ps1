@@ -122,6 +122,10 @@ void menus_vs_prepare(int zone, int act, int character, int character2);
 void menus_vs_set_cpu(int on);
 /* ASCII text in the name plates' font (font8.bin glyphs, 8 px each) as an ink mask (1 = ink), w x h;
  * returns the width drawn (0: no font) */
+/* 1bpp glyphs of the DS name font (UTF-16 codes): open once, 8 bytes a glyph into rows, 0 = no font */
+int menus_glyphs_open(void);
+int menus_glyph_rows(const unsigned short *codes, int n, unsigned char *rows);
+void menus_glyphs_close(void);
 int menus_text_mask(const char *text, unsigned char *mask, int w, int h);
 /* A zone-map talk that the integrator runs apart from the menus (the PS1: the talk is a full-screen cutscene in
  * the overlay slot the menus left). menus_zonemap_snapshot, called from talk_demo_start, records where the story

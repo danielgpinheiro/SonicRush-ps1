@@ -226,6 +226,55 @@ int menus_text_mask(const char *text, u8 *mask, int w, int h) {
     return n;
 }
 
+/* The DS name font as 1 bit a pixel, kept open for callers that draw text themselves (the PS1 memory card screens):
+ * 8 bytes a glyph, bit 7 = left. */
+static RecFont s_glyphs;
+static u8 *s_glyph_bits;
+void menus_glyphs_close(void) {
+    free(s_glyphs.blob);
+    free(s_glyph_bits);
+    s_glyphs.blob = NULL;
+    s_glyph_bits = NULL;
+}
+int menus_glyphs_open(void) {
+    RecFont f;
+    u32 i, j, tab;
+    s_glyphs.blob = NULL;
+    s_glyph_bits = NULL;
+    if (!rec_font_load(&f))
+        return 0;
+    tab = (u32)(f.tiles - f.blob);
+    s_glyph_bits = (u8 *)calloc(f.nt, 8);
+    s_glyphs = f;
+    s_glyphs.blob = (u8 *)malloc(tab);
+    if (!s_glyph_bits || !s_glyphs.blob) {
+        free(f.blob);
+        menus_glyphs_close();
+        return 0;
+    }
+    for (i = 0; i < f.nt; i++)
+        for (j = 0; j < 64; j++)
+            if (f.tiles[i * 64 + j] == 15)
+                s_glyph_bits[i * 8 + (j >> 3)] |= (u8)(0x80 >> (j & 7));
+    memcpy(s_glyphs.blob, f.blob, tab);
+    s_glyphs.start = s_glyphs.blob + (f.start - f.blob);
+    s_glyphs.base = s_glyphs.blob + (f.base - f.blob);
+    s_glyphs.len = s_glyphs.blob + (f.len - f.blob);
+    s_glyphs.tiles = NULL;
+    free(f.blob);
+    return 1;
+}
+int menus_glyph_rows(const u16 *codes, int n, u8 *rows) {
+    int i;
+    if (!s_glyph_bits)
+        return 0;
+    for (i = 0; i < n; i++) {
+        u32 g = (u32)Font_GetGlyphIndex(&s_glyphs, codes[i]);
+        memcpy(rows + i * 8, s_glyph_bits + 8 * (g < s_glyphs.nt ? g : 0), 8);
+    }
+    return 1;
+}
+
 int mn_owner_name(const u16 **name) {
     *name = s_owner;
     return s_owner_len;

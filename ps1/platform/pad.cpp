@@ -85,6 +85,26 @@ inline bool waitForAck() {
 }
 } // namespace
 
+uint8_t g_srRumbleOn = 1;
+volatile uint32_t g_srRumblePad, g_srRumbleMotors, g_srRumblePulses;
+namespace {
+volatile uint8_t s_smallLeft, s_largeLeft, s_large;
+} // namespace
+
+void rumbleLarge(uint8_t strength, uint8_t frames) {
+    if (!g_srRumbleOn) return;
+    if (s_largeLeft && (s_large > strength || (s_large == strength && s_largeLeft >= frames))) return;
+    if (!s_largeLeft) g_srRumblePulses = g_srRumblePulses + 1;
+    s_large = strength;
+    s_largeLeft = frames;
+}
+void rumbleSmall(uint8_t frames) {
+    if (!g_srRumbleOn || s_smallLeft >= frames) return;
+    if (!s_smallLeft) g_srRumblePulses = g_srRumblePulses + 1;
+    s_smallLeft = frames;
+}
+void rumbleStop() { s_smallLeft = s_largeLeft = 0; }
+
 void PS1Pad::initialize() {
     __builtin_memset(m_padData, 0xff, sizeof(m_padData));
     SIO::Ctrl = SIO::Control::CTRL_IR;
@@ -94,14 +114,45 @@ void PS1Pad::initialize() {
     psyqo::Kernel::Internal::addOnFrame([this]() { readPad(); });
 }
 
-void PS1Pad::readPort(uint8_t port) {
+/* One configuration packet a vertical blank after the poll (psx-spx 43h / 4Dh, the WL4 port's sequence): 4Dh maps the
+ * motors to the two bytes after 42h 00h. Until the pad leaves the configuration mode it answers polls with the ID F3h. */
+void PS1Pad::configStep() {
+    static const uint8_t packets[3][9] = {
+        {0x01, 0x43, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00},
+        {0x01, 0x4d, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, 0xff},
+        {0x01, 0x43, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+    };
+    const unsigned n = m_config == 0 ? 5 : 9;
+    uint8_t id = 0;
+    busyLoop(100);
+    configurePort(0);
+    for (unsigned i = 0; i < n; i++) {
+        const uint8_t in = transceive(packets[m_config][i]);
+        if (i == 1) id = in;
+        if (i + 1 < n) {
+            if (!waitForAck()) break;
+            while (SIO::Stat & SIO::Status::STAT_ACK);
+        }
+    }
+    SIO::Ctrl = 0;
+    if (m_config == 1 && id != 0xf3) { // no configuration mode: an older pad
+        g_srRumblePad = 1;
+        m_config = 3;
+        return;
+    }
+    if (m_config == 2) g_srRumblePad = 2;
+    m_config++;
+}
+
+void PS1Pad::readPort(uint8_t port, uint8_t small, uint8_t large) {
     static constexpr unsigned padDataWidth = sizeof(PadData);
     uint8_t dataIn, dataOut, devType = PadType::None;
     configurePort(port);
     uint8_t *padData = reinterpret_cast<uint8_t *>(&m_padData[port * 4].packed[0]);
     __builtin_memset(padData, 0xff, sizeof(m_padData[0]));
     for (unsigned ticks = 0, maxTicks = 5; ticks < maxTicks; ticks++) {
-        dataOut = devType == PadType::Multitap ? outputMultitap(ticks) : outputDefault(ticks);
+        dataOut = devType == PadType::Multitap ? outputMultitap(ticks) : ticks == 3 ? small : ticks == 4 ? large
+                                                                                       : outputDefault(ticks);
         dataIn  = transceive(dataOut);
         if (ticks == 2) {
             if (dataIn == 0x5a || dataIn == 0x00) {
@@ -152,8 +203,20 @@ void PS1Pad::readPort(uint8_t port) {
 }
 
 void PS1Pad::readPad() {
+    uint8_t small = s_smallLeft ? 1 : 0, large = s_largeLeft ? s_large : 0;
+    if (small) s_smallLeft = s_smallLeft - 1;
+    if (large) s_largeLeft = s_largeLeft - 1;
     if (psyqo::SIO0Bus::owned()) return; // a memory card transfer owns SIO0 (AdvancedPad's rule)
-    readPort(0);
+    if (g_srRumblePad != 2 && (small || large)) small = 0x40, large = 0x01; // the first pads' method: one motor, on
+    g_srRumbleMotors = (uint32_t)small << 8 | large;
+    readPort(0, small, large);
+    const PadData &d = m_padData[0];
+    if (d.connected != 0 || d.padType == PadType::Multitap) {
+        m_config = 0; // gone, or reset by its Analog button: unlock the motors again when it answers
+        g_srRumblePad = 0;
+    } else if (m_config < 3) {
+        configStep();
+    }
     // P15b WP1: poll port 2 every frame while connected or requested (VS lobby), else probe every 32 frames (~0.5 s)
     // so an empty port 2 adds ~0.05 lines amortized in single-player races instead of the ~105 us ACK timeout each frame.
     if (m_padData[4].connected == 0 || m_pollPort2 || (++m_p2Probe & 31) == 0) {

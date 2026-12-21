@@ -60,7 +60,7 @@ SRCS += render/ps1_spr.cpp game/dc_stubs.c game/mn_resident.c \
         boss/boss_extra_player.c boss/boss_extra_stage.c boss/boss_extra_weapon.c \
         render/bossex_ps1.cpp \
         save/save.c \
-        render/mn_ps1.cpp \
+        render/mn_ps1.cpp save/card_ovl.cpp \
         menus/mn_core.c menus/mn_main.c menus/mn_story.c menus/mn_title.c menus/mn_titlemenu.c \
         menus/mn_zonemap.c menus/mn_actsel.c menus/mn_psel.c menus/mn_options.c \
         menus/mn_timeattack.c menus/mn_tryagain.c menus/mn_records.c menus/mn_navi.c \

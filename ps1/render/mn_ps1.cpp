@@ -7,6 +7,7 @@
 #include "debug_overlay.h"
 #include "gpu_chain.hh"
 #include "platform/cdread.hh"
+#include "save/card.h"
 #include "render/pm1.hh"
 #include "srbuild.h"
 
@@ -861,7 +862,9 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, uint32_t mndataLba, const u
     g_menu_hooks.talk_demo_start = hookTalkStart;
     g_menu_hooks.talk_demo_active = hookTalkActive;
     s_talkPending = 0;
+    sr::cardBoot();
     if (menus_init() != 0) return false;
+    sr::cardAfterInit();
     s_exitReq.kind = MENU_REQ_NONE;
     if (resumeFromStage) {
         /* the original goes straight on from some exits (act 1 -> act 2, retry, next boss...): keep that request
@@ -878,6 +881,14 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, uint32_t mndataLba, const u
 
 MenuRequest opsRunFrame(const InputState *in) {
     s_needXaResume = false;
+    const bool modal = sr::cardModal();
+    sr::cardFrame(in->pressed);
+    if (modal || sr::cardModal()) { /* the menus wait under a card screen */
+        MenuRequest none;
+        memset(&none, 0, sizeof(none));
+        none.kind = MENU_REQ_NONE;
+        return none;
+    }
     if (s_exitReq.kind != MENU_REQ_NONE) {
         const MenuRequest r = s_exitReq;
         s_exitReq.kind = MENU_REQ_NONE;
@@ -902,6 +913,7 @@ MenuRequest opsRunFrame(const InputState *in) {
 }
 
 void opsDraw() {
+    sr::cardDraw();
     const MnDraw *list = nullptr;
     const int n = mn_sorted(&list);
     /* Backdrop fill (SegaLogo / TitleDemo white fill) at OT 1020. */
@@ -1029,6 +1041,7 @@ void opsDraw() {
 }
 
 void opsShutdown() {
+    sr::cardShutdown();
     menus_shutdown();
     mn_flush_freed();
     s_3dCount = 0;
@@ -1084,6 +1097,7 @@ const sr::MenusPs1Ops s_menusOps = {
     opsTalkResume,
     opsResumeZoneMap,
     opsPostStaffRoll,
+    sr::cardSelect,
 };
 
 }  // namespace

@@ -175,6 +175,29 @@ def collect_menu_bacs() -> list[str]:
     return sorted(bac_dirs)
 
 
+def card_icon() -> bytes:
+    """P16: the ROM banner's 32x32 picture as a memory card icon: 16 x BGR555 (entry 0 transparent) + 16x16 4 bpp
+    (low nibble left). Each pixel is the mean of a 2x2 block, matched to the banner's own palette."""
+    from PIL import Image
+    ban = ROOT / "extract/eur/banner"
+    bm = Image.open(ban / "bitmap.png").convert("RGBA")
+    pal_im = Image.open(ban / "palette.png").convert("RGBA")
+    # the extracted PNGs hold the DS colours with red and blue exchanged (checked against the ROM banner's palette)
+    pal = [pal_im.getpixel((i, 0))[:3] for i in range(16)]
+    clut = [0] + [((r >> 3) << 10 | (g >> 3) << 5 | (b >> 3)) or 0x8000 for r, g, b in pal[1:]]
+    idx = []
+    for y in range(0, 32, 2):
+        for x in range(0, 32, 2):
+            px = [bm.getpixel((x + i, y + j)) for j in range(2) for i in range(2)]
+            px = [p[:3] for p in px if p[3]]
+            if len(px) < 2:
+                idx.append(0)
+                continue
+            mean = [sum(p[k] for p in px) / len(px) for k in range(3)]
+            idx.append(min(range(1, 16), key=lambda i: sum((mean[k] - pal[i][k]) ** 2 for k in range(3))))
+    return struct.pack("<16H", *clut) + bytes(idx[i] | idx[i + 1] << 4 for i in range(0, 256, 2))
+
+
 def build_mndata(out_path: Path) -> None:
     mn_dir = ROOT / "build/dreamcast/menus"
     bac_root = ROOT / "build/dreamcast/sprites/bac"
@@ -187,6 +210,8 @@ def build_mndata(out_path: Path) -> None:
         if not p.exists():
             raise SystemExit(f"missing {p}")
         entries.append((fn, p.read_bytes()))
+
+    entries.append(("mcicon.bin", card_icon()))
 
     # Keyframe animations (.ama)
     for p in sorted((mn_dir / "ama").glob("*.ama")):

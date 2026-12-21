@@ -18,6 +18,7 @@ extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap run
 #include "gpu_chain.hh"
 #include <psyqo/hardware/gpu.hh>
 #include "platform/arena.hh"
+#include "platform/pad.hh"
 #include "platform/cdread.hh"
 #include "platform/perf.hh"
 #include "platform/vcache.hh"
@@ -52,6 +53,7 @@ extern "C" {
 #include "demo/demo.h"
 }
 #include "save/save.h"
+#include "save/card.h"
 extern s32 g_cam_x_px, g_cam_y_px;
 void ui_extra_pause_open(void);
 int ui_extra_pause_frame(const InputState *in);
@@ -69,6 +71,10 @@ void bossf_ovl_register(void);
 #include "sound/bgm.h"
 #endif
 }
+
+#if SR_MODEL_BENCH
+extern "C" { SrCard g_srCard; int32_t g_srCardFail, g_srCardSwap; }
+#endif
 
 namespace sr {
 
@@ -210,7 +216,7 @@ static DemoInfo s_demoInfo; /* the running attract demo (demo_start) */
 #if SR_DEBUG_OVERLAY || SR_TEST
 static bool s_dbgAutoClearArmed = true; /* SRDEBUG autoclear: once per stage (re-armed by startStageInternal) */
 #endif
-static bool s_audioInited = false, s_saveBackendInited = false, s_ramSaveWritten = false;
+static bool s_audioInited = false, s_saveBackendInited = false;
 static bool s_soakMode = false;
 /* P15: a full-screen cutscene (CUTSCENE.OVL) runs alone, then the core goes on with s_csAfter */
 enum class CsAfter { Menus, Stage, MenusCleared, ZoneMapResume, MenusEnding };
@@ -242,16 +248,59 @@ static MenuRequest s_lastReq{};
 static int s_goalHeld = -1;
 static int s_screenFlash = 0;
 
-/* Persistent in-RAM SaveBackend for P14 (P16 replaces this with physical PS1 Memory Card I/O). */
-static int ps1RamSavePresent(void) { return 1; }
-static int ps1RamSaveRead(uint8_t *, int) { return s_ramSaveWritten ? 0 : 1; }
-static int ps1RamSaveWrite(const uint8_t *, int) { s_ramSaveWritten = true; return 0; }
-static void ensureRamSaveBackend() {
+/* The DS backup image lives in RAM; MENUS.OVL moves it to and from the memory card (ps1/save/card_ovl.cpp, P16) */
+static int ps1SavePresent(void) { return 1; }
+static int ps1SaveRead(uint8_t *img, int) {
+    if (g_srCard.ramValid) return 0;
+    const int r = g_srCard.fetch ? g_srCard.fetch(img) : 1;
+    if (r == 0) g_srCard.ramValid = 1;
+    return r;
+}
+static int ps1SaveWrite(const uint8_t *, int) {
+    g_srCard.ramValid = 1;
+    g_srCard.pending = 1;
+    return 0;
+}
+static void ensureSaveBackend() {
     if (s_saveBackendInited) return;
     s_saveBackendInited = true;
-    g_save_backend.present = ps1RamSavePresent;
-    g_save_backend.read = ps1RamSaveRead;
-    g_save_backend.write = ps1RamSaveWrite;
+    g_save_backend.present = ps1SavePresent;
+    g_save_backend.read = ps1SaveRead;
+    g_save_backend.write = ps1SaveWrite;
+}
+
+/* P16 WP3: vibration from the state of the stage, once a logic frame. Nothing in the DS game asks for it: boost,
+ * damage, launches out of a cannon, rails, screen shakes and boss hits, as the plan lists them. */
+static struct { uint32_t pf; void (*state)(DcPlayer *); int32_t boss, rings; } s_rmb;
+static void rumbleReset() {
+    memset(&s_rmb, 0, sizeof(s_rmb));
+    rumbleStop();
+}
+static void rumbleShake(s32 x, s32 y) {
+    const s32 m = (x < 0 ? -x : x) + (y < 0 ? -y : y);
+    if (m) rumbleLarge((uint8_t)(m > 12 ? 0xf0 : 0x60 + m * 12), 4);
+}
+static void rumbleStage(const DcPlayer *w) {
+    if (s_inDemoMode) return;
+    if ((w->pf & DCP_PF_BOOST) && !(s_rmb.pf & DCP_PF_BOOST)) rumbleLarge(0xb0, 10);
+    if (w->state != s_rmb.state) {
+        if (w->state == dcp_state_hurt) rumbleLarge(0xd0, 16);
+        else if (w->state == dcp_state_die) rumbleLarge(0xff, 30);
+        else if (s_rmb.state == Player_State_Cannon) rumbleLarge(0xf0, 14);
+    }
+    const bool rail = (w->move_flags & 1) && (w->hit & 8) && w->anim >= 0x1a && w->anim <= 0x20;
+    if (rail ? (g_dcp_world.frame & 7) == 0 : (w->tension_max != 0 && (g_dcp_world.frame & 31) == 0)) rumbleSmall(3);
+    rumbleShake(camera_shake_x(), camera_shake_y());
+    if (s_isBoss) {
+        s32 x = 0, y = 0;
+        boss_shake_offset(&x, &y);
+        rumbleShake(x, y);
+        const int32_t hp = boss_health();
+        if (hp < s_rmb.boss) rumbleLarge(0xa0, 10);
+        s_rmb.boss = hp;
+    }
+    s_rmb.pf = w->pf;
+    s_rmb.state = w->state;
 }
 
 static void ensureAudioInit() {
@@ -269,6 +318,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
                                bool isDemo);
 
 static void teardownStage() {
+    rumbleReset();
     if (demo_active()) demo_stop();
     sr_heapSpill(0);
 #if SR_AUDIO
@@ -311,7 +361,7 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     g_arena[kArPack].reset();
     g_arena[kArOverlay].reset();
     SR_DBG(sr_dbgVramReset());
-    ensureRamSaveBackend();
+    ensureSaveBackend();
 
     /* 0. Init audio BEFORE loading MENUS.OVL so OverlaySlot has full 256 KiB free for STREAMS.TXT + CORE/JINGLE! */
     ensureAudioInit();
@@ -960,6 +1010,10 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     uint8_t *modBuf = nullptr;
     uint32_t modResSz = 0, modFileSz = 0, modLba = 0;
     const char *modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
+    /* boss 7 needs more of the player's animations, the final boss a smaller pack: their own, coarser key frames */
+    if (bossSpec && !strcmp(bossSpec->name, "z73")) modFile = s_chara ? "BLZ7.PAK" : "SON7.PAK";
+    if (bossSpec && !strcmp(bossSpec->name, "zf3")) modFile = s_chara ? "BLZF.PAK" : "SONF.PAK";
+    if (!sr_ftbFind(modFile, &lba, &sz)) modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
     if (!sr_ftbFind(modFile, &lba, &sz)) modFile = "M06.PAK";
     Arena &modArena = bossSpec ? g_arena[kArPack] : g_arena[kArPool];
     if (sr_ftbFind(modFile, &lba, &sz) && sz >= 2048) {
@@ -1049,12 +1103,12 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
             uint8_t *bDst = g_arena[kArPack].mark();
             uint32_t bCap = g_arena[kArPack].room();
-            if (!scr && bCap > 32768u) {
-                scr = bDst + ((bCap - 32768u) & ~63u);
-                bCap = (uint32_t)(scr - bDst);
-            }
+            /* the final boss leaves no 32 KiB anywhere: nothing is drawn during a load, so the primitive buffers do */
+            if (!scr) scr = chainBorrow(32768u);
             uint32_t bResUsed = 0;
-            if (scr && bossPakLoadFromCd(lba, sz, bDst, bCap, scr, &bResUsed)) {
+            const bool bossOk = scr && bossPakLoadFromCd(lba, sz, bDst, bCap, scr, &bResUsed);
+            chainBegin();
+            if (bossOk) {
                 g_arena[kArPack].alloc(bResUsed, 64);
                 printf("SRUSH core: %s ok (%uK, room=%uK)\n", bossSpec->bossPak,
                        (unsigned)(bResUsed >> 10), (unsigned)(g_arena[kArPack].room() >> 10));
@@ -1067,7 +1121,9 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
                     if (b1) chainEnableBossDoubleBuf(b1, kBossOtWords);
                 }
             } else {
-                printf("SRUSH core: %s load fail (cap=%u)\n", bossSpec->bossPak, (unsigned)bCap);
+                printf("SRUSH core: %s load fail (cap=%u, free: Pack %u Pool %u Overlay %u)\n", bossSpec->bossPak,
+                       (unsigned)bCap, (unsigned)g_arena[kArPack].room(), (unsigned)g_arena[kArPool].room(),
+                       (unsigned)g_arena[kArOverlay].room());
             }
             g_arena[kArOverlay].release(scrMark);
         }
@@ -1244,6 +1300,7 @@ extern "C" int ps1_file_load(const char *path, u8 **out, u32 *size) {
  * "key=value" lines. autoclear=N clears the act (goal / boss defeated) at stage frame N after the title card. */
 static int32_t s_dbgAutoClear = -1;
 static int32_t s_dbgAutoPress = 0;   /* SRDEBUG autopress=N */
+static bool s_dbgRumble = false;     /* SRDEBUG rumble=1: each change of the motor bytes on the TTY */
 static void readDebugTxt() {
     uint32_t lba = 0, sz = 0;
     if (!sr_ftbFind("SRDEBUG.TXT", &lba, &sz) || sz == 0 || sz > 2047) return;
@@ -1288,6 +1345,18 @@ static void readDebugTxt() {
             printf("SRUSH debug: cutscene %d/%d character %d at boot\n", v[0], v[1], v[2]);
             c--;
         }
+        if (strncmp(c, "card=0", 6) == 0) {
+            g_srCard.mode = SR_CARD_OFF; /* scripted routes with no card screens */
+            printf("SRUSH debug: memory card off\n");
+        }
+        if (strncmp(c, "cardswap=1", 10) == 0) g_srCardSwap = 1;
+        if (strncmp(c, "rumble=1", 8) == 0) s_dbgRumble = true;
+        if (strncmp(c, "cardfail=", 9) == 0) {
+            int32_t v = 0;
+            for (c += 9; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
+            g_srCardFail = v;
+            printf("SRUSH debug: card gone at write %d\n", (int)v);
+        }
         if (strncmp(c, "cddrop=", 7) == 0) {
             uint32_t v = 0;
             for (c += 7; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
@@ -1321,6 +1390,7 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     uint32_t lba = 0, sz = 0;
     s_hasMenusDisc = sr_ftbFind("MENUS.OVL", &lba, &sz) && sr_ftbFind("MNDATA.PAK", &lba, &sz);
     s_soakMode = s_hasMenusDisc && sr_ftbFind("SOAK.TAG", &lba, &sz);
+    if (s_soakMode) g_srCard.mode = SR_CARD_OFF;
     g_srSoakCycle = 0;
     g_srSoakDrift = 0;
     s_soakPhase = 0;
@@ -1345,6 +1415,7 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
             if (req.act == 2 && startCutsceneInternal(CS_SCRIPT, 0, req.zone, req.character, nullptr, CsAfter::Stage))
                 return true;
             s_ready = false;
+            s_csAfter = CsAfter::Stage;
             startAfterCutscene();
             return true;
         }
@@ -1423,7 +1494,7 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
     g_arena[kArPack].reset();
     g_arena[kArOverlay].reset();
     SR_DBG(sr_dbgVramReset());
-    ensureRamSaveBackend();
+    ensureSaveBackend();
     ensureAudioInit();
     if (!sr_ftbFind("CUTSCENE.OVL", &lba, &sz) || sz == 0 || sz > SR_ARENA_OVERLAY_BYTES) {
         printf("SRUSH cutscene: CUTSCENE.OVL missing\n");
@@ -1564,6 +1635,14 @@ void coreTick(uint32_t padButtons) {
     if (!s_ready) return;
 #if SR_DEBUG_OVERLAY || SR_TEST
     if (s_dbgAutoPress > 0 && (g_srCoreTick % (uint32_t)s_dbgAutoPress) < 4u) padButtons |= 1u << 14;
+    if (s_dbgRumble) {
+        static uint32_t last;
+        const uint32_t m = g_srRumbleMotors;
+        if (m != last)
+            printf("SRUSH pad: motors %04x pad %u tick %u state %08x anim %x\n", (unsigned)m, (unsigned)g_srRumblePad,
+                   (unsigned)g_srCoreTick, (unsigned)(uintptr_t)s_player.state, (unsigned)s_player.anim);
+        last = m;
+    }
 #endif
     const uint16_t l0 = lines();
     const uint32_t tick = g_srCoreTick;
@@ -1656,7 +1735,9 @@ void coreTick(uint32_t padButtons) {
         /* PS1 EUR 6-language live selector: press SELECT on TitleScreen to cycle En/Fr/De/It/Es/Ja! */
         static bool s_prevSelect = false;
         const bool selNow = (padButtons & 1u) != 0;
-        if (selNow && !s_prevSelect && strcmp(g_ps1MenusOps->sceneName(), "TitleScreen") == 0) {
+        if (selNow && !s_prevSelect && g_ps1MenusOps->select()) {
+            /* a memory card screen (language) or Options (vibration) used it */
+        } else if (selNow && !s_prevSelect && strcmp(g_ps1MenusOps->sceneName(), "TitleScreen") == 0) {
             s_menuLang = (s_menuLang + 1) % 6;
             g_ps1MenusOps->setLanguage(s_menuLang);
             printf("SRUSH menus: language -> %d\n", s_menuLang);
@@ -1822,6 +1903,14 @@ void coreTick(uint32_t padButtons) {
             }
         } else {
             boss_extra_run_frame(&in);
+            {
+                s32 sx = 0, sy = 0;
+                boss_shake_offset(&sx, &sy);
+                rumbleShake(sx, sy);
+                const int32_t rings = boss_extra_rings(); /* one goes every second; a hit scatters more */
+                if (rings < s_rmb.rings - 1) rumbleLarge(0xd0, 16);
+                s_rmb.rings = rings;
+            }
             if (boss_extra_paused()) {
                 if (s_hasUi) {
                     ui_extra_pause_open();
@@ -1886,6 +1975,7 @@ void coreTick(uint32_t padButtons) {
         }
         if (s_isBoss) boss_update(&s_player);
         if (s_hasObj) camera_frame_end();
+        rumbleStage(&s_player);
 #if SR_DEBUG_OVERLAY || SR_TEST
         if (s_dbgAutoClear > 0 && s_dbgAutoClearArmed && !s_inDemoMode && s_hasUi && !ui_titlecard_active() && (int32_t)g_dcp_world.frame == s_dbgAutoClear) {
             s_dbgAutoClearArmed = false;
@@ -1895,6 +1985,7 @@ void coreTick(uint32_t padButtons) {
 #endif
     } else {
         if (s_hasModel) pm1PlayerStep(&s_player, 1);
+        if (ui_is_paused()) rumbleStop();
     }
     if (s_screenFlash > 0) s_screenFlash--;
     if (s_hasUi) {

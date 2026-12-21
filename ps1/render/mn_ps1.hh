@@ -42,6 +42,7 @@ struct MenusPs1Ops {
     void (*resumeZoneMap)(const MenuZoneMapResume *r);
     /* the staff roll ended with CS_NEXT_UNLOCK_NOTICES (call after start) */
     void (*postStaffRoll)();
+    bool (*select)(); /* SELECT pressed: true = the card screens or Options used it (P16) */
 };
 
 /* Resident storage filled by menus_ovl_register() right after MENUS.OVL is loaded. */

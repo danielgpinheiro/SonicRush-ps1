@@ -105,6 +105,7 @@ SECTIONS {
             __sru_menusovl_start = .;
             *pm1.o(.text.menusovl)
             *mn_ps1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *card_ovl.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *mn_core.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *mn_main.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *mn_story.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)

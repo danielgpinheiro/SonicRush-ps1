@@ -71,6 +71,13 @@ void sr::chainEnableBossDoubleBuf(uint32_t *buf1, unsigned words) {
     chainBegin();   /* as chainSetExternalArena: the list restarts in the new arena */
 }
 
+uint8_t *sr::chainBorrow(uint32_t bytes) {
+    if (bytes > sizeof(s_arenaBuf)) return nullptr;
+    chainWait();
+    s_hasPending = false;
+    return reinterpret_cast<uint8_t *>(&s_arenaBuf[0][0]);
+}
+
 void sr::chainEnableBigSingle() {
     /* the built-in pair as one arena for both frames (submitted at once, chainIsSingleBuf): no RAM, the GPU's draw of
      * a frame no longer overlaps the next frame's build */

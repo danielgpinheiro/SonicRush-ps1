@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include "psyqo/alloc.h"
 #include "platform/arena.hh"
+#include "srbuild.h"
+#include <common/syscalls/syscalls.h>
 
 extern "C" void *__wrap_memcpy(void *dst, const void *src, size_t n) {
     auto *d = (uint8_t *)dst;
@@ -45,11 +47,17 @@ extern "C" int ps1_vfs_owns(const void *p) __attribute__((weak));
 
 /* Stage heap spill (review RV-13): the libc heap is what is left between .bss and the overlay slot (~58 KiB), while
  * the Pack / Pool arenas keep stage-lifetime slack. While a stage runs (core.cpp sr_heapSpill(1)) a request the heap
- * cannot meet is placed in that slack (Pack first, then Pool) behind an 8-byte size word; such blocks are never freed
+ * cannot meet is placed in that slack (Pack first, then Pool, then what the stage's overlays leave of their slot) behind an 8-byte size word; such blocks are never freed
  * singly (free ignores them) and go with the arenas' reset at the next scene load. */
 volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails;
 static bool s_spill;
-extern "C" void sr_heapSpill(int on) { s_spill = on != 0; }
+extern "C" void sr_heapSpill(int on) {
+    s_spill = on != 0;
+    sr::overlayRestoreEnd();
+}
+/* the overlay slot is also the sound banks' and tables' CD scratch while a stage runs (snd_out_ps1.cpp): spilled
+ * blocks come from its top end, outside any mark / release pair, and leave this much */
+static constexpr uint32_t kOverlayKeep = 20u * 1024u;
 
 static void *spillAlloc(size_t n) {
     if (!s_spill) return nullptr;
@@ -62,7 +70,17 @@ static void *spillAlloc(size_t n) {
             return q + 8;
         }
     }
+    if (uint8_t *q = sr::arenaTakeTop(sr::kArOverlay, (uint32_t)n + 8u, kOverlayKeep)) {
+        *reinterpret_cast<uint32_t *>(q) = (uint32_t)n;
+        g_srHeapSpillBytes = g_srHeapSpillBytes + (uint32_t)n;
+        return q + 8;
+    }
     g_srHeapSpillFails = g_srHeapSpillFails + 1;
+#if SR_DEBUG_OVERLAY || SR_TEST
+    ramsyscall_printf("SRUSH heap: no room for %u B (Pack %u Pool %u Overlay %u free)\n", (unsigned)n,
+                      (unsigned)sr::g_arena[sr::kArPack].room(), (unsigned)sr::g_arena[sr::kArPool].room(),
+                      (unsigned)sr::g_arena[sr::kArOverlay].room());
+#endif
     return nullptr;
 }
 

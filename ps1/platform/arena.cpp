@@ -47,8 +47,20 @@ void arenaRestorePackPoolSplit() {
 bool arenaOwns(const void *p) {
     const uint8_t *b = reinterpret_cast<const uint8_t *>(&s_pools);
     const uint8_t *q = static_cast<const uint8_t *>(p);
-    return q >= b && q < b + sizeof(s_pools);
+    if (q >= b && q < b + sizeof(s_pools)) return true;
+    return q >= __sru_overlay_slot && q < __sru_overlay_slot + kArenaBytes[kArOverlay];
 }
+
+uint8_t *arenaTakeTop(ArenaKind kind, uint32_t bytes, uint32_t keep) {
+    Arena &a = g_arena[kind];
+    bytes = (bytes + 7u) & ~7u;
+    if (a.room() < bytes + keep + 8u) return nullptr;
+    uint8_t *at = reinterpret_cast<uint8_t *>((uintptr_t)(a.mark() + a.room() - bytes) & ~(uintptr_t)7u);
+    a.extendTo(at);
+    return at;
+}
+
+void overlayRestoreEnd() { g_arena[kArOverlay].extendTo(__sru_overlay_slot + kArenaBytes[kArOverlay]); }
 
 void Arena::setup(ArenaKind kind, uint8_t *base, uint32_t bytes) {
     m_kind = kind;
