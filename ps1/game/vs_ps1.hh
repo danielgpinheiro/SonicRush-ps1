@@ -33,6 +33,6 @@ void vsPs1End(VsRaceResult *out);
 
 extern uint32_t g_srVsRaces; /* races run since the boot (resident: the CPU's seed) */
 extern bool g_srVsProf; /* SRDEBUG prof=1 */
-extern uint32_t g_srVsLog; /* SRDEBUG vslog=N: the race's state every N ticks (tools/ps1/vs_parity.py) */
+extern uint32_t g_srVsLog, g_srVsItem; /* SRDEBUG vslog=N: the race's state every N ticks (tools/ps1/vs_parity.py) */
 
 }  // namespace sr

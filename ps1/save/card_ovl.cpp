@@ -675,7 +675,7 @@ void updateLine() {
     s_lineLang = lang;
     if (kind < 0) return;
     const char *p = kind == 3 ? kPad2Text[lang] : kind == 2 ? kSavingText[lang] : kRumbleText[kind][lang];
-    s_lineY = kind == 3 ? 105 : 229; /* under the "please select" banners, clear of the names */
+    s_lineY = kind == 3 ? 117 : 229; /* under the "please select" banners, clear of the names */
     textAdd(s_line, p, 160, s_lineY, kCoWhite);
 }
 

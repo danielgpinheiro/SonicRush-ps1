@@ -27,8 +27,10 @@ def check(path, sight=False):
         return f"{path}: no Vs CPU race in the log", False
     zone, act, c1, c2, cpu = race.groups()
     c2 = int(c2 == "Blaze")
+    pre = int(con[0][0]) - int(con[0][1])
+    # the clock stands once the race is decided: compare up to there
+    con = [c for c in con if int(c[0]) - int(c[1]) == pre]
     last, clock = int(con[-1][0]), int(con[-1][1])
-    pre = last - clock
     rte = lambda c: os.path.join(ISO, f"Z{zone}{act}_{c}.RTP")
     cmd = ["vs/test_cpu", "stages", "player", "objects", "sprites/bac", f"z{zone}{act}", str(c2), rte(c2),
            "-seed", seed[1], "-ps1", str(pre), "-frames", str(clock + 1), "-every", "1"]

@@ -87,7 +87,7 @@ volatile uint32_t g_srCoreSimLines, g_srCoreSimMax;
 #if SR_MODEL_BENCH
 uint32_t g_srVsRaces = 0;
 bool g_srVsProf = false;
-uint32_t g_srVsLog = 0;
+uint32_t g_srVsLog = 0, g_srVsItem = 0;
 const MenusPs1Ops *g_ps1MenusOps = nullptr;
 void ps1MenusRegister(const MenusPs1Ops *ops) { g_ps1MenusOps = ops; }
 const CutscenePs1Ops *g_ps1CutsceneOps = nullptr;
@@ -473,6 +473,11 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
                     pm1MenuAttach();
                 }
                 g_arena[kArPack].release(sm);
+                /* two whole models without culling (Battle Play's act select and results) pass the built-in 7,424
+                 * words: the pair becomes one frame's list, this the other's, as for the bosses */
+                constexpr uint32_t kMenuOtWords = 14848u;
+                if (uint32_t *b1 = reinterpret_cast<uint32_t *>(g_arena[kArPack].alloc(kMenuOtWords * 4u, 64)))
+                    chainEnableBossDoubleBuf(b1, kMenuOtWords);
             }
         }
     }
@@ -1417,6 +1422,10 @@ static void readDebugTxt() {
         if (strncmp(c, "cardswap=1", 10) == 0) g_srCardSwap = 1;
         if (strncmp(c, "rumble=1", 8) == 0) s_dbgRumble = true;
         if (strncmp(c, "prof=1", 6) == 0) g_srVsProf = true;
+        if (strncmp(c, "vsitem=", 7) == 0) {
+            for (c += 7; *c >= '0' && *c <= '9'; c++) g_srVsItem = g_srVsItem * 10 + (uint32_t)(*c - '0');
+            c--;
+        }
         if (strncmp(c, "vslog=", 6) == 0) {
             for (c += 6; *c >= '0' && *c <= '9'; c++) g_srVsLog = g_srVsLog * 10 + (uint32_t)(*c - '0');
             c--;
@@ -1828,6 +1837,11 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
         s_prevInButtons = in.held;
 
         {
+#if SR_DEBUG_OVERLAY || SR_TEST
+            static uint32_t lastOver;
+            if (g_srChainOverflows > lastOver) printf("SRUSH menus: %u packets did not fit\n", (unsigned)(g_srChainOverflows - lastOver));
+            lastOver = g_srChainOverflows;
+#endif
             static uint32_t prev2;
             InputState in2{};
             in2.held = mapPs1ToInputState(pad2Buttons);

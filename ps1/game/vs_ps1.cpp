@@ -343,6 +343,11 @@ int vsPs1Tick(const InputState in[2], const uint16_t held[2], const uint16_t pre
         if (run) {
             objects_update(s_p[0]);
             vs_after_players();
+#if SR_DEBUG_OVERLAY || SR_TEST
+            /* SRDEBUG vsitem=N: player 1 opens the four battle items in turn, one every N ticks */
+            if (g_srVsItem && s_ticks % g_srVsItem == 0 && g_obj_hooks.item)
+                g_obj_hooks.item(g_obj_hooks.ctx, s_p[0], OBJ_ITEM_VS_SLOW + (int)(s_ticks / g_srVsItem) % 4);
+#endif
         }
         sec(kSecUpd);
         syncWater();
