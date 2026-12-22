@@ -2032,7 +2032,7 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
     if (!s_ready) return;
 #if SR_DEBUG_OVERLAY || SR_TEST
     if (s_dbgCrash && ::g_srFrame > (s_dbgCrash & 0x7fffffffu)) {
-        if (!(s_dbgCrash >> 31)) *reinterpret_cast<volatile uint32_t *>(0x80000001u) = 0;
+        if (!(s_dbgCrash >> 31)) asm volatile("sw $0, 1($sp)"); /* C would become swl / swr */
         for (;;) asm volatile("");
     }
     if (s_dbgAutoPress > 0 && ((g_srCoreTick ? g_srCoreTick : ::g_srFrame) % (uint32_t)s_dbgAutoPress) < 4u) padButtons |= 1u << 14;
