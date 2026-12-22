@@ -42,6 +42,10 @@ struct MenusPs1Ops {
     void (*resumeZoneMap)(const MenuZoneMapResume *r);
     /* the staff roll ended with CS_NEXT_UNLOCK_NOTICES (call after start) */
     void (*postStaffRoll)();
+    /* P17 Battle Play: player 2's pad for the next runFrame; back from a race (call after start: the menus' state of
+     * before the race went with the overlay, so the request sets it again) -> the results screen */
+    void (*setPad2)(const InputState *in2);
+    void (*vsExit)(const MenuRequest *race, const VsRaceResult *res);
     bool (*select)(); /* SELECT pressed: true = the card screens or Options used it (P16) */
 };
 

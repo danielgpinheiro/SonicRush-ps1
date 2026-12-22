@@ -253,6 +253,7 @@ int ui_debug_quads(const UiQuad **out);
 size_t hud_ctx_size(void);
 void hud_ctx_save(void *dst);
 void hud_ctx_load(const void *src);
+void hud_ctx_release(void);                 /* PS1: before the loaded context is freed */
 /* viewport rows vy .. vy + vh; rank 1 / 2 = FixVsHud (0: none) */
 void ui_vs_hud_draw(const DcPlayer *p, u32 frame, int vy, int vh, int rank);
 void ui_vs_hud_reset(void);   /* a new race */

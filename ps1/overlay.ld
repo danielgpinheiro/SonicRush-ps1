@@ -28,14 +28,30 @@ SECTIONS {
             *obj_pwater.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *obj_mirage.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *obj_pmirage.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            /* the little that every act calls of the zone modules below (their resets, the switch timers) */
+            *obj_carnival.o(.text.carnival_reset .text.obj_switch_timers .bss.s_switch_timers)
+            *obj_altitude.o(.text.altitude_reset .bss.s_mo13_part)
+            *obj_crisis.o(.text.crisis_reset)
+            . = ALIGN(8);
+            __sru_zo_zone45 = .; /* zones 4 and 5 (and zone 7's swing sign): a race elsewhere uses the room (vs_ps1.cpp) */
             *obj_carnival.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *obj_pcarnival.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *obj_crisis.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *obj_pcrisis.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(8);
+            __sru_zo_zone67 = .; /* zones 6 and 7: likewise */
             *obj_altitude.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *obj_paltitude.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *obj_deadline.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *obj_pdeadline.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            . = ALIGN(8);
+            __sru_zo_end = .;
+            /* P17: Battle Play, read only for a race (core.cpp) */
+            . = ALIGN(2048);
+            __sru_vs_start = .;
+            *vs_ps1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *vs_cpu.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *vs/vs.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             . = ALIGN(4);
             __sru_zonesovl_end = .;
         }

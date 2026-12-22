@@ -1082,6 +1082,13 @@ void opsTalkResume(MenuZoneMapResume *out) {
 void opsResumeZoneMap(const MenuZoneMapResume *r) { s_exitReq = menus_zonemap_resume(r); }
 void opsPostStaffRoll() { menus_post_staff_roll(); }
 
+void opsSetPad2(const InputState *in2) { menus_set_pad2(in2); }
+void opsVsExit(const MenuRequest *race, const VsRaceResult *res) {
+    menus_vs_set_cpu(race->cpu != 0);
+    menus_vs_prepare(race->zone, race->act, race->character, race->character2);
+    s_exitReq = menus_vs_exit(res);
+}
+
 const sr::MenusPs1Ops s_menusOps = {
     opsStart,
     opsRunFrame,
@@ -1097,6 +1104,8 @@ const sr::MenusPs1Ops s_menusOps = {
     opsTalkResume,
     opsResumeZoneMap,
     opsPostStaffRoll,
+    opsSetPad2,
+    opsVsExit,
     sr::cardSelect,
 };
 

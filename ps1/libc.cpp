@@ -20,6 +20,12 @@ extern "C" void *__wrap_memcpy(void *dst, const void *src, size_t n) {
         const auto *sw = (const uint32_t *)s;
         size_t words = n / 4;
         n &= 3;
+        for (; words >= 8; words -= 8, dw += 8, sw += 8) {
+            const uint32_t a = sw[0], b = sw[1], c = sw[2], e = sw[3];
+            dw[0] = a; dw[1] = b; dw[2] = c; dw[3] = e;
+            const uint32_t f = sw[4], g = sw[5], h = sw[6], i = sw[7];
+            dw[4] = f; dw[5] = g; dw[6] = h; dw[7] = i;
+        }
         while (words--) *dw++ = *sw++;
         d = (uint8_t *)dw;
         s = (const uint8_t *)sw;
@@ -51,8 +57,18 @@ extern "C" int ps1_vfs_owns(const void *p) __attribute__((weak));
  * singly (free ignores them) and go with the arenas' reset at the next scene load. */
 volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails;
 static bool s_spill;
+/* room inside the overlay slot that a race's caller vouches for (code of zones it does not run): used first */
+static struct { uint8_t *p, *end; } s_extra[2];
+extern "C" void sr_heapSpillExtra(int i, void *base, void *end) {
+    s_extra[i & 1].p = (uint8_t *)(((uintptr_t)base + 7u) & ~7u);
+    s_extra[i & 1].end = (uint8_t *)end;
+}
+extern "C" uint32_t sr_heapSpillExtraRoom() {
+    return (uint32_t)(s_extra[0].end - s_extra[0].p) + (uint32_t)(s_extra[1].end - s_extra[1].p);
+}
 extern "C" void sr_heapSpill(int on) {
     s_spill = on != 0;
+    if (!on) s_extra[0] = s_extra[1] = {nullptr, nullptr};
     sr::overlayRestoreEnd();
 }
 /* the overlay slot is also the sound banks' and tables' CD scratch while a stage runs (snd_out_ps1.cpp): spilled
@@ -61,6 +77,15 @@ static constexpr uint32_t kOverlayKeep = 20u * 1024u;
 
 static void *spillAlloc(size_t n) {
     if (!s_spill) return nullptr;
+    for (auto &x : s_extra) {
+        const uint32_t need = ((uint32_t)n + 15u) & ~7u;
+        if ((uint32_t)(x.end - x.p) < need) continue;
+        uint8_t *q = x.p;
+        x.p += need;
+        *reinterpret_cast<uint32_t *>(q) = (uint32_t)n;
+        g_srHeapSpillBytes = g_srHeapSpillBytes + (uint32_t)n;
+        return q + 8;
+    }
     const sr::ArenaKind kinds[2] = {sr::kArPack, sr::kArPool};
     for (auto k : kinds) {
         uint8_t *q = sr::g_arena[k].alloc((uint32_t)n + 8u, 8);

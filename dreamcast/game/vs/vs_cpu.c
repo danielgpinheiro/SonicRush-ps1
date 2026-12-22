@@ -15,6 +15,12 @@
 #define VSC_BUTTONS (VSC_A | VSC_B | VSC_X | VSC_Y | VSC_R | VSC_L)
 #define NEAR_PX 40          /* on the line within this distance */
 #define ON_PX 10            /* on a packed line's expected frame within this distance (more than its error) */
+#ifdef __mips__
+#define VSC_HOT __attribute__((optimize("O2")))   /* the overlay is built for size: the searches' loops are not */
+#else
+#define VSC_HOT
+#endif
+#define JOIN_BLOCKS 48      /* blocks of the lines sorted by their least cost in one search */
 #define JOIN_PX 64          /* another line's point this near can be taken */
 #define WIN_BACK 90         /* local search window (frames) around the expected one */
 #define WIN_AHEAD 240
@@ -146,7 +152,7 @@ static void cur_seek(const Cpu *c, int l, int i) {
     }
 }
 /* the position after frame i of line l */
-static void P_pos(const Cpu *c, int l, int i, s32 *x, s32 *y) {
+VSC_HOT static void P_pos(const Cpu *c, int l, int i, s32 *x, s32 *y) {
     if (c->pl) {
         const Cur *q = c->q;
         cur_seek(c, l, i);
@@ -312,7 +318,7 @@ const VsCpuStats *vs_cpu_stats(int who) { return &C[who & 1].st; }
 /* ------------------------------------------------------------------ senses */
 static u32 layer(const DcPlayer *p) { return (p->obj_flags & 1) | RLVL_Q_SKIP_TOP; }
 static s32 wall_dist(const DcPlayer *p, s32 x, s32 y, int dir) {
-    return rlvl_probe_distance_long(g_dcp_col.map, x, y, layer(p), dir > 0 ? RLVL_DIR_RIGHT : RLVL_DIR_LEFT, NULL, NULL);
+    return dcp_probe_long(x, y, layer(p), dir > 0 ? RLVL_DIR_RIGHT : RLVL_DIR_LEFT, NULL, NULL);
 }
 /* frames to the goal from frame k of line l */
 static s32 left(const Cpu *c, int l, int k) { return (s32)l_count(c, l) - k + l_rest(c, l); }
@@ -326,10 +332,22 @@ static s32 sq(s32 dx, s32 dy) {
     if (dx < -4000 || dx > 4000 || dy < -4000 || dy > 4000) return 0x7fffffff;
     return dx * dx + dy * dy;
 }
+/* packed line l at the position before frame i (> 0): no position of its segment is nearer than this (squared) */
+VSC_HOT static s32 seg_floor(const Cpu *c, int l, int i, s32 x, s32 y) {
+    const Cur *q = c->q;
+    s32 xa, xb, ya, yb, dt;
+    cur_seek(c, l, i - 1);
+    dt = q->i1 - q->i0;
+    xa = q->x0; xb = xa + ((q->sx * dt) >> 12);
+    ya = q->y0; yb = ya + ((q->sy * dt) >> 12);
+    if (xa > xb) { s32 t = xa; xa = xb; xb = t; }
+    if (ya > yb) { s32 t = ya; ya = yb; yb = t; }
+    return sq(x < xa - 1 ? xa - 1 - x : x > xb + 1 ? x - xb - 1 : 0, y < ya - 1 ? ya - 1 - y : y > yb + 1 ? y - yb - 1 : 0);
+}
 /* on line l: the frame to play next from (x, y), around the expected one (time goes on: a cost per
  * frame away from it, so standing still or a loop does not lose the place) */
-static int track(const Cpu *c, int l, int expect, s32 x, s32 y, s32 *dist2) {
-    int i, lo = expect - WIN_BACK, hi = expect + WIN_AHEAD, best = -1, cnt = l_count(c, l);
+VSC_HOT static int track(const Cpu *c, int l, int expect, s32 x, s32 y, s32 *dist2) {
+    int i, sg = -1, lo = expect - WIN_BACK, hi = expect + WIN_AHEAD, best = -1, cnt = l_count(c, l);
     s32 bc = 0x7fffffff, bd = 0x7fffffff;
     if (lo < 0) lo = 0;
     if (hi > cnt - 1) hi = cnt - 1;
@@ -345,14 +363,31 @@ static int track(const Cpu *c, int l, int expect, s32 x, s32 y, s32 *dist2) {
      * earliest frame) */
     for (i = expect > hi ? hi : expect; i >= lo && 8 * (expect - i) <= bc; i--) {
         s32 px, py, d, cost;
+        if (c->pl && i > 0) {   /* a segment too far away as a whole is passed over */
+            cur_seek(c, l, i - 1);
+            if (c->q->i0 != sg) {
+                sg = c->q->i0;
+                d = seg_floor(c, l, i, x, y);
+                if (d == 0x7fffffff || d + 8 * (expect - i) > bc) { i = c->q->i0 + 1; continue; }
+            }
+        }
         before(c, l, i, &px, &py);
         d = sq(px - x, py - y);
         if (d == 0x7fffffff) continue;
         cost = d + 8 * (expect - i);
         if (cost <= bc) { bc = cost; bd = d; best = i; }
     }
+    sg = -1;
     for (i = expect + 1 < lo ? lo : expect + 1; i <= hi && 8 * (i - expect) < bc; i++) {
         s32 px, py, d, cost;
+        if (c->pl && i > 0) {
+            cur_seek(c, l, i - 1);
+            if (c->q->i0 != sg) {
+                sg = c->q->i0;
+                d = seg_floor(c, l, i, x, y);
+                if (d == 0x7fffffff || d + 8 * (i - expect) >= bc) { i = c->q->i1 + 1; continue; }
+            }
+        }
         before(c, l, i, &px, &py);
         d = sq(px - x, py - y);
         if (d == 0x7fffffff) continue;
@@ -376,28 +411,72 @@ static void add_fail(Cpu *c, int l, s32 x, s32 y) {
     i = c->nfail < NFAIL ? c->nfail++ : o;
     c->fail[i].l = (s16)l; c->fail[i].x = (s16)x; c->fail[i].y = (s16)y; c->fail[i].until = c->t + FAIL_T;
 }
-/* integer square root (small values) */
-static s32 isqrt(s32 v) { s32 r = 0; while ((r + 8) * (r + 8) <= v) r += 8; while ((r + 1) * (r + 1) <= v) r++; return r; }
+/* integer square root (values below 2^22) */
+static s32 isqrt(s32 v) {
+    s32 r = 0, b = 1 << 20;
+    while (b > v) b >>= 2;
+    for (; b != 0; b >>= 2) {
+        if (v >= r + b) { v -= r + b; r = (r >> 1) + b; }
+        else r >>= 1;
+    }
+    return r;
+}
 /* any line: the point within r px with the least time left to the goal (distance counted as time, about 4 px a
  * frame); *line / *k: the frame to play next */
-typedef struct Join { s32 x, y, r, now, best, d2; int l, i; } Join;
-static void join_point(const Cpu *c, Join *j, int l, int a, s32 px, s32 py) {
-    s32 d = sq(px - j->x, py - j->y), cost, dt;
+typedef struct Join { s32 x, y, r, now, best, d2; int l, i, a; } Join;
+static s32 time_apart(s32 dt) { return (dt > 1200 ? 1200 : dt) / 4; }
+/* no point of line l from a0 to a1 inside the box costs less */
+VSC_HOT static s32 join_floor(const Cpu *c, const Join *j, int l, int a0, int a1, s32 x0, s32 x1, s32 y0, s32 y1) {
+    s32 dx = x0 > j->x ? x0 - j->x : x1 < j->x ? j->x - x1 : 0, dy = y0 > j->y ? y0 - j->y : y1 < j->y ? j->y - y1 : 0;
+    s32 v = j->now - l_t0(c, l), dt;
+    int cnt = l_count(c, l), i0 = a0 + 1 < cnt ? a0 + 1 : cnt - 1, i1 = a1 + 1 < cnt ? a1 + 1 : cnt - 1;
+    dt = v < i0 ? i0 - v : v > i1 ? v - i1 : 0;
+    return left(c, l, i1) + (dx > dy ? dx : dy) / 4 + time_apart(dt);
+}
+/* (the points come in any order: of equal costs the first line's earliest point is the one) */
+VSC_HOT static void join_point(const Cpu *c, Join *j, int l, int a, s32 px, s32 py) {
+    s32 d, cost, dt;
     int i, cnt = l_count(c, l);
-    if (d > j->r * j->r) return;
     i = a + 1;                                                 /* the point is the position before frame i */
     if (i >= cnt) i = cnt - 1;
     /* + the time apart: the line's pads were found in the world as it was at its own time (objects
      * move on the race clock), a line made at about this time fits the world as it is now */
     dt = j->now - (l_t0(c, l) + i);
     if (dt < 0) dt = -dt;
-    cost = left(c, l, i) + isqrt(d) / 4 + (dt > 1200 ? 1200 : dt) / 4;
-    if (cost < j->best) { j->best = cost; j->l = l; j->i = i; j->d2 = d; }
+    cost = left(c, l, i) + time_apart(dt);
+    if (cost > j->best) return;
+    d = sq(px - j->x, py - j->y);
+    if (d > j->r * j->r) return;
+    cost += isqrt(d) / 4;
+    if (cost < j->best || (cost == j->best && (l < j->l || (l == j->l && a < j->a)))) {
+        j->best = cost; j->l = l; j->i = i; j->a = a; j->d2 = d;
+    }
 }
-static int join(const Cpu *c, s32 x, s32 y, s32 r, int not_line, int *line, int *k, s32 *dist2) {
+/* one block of a packed line */
+VSC_HOT static void join_block(const Cpu *c, Join *j, int l, int b) {
+    const VsrpLine *n = &c->pl[l];
+    const u32 *kn = &c->kn[n->k0 + (u32)(b * VSRP_KB)];
+    int sg, a, last = n->nk - 1 - b * VSRP_KB, end = last < VSRP_KB ? last : VSRP_KB, at = c->kb[n->kb + b].at;
+    s32 x = j->x, y = j->y, r = j->r;
+    if (last == 0) join_point(c, j, l, at, kn_x(c, kn[0]), kn_y(c, kn[0]));
+    for (sg = 0; sg < end; sg++, kn++) {
+        int dt = s_dt[kn[0] >> 27], e = at + dt;
+        s32 xa = kn_x(c, kn[0]), ya = kn_y(c, kn[0]), xb = kn_x(c, kn[1]), yb = kn_y(c, kn[1]);
+        s32 x0 = xa < xb ? xa : xb, x1 = xa < xb ? xb : xa, y0 = ya < yb ? ya : yb, y1 = ya < yb ? yb : ya;
+        if (x0 <= x + r && x1 >= x - r && y0 <= y + r && y1 >= y - r &&
+            join_floor(c, j, l, at, e, x0, x1, y0, y1) <= j->best) {
+            s32 sx = ((xb - xa) * 4096) / dt, sy = ((yb - ya) * 4096) / dt, ox = 0, oy = 0;
+            for (a = at; a < e; a++, ox += sx, oy += sy) join_point(c, j, l, a, xa + (ox >> 12), ya + (oy >> 12));
+            if (sg + 1 == last) join_point(c, j, l, e, xb, yb);
+        }
+        at = e;
+    }
+}
+VSC_HOT static int join(const Cpu *c, s32 x, s32 y, s32 r, int not_line, int *line, int *k, s32 *dist2) {
     Join j;
-    int l, a;
-    j.x = x; j.y = y; j.r = r; j.now = (s32)g_dcp_world.frame; j.best = 0x7fffffff; j.l = -1; j.i = 0; j.d2 = 0;
+    int l, a, nb = 0;
+    struct { s32 least; s16 l, b; } blk[JOIN_BLOCKS];   /* the blocks within reach, the cheapest first */
+    j.x = x; j.y = y; j.r = r; j.now = (s32)g_dcp_world.frame; j.best = 0x7fffffff; j.l = -1; j.i = j.a = 0; j.d2 = 0;
     for (l = 0; l < c->nl; l++) {
         if (l == not_line || failed_here(c, l, x, y)) continue;
         if (!c->pl) {
@@ -409,30 +488,22 @@ static int join(const Cpu *c, s32 x, s32 y, s32 r, int not_line, int *line, int 
         } else {
             const VsrpLine *n = &c->pl[l];
             const VsrpKBlock *kb = &c->kb[n->kb];
-            int sg0, at, last = n->nk - 1;
-            for (sg0 = 0; sg0 < n->nk; sg0 += VSRP_KB, kb++) {
-                const u32 *kn = &c->kn[n->k0 + (u32)sg0];
-                int sg, end = sg0 + VSRP_KB < last ? sg0 + VSRP_KB : last;
+            int b, q, nkb = (n->nk + VSRP_KB - 1) / VSRP_KB;
+            for (b = 0; b < nkb; b++, kb++) {
+                s32 least;
                 if (kb->x0 > x + r || kb->x1 < x - r || kb->y0 > y + r || kb->y1 < y - r) continue;
-                /* (the block's last point is the nearest to the goal) */
-                if (left(c, l, sg0 + VSRP_KB < n->nk ? kb[1].at + 1 : (int)n->count) >= j.best) continue;
-                at = kb->at;
-                if (sg0 == last) join_point(c, &j, l, at, kn_x(c, kn[0]), kn_y(c, kn[0]));
-                for (sg = sg0; sg < end; sg++, kn++) {
-                    int dt = s_dt[kn[0] >> 27], e = at + dt;
-                    s32 xa = kn_x(c, kn[0]), ya = kn_y(c, kn[0]), xb = kn_x(c, kn[1]), yb = kn_y(c, kn[1]);
-                    if (!((xa > x + r && xb > x + r) || (xa < x - r && xb < x - r) ||
-                          (ya > y + r && yb > y + r) || (ya < y - r && yb < y - r))) {
-                        s32 sx = ((xb - xa) * 4096) / dt, sy = ((yb - ya) * 4096) / dt, ox = 0, oy = 0;
-                        for (a = at; a < e; a++, ox += sx, oy += sy)
-                            join_point(c, &j, l, a, xa + (ox >> 12), ya + (oy >> 12));
-                        if (sg + 1 == last) join_point(c, &j, l, e, xb, yb);
-                    }
-                    at = e;
+                least = join_floor(c, &j, l, kb->at, b + 1 < nkb ? kb[1].at : (int)n->count, kb->x0, kb->x1, kb->y0, kb->y1);
+                if (nb == JOIN_BLOCKS) {   /* full: the dearest is looked at now */
+                    if (least >= blk[nb - 1].least) { join_block(c, &j, l, b); continue; }
+                    nb--;
+                    join_block(c, &j, blk[nb].l, blk[nb].b);
                 }
+                for (q = nb++; q > 0 && blk[q - 1].least > least; q--) blk[q] = blk[q - 1];
+                blk[q].least = least; blk[q].l = (s16)l; blk[q].b = (s16)b;
             }
         }
     }
+    for (a = 0; a < nb && blk[a].least <= j.best; a++) join_block(c, &j, blk[a].l, blk[a].b);
     *line = j.l;
     if (j.l < 0) return 0;
     *k = j.i; *dist2 = j.d2;

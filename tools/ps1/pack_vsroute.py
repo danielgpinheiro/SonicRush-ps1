@@ -101,7 +101,28 @@ def job(a):
     return f"{dst.name}: {src.stat().st_size:,} -> {len(d):,} B"
 
 
+def cpu_tag(font: Path) -> bytes:
+    """"CPU" in the DS name font (font8.bin: RFNT, code ranges, 8x8 tiles, 15 = ink) for the race bar: 8 bytes a letter,
+    bit 7 = left. It rides at the end of each packed line, so a Vs CPU race reads it without another seek."""
+    b = font.read_bytes()
+    nr, nt = struct.unpack_from("<HH", b, 6)
+    start = struct.unpack_from(f"<{nr}H", b, 12)
+    base = struct.unpack_from(f"<{nr}i", b, 12 + 2 * nr)
+    count = struct.unpack_from(f"<{nr}i", b, 12 + 6 * nr)
+    out = bytearray()
+    for c in b"CPU":
+        r = max(i for i in range(min(nr, 57)) if start[i] <= c)
+        g = base[r] + c - start[r] if c - start[r] < count[r] else 0
+        t = b[12 + 10 * nr + g * 64:][:64]
+        assert g < nt and any(p == 15 for p in t)
+        out += bytes(sum(0x80 >> x for x in range(8) if t[y * 8 + x] == 15) for y in range(8))
+    return b"VTAG" + bytes(out)
+
+
 def main():
+    if sys.argv[1:2] == ["--tag"]:
+        Path(sys.argv[3]).write_bytes(cpu_tag(Path(sys.argv[2])))
+        return
     args, err, names, jobs = sys.argv[1:], 4, [], 8
     dirs = []
     while args:

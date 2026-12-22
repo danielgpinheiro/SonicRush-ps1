@@ -24,6 +24,8 @@ MAT_FMT = "<HHI4iI"
 TEX_FMT = "<BBHHHHH"
 LIMB_FMT = "<HHHHHBBBBH"
 FACE_FMT = "<BBH4B"
+# Battle Play: the long idle / walk loops take fewer key frames (the players run through most of a race)
+VS_STRIDE = {57: 6, 58: 6, 59: 6, 60: 6, 61: 6, 70: 6, 71: 6}
 PAGE = 256
 PAGE_BYTES = 32768
 CLUT = 32
@@ -197,7 +199,8 @@ def share(pool: bytearray, seen: dict[bytes, int], off: int) -> int:
     return off
 
 
-def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: int = 0, compact: bool = False) -> bytes:
+def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: int = 0, compact: bool = False,
+              per_anim: dict[int, int] | None = None) -> bytes:
     """Pack selected animations from son.dca into compact Q11/Q14/Q12 DANI blob."""
     dca = dca_path.read_bytes()
     magic, ver, kind, fsz, na, maxj, ofs_a = struct.unpack_from("<4sHHIHHI", dca, 0)
@@ -214,6 +217,8 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: 
             continue
         _name, nf, nj, och, oda, _pad = struct.unpack_from("<16sHHIII", dca, ofs_a + idx * 32)
         eff_st = max(stride, long_stride) if (long_stride > 0 and nf >= 100) else stride
+        if per_anim and idx in per_anim:
+            eff_st = per_anim[idx]
         st = eff_st if nf > 2 else 1
         # Sample indices: 0, st, 2*st, ... plus (nf-1) if not already last so end frame is exact
         sidx = list(range(0, nf, st))
@@ -361,7 +366,9 @@ def main():
         keep = set(range(81)) if all_anims else (set(tab_jnt[:0x30] + tab_jnt[0x4B:0x66]) | {0x48, 0x49})
     elif chara == "vs":
         models = ["son_easy", "son_ball", "eff_barrier", "eff_magnet", "blz_easy", "blz_spin"]
-        keep = set(tab_jnt[:0x66]) | {0x26, 0x27, 0x48, 0x49}
+        # no goal poses in a race (Player_Action_ReachGoal keeps the running / standing ones): animations 0x43 / 0x44
+        goal = {tab_jnt[0x43], tab_jnt[0x44], tab_jnt[0x43 + 0x1b], tab_jnt[0x44 + 0x1b]}
+        keep = set(tab_jnt[:0x66]) - goal
     else:
         raise SystemExit(f"bad --chara {chara}")
 
@@ -504,7 +511,8 @@ def main():
         h[10:17] = firsts
         headers.append(struct.pack(MODEL_FMT, *h))
 
-    dani = pack_dani(dca_path, keep, stride, long_stride=6 if all_anims else 0, compact=chara == "vs")
+    dani = pack_dani(dca_path, keep, stride, long_stride=6 if all_anims else 0, compact=chara == "vs",
+                     per_anim=VS_STRIDE if chara == "vs" else None)
     # Put MTPG/MTPL at tail so runtime can upload to VRAM and reclaim tail RAM if desired!
     items = [
         ("MDLH", b"".join(headers)),

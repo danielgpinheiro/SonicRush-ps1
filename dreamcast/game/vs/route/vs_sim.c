@@ -11,6 +11,9 @@ float g_cam_x, g_cam_y;   /* engine/render.c (not linked) */
 static u8 *s_level;
 static unsigned char s_cam[2][4096];
 static u16 s_prev[2];
+int g_sim_ps1;                 /* as the PS1 port (vs_sim_ps1): set before vs_sim_init */
+static int s_hold;         /* before GO: the players stand */
+static u32 s_ps1_tick;
 /* the players' models (no drawing): their joint animation ends set DCP_DF_ANIM_DONE and the blend end
  * clears 0x400, which the player states read (parachute, springs, tricks...), as on the Dreamcast
  * (main.c: dcp_model_step after the players' frames). From <player>/model (vs Makefile simmodel). */
@@ -40,6 +43,9 @@ static dcp_bool sim_gravity_flipped(void *ctx, s32 x, s32 y) {
     return DCP_FALSE;
 }
 
+typedef struct { s32 v, shown, down, up, shake; } SimGauge;
+static SimGauge s_gauge[2];
+static void sim_tension_hud(void *ctx, DcPlayer *p, s32 v);
 int vs_sim_init(const char *stages, const char *player, const char *objdata, const char *sprites, const char *stage,
                 int chara1, int chara2) {
     char path[512];
@@ -73,6 +79,7 @@ int vs_sim_init(const char *stages, const char *player, const char *objdata, con
         if (o[i].type == 0x71) { S->goal_x = o[i].x; S->goal_y = o[i].y; }
     }
     g_dcp_world.check_x = S->start_x; g_dcp_world.check_y = S->start_y;
+    if (g_sim_ps1) camera_bind_split(s_level);   /* (the routes were made without it) */
     dcp_player_create(&S->p[0], (u8)chara1, 0, S->start_x, S->start_y);
     dcp_player_create(&S->p[1], (u8)chara2, 0, S->start_x, S->start_y);
     S->p[0].rings = S->p[1].rings = 1;   /* Player_Create, VS */
@@ -96,8 +103,48 @@ int vs_sim_init(const char *stages, const char *player, const char *objdata, con
     camera_create(s_level, &S->p[1], S->hdr->zone, S->hdr->act);
     camera_set_rival(&S->p[0]);
     camera_ctx_save(s_cam[1]);
+    if (g_sim_ps1) {
+        memset(s_gauge, 0, sizeof s_gauge);
+        g_dcp_hooks.tension_hud = sim_tension_hud;
+    }
     vs_begin(&S->p[0], &S->p[1]);
     return 0;
+}
+
+/* The HUD draws two random numbers a frame while its tension gauge shakes (Hud_UpdateTensionGauge), from the same seed
+ * as the game: the gauge's counters of ui_hud.c, without the drawing (g_sim_ps1) */
+static void gauge_set(SimGauge *g, s32 v, int hit) {
+    if ((u32)v > 300) v = 300;
+    if (g->v < g->shown && g->v >= v) {
+        if (hit) g->shake = 0x28;
+        g->v = v;
+        return;
+    }
+    if (g->v > g->shown && g->v <= v) { g->v = v; return; }
+    if (g->v >= g->shown && g->v > v && hit) g->shake = 0x28;
+    if (g->v < g->shown || (g->v > g->shown && hit)) g->shown = g->v;
+    g->v = v;
+    g->down = g->up = 0;
+}
+static void gauge_step(SimGauge *g) {
+    if (g->shake != 0) {
+        g->shake--;
+        if (g_dcp_world.frame & 1) { dcp_rand(); dcp_rand(); }
+    }
+    if (g->v < g->shown) {
+        if (g->down != 0) g->down--;
+        if (g->down == 0) {
+            if (--g->shown < g->v) g->shown = g->v;
+            g->down = 1;
+        }
+    } else if (g->v > g->shown) {
+        if (g->up != 0) g->up--;
+        if (g->up == 0 && (g->shown += 2) > g->v) g->shown = g->v;
+    }
+}
+static void sim_tension_hud(void *ctx, DcPlayer *p, s32 v) {
+    (void)ctx;
+    gauge_set(&s_gauge[p == &g_sim.p[1]], v, 1);
 }
 
 int vs_sim_finished(int i) { return vs_info()->finished[i & 1]; }
@@ -111,11 +158,31 @@ void vs_sim_view(int i, s32 *x, s32 *y, u32 *flags) {
     camera_ctx_save(s_cam[i & 1]);
 }
 
+void vs_sim_ps1(u32 pre) {
+    VsSim *S = &g_sim;
+    u32 i;
+    objects_set_view_count(6);
+    s_hold = 1;
+    g_dcp_world.flags &= ~1u;
+    S->p[0].pf |= 0x600000u; S->p[1].pf |= 0x600000u;
+    for (i = 0; i < pre; i++) vs_sim_frame(0, 0);
+    s_hold = 0;
+    g_dcp_world.flags |= 1u;
+    S->p[0].pf &= ~0x600000u; S->p[1].pf &= ~0x600000u;
+    S->frame = 0;
+}
+
 void vs_sim_frame(u16 held1, u16 held2) {
     VsSim *S = &g_sim;
     u16 hh[2], pp[2], rr[2];
     u32 c;
     int k;
+    /* (the last tick's HUD: the console draws it after it logs the tick) */
+    if (g_sim_ps1 && !s_hold && S->frame != 0)
+        for (k = 0; k < 2; k++) {
+            gauge_set(&s_gauge[k], (u16)(S->p[k].tension >> 4), 0);
+            gauge_step(&s_gauge[k]);
+        }
     hh[0] = held1; hh[1] = held2;
     for (k = 0; k < 2; k++) {
         pp[k] = hh[k] & ~s_prev[k]; rr[k] = s_prev[k] & ~hh[k]; s_prev[k] = hh[k];
@@ -126,6 +193,13 @@ void vs_sim_frame(u16 held1, u16 held2) {
         camera_update();
         camera_get_view(&vx, &vy);
         camera_get_partner_view(&px2, &py2);
+        if (g_sim_ps1) {
+            objects_set_view(k * 3, camera_layer(0)->x, camera_layer(0)->y);
+            objects_set_view(k * 3 + 1, px2, py2);
+            objects_set_view(k * 3 + 2, vx, vy);
+            camera_ctx_save(s_cam[k]);
+            continue;
+        }
         objects_set_view(k * 4, camera_layer(0)->x, camera_layer(0)->y);
         objects_set_view(k * 4 + 1, px2, py2);
         objects_set_view(k * 4 + 2, vx - 0x9200, vy);
@@ -133,6 +207,11 @@ void vs_sim_frame(u16 held1, u16 held2) {
         camera_ctx_save(s_cam[k]);
     }
     camera_ctx_load(s_cam[0]);
+    if (g_sim_ps1) {
+        static const u8 scan[6] = {1u << 0, 1u << 3, 1u << 1, 1u << 5, 1u << 2, 1u << 4};
+        objects_set_spawn_views(s_ps1_tick == 0 ? ~0u : scan[s_ps1_tick % 6]);
+        s_ps1_tick++;
+    }
     objects_frame_begin();
     c = g_dcp_world.frame;
     for (k = 0; k < 2; k++) {
@@ -140,7 +219,7 @@ void vs_sim_frame(u16 held1, u16 held2) {
         camera_ctx_load(s_cam[k]);
         vs_player_begin(k);
         vs_filter_input(k, &hh[k], &pp[k], &rr[k]);
-        dcp_player_frame(p, hh[k], pp[k], rr[k]);
+        if (!s_hold) dcp_player_frame(p, hh[k], pp[k], rr[k]);
         camera_player_last(p);
         vs_player_end(k);
         camera_ctx_save(s_cam[k]);
@@ -148,11 +227,13 @@ void vs_sim_frame(u16 held1, u16 held2) {
         if ((p->pf & DCP_PF_DEAD) && !S->dead[k]) S->deaths[k]++;
         S->dead[k] = (p->pf & DCP_PF_DEAD) != 0;
     }
-    dcp_model_step(&s_mdl[0], &S->p[0], 0);
-    dcp_model_step(&s_mdl[1], &S->p[1], 0);
+    dcp_model_step(&s_mdl[0], &S->p[0], s_hold);
+    dcp_model_step(&s_mdl[1], &S->p[1], s_hold);
     camera_ctx_load(s_cam[0]);
-    objects_update(&S->p[0]);
-    vs_after_players();
+    if (!s_hold) {
+        objects_update(&S->p[0]);
+        vs_after_players();
+    }
     camera_ctx_save(s_cam[0]);
     {   /* player 2's own water level into its camera (main.c vs_sync_water) */
         u16 wl; u32 wf;

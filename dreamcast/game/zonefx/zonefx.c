@@ -119,7 +119,14 @@ static u8 s_n0, s_n1;
 static s32 s_bg_x, s_bg_y;       /* gCamera @0x2C @0x30 of the window */
 static s32 s_prev_x;
 static int s_have_prev;
+#ifdef SRUSH_PS1
+/* each Battle Play view keeps its lines in place: only the few words of ZfxView are swapped */
+static int s_view_only;
+static ZfxLine s_lines_of[2][192];
+#define s_lines (s_lines_of[s_view_only])
+#else
 static ZfxLine s_lines[192];
+#endif
 /* Battle Play: the second player's camera updates only its BG lines / water row (the frame
  * counter, palette animations and BLDY run once per frame, with the first camera) */
 static int s_view_only;
@@ -672,7 +679,9 @@ void zonefx_update(void) {
 
 /* ---------------------------------------------------------------- Battle Play view contexts */
 struct ZfxView {
+#ifndef SRUSH_PS1
     ZfxLine lines[192];
+#endif
     int water_row, have_prev;
     s32 ax, ay, bx, by, cx, cy, bg_x, bg_y, prev_x;
     u8 n0, n1;
@@ -680,19 +689,23 @@ struct ZfxView {
 size_t zonefx_view_size(void) { return sizeof(struct ZfxView); }
 void zonefx_view_save(void *dst) {
     struct ZfxView *v = (struct ZfxView *)dst;
+#ifndef SRUSH_PS1
     memcpy(v->lines, s_lines, sizeof s_lines);
+#endif
     v->water_row = s_water_row; v->have_prev = s_have_prev;
     v->ax = s_ax; v->ay = s_ay; v->bx = s_bx; v->by = s_by; v->cx = s_cx; v->cy = s_cy;
     v->bg_x = s_bg_x; v->bg_y = s_bg_y; v->prev_x = s_prev_x; v->n0 = s_n0; v->n1 = s_n1;
 }
 void zonefx_view_load(const void *src) {
     const struct ZfxView *v = (const struct ZfxView *)src;
+#ifndef SRUSH_PS1
     memcpy(s_lines, v->lines, sizeof s_lines);
+#endif
     s_water_row = v->water_row; s_have_prev = v->have_prev;
     s_ax = v->ax; s_ay = v->ay; s_bx = v->bx; s_by = v->by; s_cx = v->cx; s_cy = v->cy;
     s_bg_x = v->bg_x; s_bg_y = v->bg_y; s_prev_x = v->prev_x; s_n0 = v->n0; s_n1 = v->n1;
 }
-void zonefx_set_view_only(int on) { s_view_only = on; }
+void zonefx_set_view_only(int on) { s_view_only = on != 0; }
 
 const ZfxLine *zonefx_lines(void) { return s_lines; }
 int zonefx_water_row(void) {

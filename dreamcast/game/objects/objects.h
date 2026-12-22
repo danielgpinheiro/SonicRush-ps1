@@ -153,6 +153,7 @@ int objects_restart_camera(s32 *x, s32 *y, u32 *flags);
 void objects_add_player(DcPlayer *p);
 /* DS gCamera[idx] position (24.8). n views (1 on DC, 2 = DS dual screen). */
 void objects_set_view(int idx, s32 x, s32 y);
+void objects_set_spawn_views(u32 mask); /* the views the next frames scan for spawns (default all) */
 void objects_set_view_count(int n);
 /* Battle Play: player k's own water level, once a water trigger set it (1; 0 = the camera's applies).
  * main.c copies it into player k's camera (the viewport's water line, zone effects). */

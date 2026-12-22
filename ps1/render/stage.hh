@@ -50,7 +50,8 @@ bool stageUpload(StagePack &pack);
 uint32_t stageBackdropBgr();
 void stageZoneFxAttach(int zone, int act);
 void stageZoneFxSync(const StagePack &pack);
-void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame);
+/* second: the second view of a split-screen frame (palettes already synced, the first view's block cells kept) */
+void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool second = false);
 /* lend the block-cache page (768,0) to the UI backgrounds while the title card / results cover the stage */
 void stageLendUiPage(bool lend);
 

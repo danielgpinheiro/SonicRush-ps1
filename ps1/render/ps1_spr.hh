@@ -17,7 +17,8 @@ bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint
                         uint8_t *scratch32k, uint32_t *outResEnd);
 
 /* Draw all active Dreamcast objects, rings, ring sparkles, decorations, water surface, and boost trails. */
-void ps1ObjectsDraw(int32_t camX, int32_t camY);
+/* view: Battle Play's view 0 / 1 (what animates per picture runs in view 0), -1 the single screen */
+void ps1ObjectsDraw(int32_t camX, int32_t camY, int view = -1);
 
 /* Draw boss-arena rings, ring sparkles, and 3D FX projected through the active 3D boss camera. */
 void ps1ObjectsDrawBoss();
@@ -33,6 +34,8 @@ void ps1SprMasterBright(int otZ, int16_t br);
 
 /* Draw all sorted Dreamcast UI quads (+ optional screen flash frames 0..16). */
 void ps1UiDraw(int screenFlash = 0);
+/* the same for the quads the last ui_draw_tr sorted (the Battle Play UI calls it itself); bright: the master brightness */
+void ps1UiEmit(int screenFlash, bool bright = false);
 
 }  // namespace sr
 

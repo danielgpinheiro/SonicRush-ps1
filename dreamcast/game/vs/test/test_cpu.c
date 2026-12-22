@@ -3,6 +3,7 @@
  *
  * usage: test_cpu <stages> <player> <objdata> <sprites> <zNN> <p2 chara> <p2 route> [options]
  *   -p1 <route>   player 1 is a CPU too (the other character's line), else player 1 stands at the start
+ *   -p1sight     player 1 is a CPU without a line (it follows the rival)
  *   -seed n -skill k
  *   -upsets n     n upsets at random times (seeded): a Battle Play item from the rival (slowdown,
  *                 confusion, tension drain; warp to the rival when player 1 races) or a knock-back
@@ -15,6 +16,8 @@
  *                 (or, when the race ended sooner, half the time since the disturbance) past where it was
  *   -rseed n      the game's random seed (gRandSeed) at the race start: on the DC it runs on from boot
  *                 and the earlier races (Rand_SeedFromRTC), the simulation starts at 0
+ *   -ps1 n        the race as the PlayStation port runs it, n ticks before GO (vs_sim_ps1); a line every 600 ticks like
+ *                 the console's "SRUSH vs" log
  * Prints one result line; exit 0 when player 2 reached the goal.
  */
 #include <stdio.h>
@@ -66,7 +69,9 @@ static void *load(const char *path, long *size) {
 int main(int argc, char **argv) {
     long sz2 = 0, sz1 = 0;
     void *r2, *r1 = NULL;
-    int chara2, k, has_rseed = 0, dist = -1, best0 = 0, best1 = 0, end_k = 0, upsets = 0, trace = 0, skill = VSC_NORMAL, items = 0, knocks = 0;
+    u32 every = 600;
+    int sight = 0;   /* player 1 a CPU without a line */
+    int chara2, k, ps1 = -1, has_rseed = 0, dist = -1, best0 = 0, best1 = 0, end_k = 0, upsets = 0, trace = 0, skill = VSC_NORMAL, items = 0, knocks = 0;
     u32 dist_at = 0, rseed = 0, seed = 1, frames = 0x8c9f + 60, i, objs_at = 0xffffffffu, die_at = 0xffffffffu, dump0 = 1, dump1 = 0;
     if (argc < 8) { printf("usage: %s <stages> <player> <objdata> <sprites> <zNN> <p2 chara> <p2 route> [-p1 route] [-seed n] [-skill k] [-upsets n] [-frames n]\n", argv[0]); return 2; }
     chara2 = atoi(argv[6]);
@@ -77,7 +82,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[k], "-skill") && k + 1 < argc) skill = atoi(argv[++k]);
         else if (!strcmp(argv[k], "-frames") && k + 1 < argc) frames = (u32)atoi(argv[++k]);
         else if (!strcmp(argv[k], "-upsets") && k + 1 < argc) upsets = atoi(argv[++k]);
+        else if (!strcmp(argv[k], "-p1sight")) sight = 1;
+        else if (!strcmp(argv[k], "-every") && k + 1 < argc) every = (u32)atoi(argv[++k]);
         else if (!strcmp(argv[k], "-trace")) trace = 1;
+        else if (!strcmp(argv[k], "-ps1") && k + 1 < argc) ps1 = atoi(argv[++k]);
         else if (!strcmp(argv[k], "-die") && k + 1 < argc) die_at = (u32)atoi(argv[++k]);
         else if (!strcmp(argv[k], "-dump") && k + 2 < argc) { dump0 = (u32)atoi(argv[++k]); dump1 = (u32)atoi(argv[++k]); }
         else if (!strcmp(argv[k], "-objs") && k + 1 < argc) objs_at = (u32)atoi(argv[++k]);
@@ -85,8 +93,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[k], "-at") && k + 1 < argc) dist_at = (u32)atoi(argv[++k]);
         else if (!strcmp(argv[k], "-rseed") && k + 1 < argc) rseed = (u32)strtoul(argv[++k], NULL, 0), has_rseed = 1;
     }
+    g_sim_ps1 = ps1 >= 0;
     if (vs_sim_init(argv[1], argv[2], argv[3], argv[4], argv[5], !chara2, chara2) != 0) return 2;
     if (has_rseed) g_dcp_world.rand_seed = rseed;
+    if (ps1 >= 0) vs_sim_ps1((u32)ps1);
     if (r2) {   /* line 0 of the CPU's file (recovery test) */
         const VsRouteHeader *hh = (const VsRouteHeader *)r2;
         const VsRouteLine *ln = (const VsRouteLine *)(hh + 1);
@@ -100,6 +110,7 @@ int main(int argc, char **argv) {
         s_m0n = (int)ln[0].count;
     }
     if (vs_cpu_begin(1, r2, (u32)sz2, seed, skill) != 0) printf("p2: no racing line\n");
+    if (sight) vs_cpu_begin(0, NULL, 0, seed * 31 + 7, skill);
     if (r1 && vs_cpu_begin(0, r1, (u32)sz1, seed * 31 + 7, skill) != 0) printf("p1: no racing line\n");
     {
         static u32 at[64];
@@ -110,7 +121,7 @@ int main(int argc, char **argv) {
         for (i = 0; i < frames && vs_info()->exit == VS_EXIT_NONE; i++) {
         u16 h1 = 0, h2 = 0, pp, rr;
         DcPlayer *A = &g_sim.p[0], *B = &g_sim.p[1];
-        if (r1) vs_cpu_pad(0, A, B, &h1, &pp, &rr);
+        if (r1 || sight) vs_cpu_pad(0, A, B, &h1, &pp, &rr);
         vs_cpu_pad(1, B, A, &h2, &pp, &rr);
         for (n = 0; n < upsets; n++)
             if (i == at[n] && !vs_sim_finished(1)) {
@@ -139,6 +150,10 @@ int main(int argc, char **argv) {
         if (i >= dump0 && i <= dump1)   /* -dump a b: every frame: pad, then the position after it */
             printf("  dump %u pad %04x", i, h2);   /* i: frames from the start; clock: g_dcp_world.frame */   /* a death (respawn into a world that went on) */
         vs_sim_frame(h1, h2);
+        if (ps1 >= 0 && (i + 1 + (u32)ps1) % every == 0)
+            printf("vs %u: clock %u p1 %d,%d r%d p2 %d,%d r%d rnd %08x\n", (unsigned)(i + 1 + (u32)ps1), (unsigned)g_dcp_world.frame,
+                   (int)(A->x >> 8), (int)(A->y >> 8), (int)A->rings, (int)(B->x >> 8), (int)(B->y >> 8), (int)B->rings,
+                   (unsigned)g_dcp_world.rand_seed);
         if (i >= dump0 && i <= dump1)
             printf(" -> %ld,%ld vx %d anim %x df %x pf %lx rings %d clock %lu\n", (long)(B->x >> 8), (long)(B->y >> 8), B->gnd_vel,
                    B->anim, B->disp_flags, (unsigned long)B->pf, B->rings, (unsigned long)g_dcp_world.frame);

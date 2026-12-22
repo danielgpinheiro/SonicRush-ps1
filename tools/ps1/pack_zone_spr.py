@@ -552,6 +552,11 @@ def load_bac_images(spr_dir: Path):
     return fb, out_imgs, pals_ps1, anim_pal
 
 
+VS_BACS = ["act__ac_eff_vs", "act__ac_fix_vs"]
+# the story screens a battle never shows (--vs)
+VS_DROP = {"act__dm_cldm", "act__navi_b", "act__ac_fix_bosshelp", "act__ac_fix_gameover", "act__dm_demoplay_eng"}
+
+
 def collect_zone_bacs(root: Path, zone1: int, trimmed_objdata: bytes, ids_off: int, nslots: int, idlen: int,
                       stage_list: list[tuple[str, int]]) -> list[str]:
     zone0 = zone1 - 1
@@ -619,6 +624,8 @@ def collect_zone_bacs(root: Path, zone1: int, trimmed_objdata: bytes, ids_off: i
 
 def main():
     args = sys.argv[1:]
+    vs = "--vs" in args  # P17: V<n>SPR.PAK, the battle's sprites
+    args = [a for a in args if a != "--vs"]
     if len(args) < 3 or args[1] != "--zone":
         raise SystemExit(__doc__)
     out_path = Path(args[0])
@@ -666,6 +673,8 @@ def main():
         ]
     else:
         bac_ids = collect_zone_bacs(root, zone1, trimmed_objdata, ids_off, nslots, idlen, stage_list)
+        if vs:
+            bac_ids = [b for b in bac_ids if b not in VS_DROP] + [b for b in VS_BACS if b not in bac_ids]
 
     vfs_files: dict[str, bytes] = {
         "objects/objdata.bin": trimmed_objdata,

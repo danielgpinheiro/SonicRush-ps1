@@ -21,6 +21,7 @@
 #include "render/ovl2d.hh"
 #include "save/card.h"
 #include "srbuild.h"
+#include "srush.hh"
 
 extern "C" {
 #include "engine/input.h"
@@ -353,6 +354,10 @@ const char *const kRumbleText[2][6] = {
      "SELECT: Vibrazione sì", "SELECT: Vibración sí"},
 };
 
+/* Battle Play's character select with no second controller (Sonic R's notice) */
+const char *const kPad2Text[6] = {"コントローラが2こ ひつようです", "TWO CONTROLLERS ARE NEEDED", "DEUX MANETTES SONT REQUISES",
+                                  "ZWEI CONTROLLER SIND NÖTIG", "SERVONO DUE CONTROLLER", "SE NECESITAN DOS MANDOS"};
+
 /* Text as flat rectangles: no VRAM page, no CLUT, nothing the menus' own textures can evict. */
 struct Rect {
     int16_t x;
@@ -425,8 +430,9 @@ void textDraw(const TextBlock &t, int ot) {
 }
 
 Screen s_screen = kScNone;
+int s_lineY = 229;
 int s_boxLang = -1;
-int s_lineLang = -1, s_lineKind = -1; /* the drawn line: 0 / 1 vibration, 2 saving */
+int s_lineLang = -1, s_lineKind = -1; /* the drawn line: 0 / 1 vibration, 2 saving, 3 no second controller */
 
 constexpr int kBoxX0 = 24, kBoxX1 = 296, kBoxY0 = 64, kBoxY1 = 176;
 
@@ -661,14 +667,16 @@ void updateLine() {
     const int lang = mn_lang();
     const int kind = s_job != kJobNone && !s_jobModal                    ? 2
                      : g_mn_scene && !strcmp(g_mn_scene, "Options") ? (g_srRumbleOn ? 1 : 0)
-                                                                    : -1;
+                     : g_mn_scene && !strcmp(g_mn_scene, "PlayerSelectVs") && !mn_vs_cpu() && !(g_srPad2 >> 31) ? 3
+                                                                                                               : -1;
     if (kind == s_lineKind && lang == s_lineLang) return;
     textFree(s_line);
     s_lineKind = kind;
     s_lineLang = lang;
     if (kind < 0) return;
-    const char *p = kind == 2 ? kSavingText[lang] : kRumbleText[kind][lang];
-    textAdd(s_line, p, 160, 229, kCoWhite);
+    const char *p = kind == 3 ? kPad2Text[lang] : kind == 2 ? kSavingText[lang] : kRumbleText[kind][lang];
+    s_lineY = kind == 3 ? 105 : 229; /* under the "please select" banners, clear of the names */
+    textAdd(s_line, p, 160, s_lineY, kCoWhite);
 }
 
 }  // namespace
@@ -795,7 +803,7 @@ void cardDraw() {
         for (unsigned i = 0; i < s_line.n; i++)
             if (s_line.r[i].x + s_line.r[i].w > x1) x1 = s_line.r[i].x + s_line.r[i].w;
         textDraw(s_line, 1);
-        emitFlatRect(2, x0, 227, x1 + 6, 239, 0xff000000u);
+        emitFlatRect(2, x0, s_lineY - 2, x1 + 6, s_lineY + 10, 0xff000000u);
     }
     if (s_screen != kScNone) drawBox();
 }

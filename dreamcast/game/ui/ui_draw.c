@@ -128,6 +128,30 @@ static int sort_quads(void) {
         for (i = 0; i < n; i++)
             if (q[i].screen)
                 ((UiQuad *)q)[i].argb = sub_bright(q[i].argb);
+#ifdef SRUSH_PS1
+    /* the same order in one pass (n <= 512): where each layer's flat and textured quads start */
+    {
+        s16 flat[UI_LAYER_FADE + 1] = {0}, tex[UI_LAYER_FADE + 1] = {0};
+        int at = 0;
+        for (i = 0; i < n; i++)
+            if ((unsigned)q[i].layer <= UI_LAYER_FADE) {
+                if (q[i].tex < 0) flat[q[i].layer]++;
+                else tex[q[i].layer]++;
+            }
+        for (layer = UI_LAYER_POPUP; layer <= UI_LAYER_FADE; layer++) {
+            int f = flat[layer];
+            flat[layer] = (s16)at;
+            at += f + tex[layer];
+            tex[layer] = (s16)at;   /* filled downwards: the first drawn is the front one */
+        }
+        for (i = 0; i < n; i++)
+            if ((unsigned)q[i].layer <= UI_LAYER_FADE) {
+                if (q[i].tex < 0) sorted[flat[q[i].layer]++] = &q[i];
+                else sorted[--tex[q[i].layer]] = &q[i];
+            }
+        return n_sorted = at;
+    }
+#endif
     for (layer = UI_LAYER_POPUP; layer <= UI_LAYER_FADE; layer++) {
         for (i = 0; i < n; i++)
             if (q[i].layer == layer && q[i].tex < 0 && n_sorted < 512)
@@ -418,7 +442,7 @@ int ui_res_upload(UiRes *r) {
 void ui_res_release(UiRes *r) { (void)r; }
 #endif
 void ui_face_release(void) {}
-void ui_draw_tr(void) { sort_quads(); }
+void ui_draw_tr(void) { sort_quads(); }   /* (nothing queued while ui_set_dry is on) */
 int ui_debug_sorted(const UiQuad ***out) {
     *out = sorted;
     return n_sorted;

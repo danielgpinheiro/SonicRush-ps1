@@ -7,6 +7,7 @@
 # --input / --script lines are "frame:Binding:value" for pad 1 or "frame:pad:Binding:value"
 # (Binding = Up Down Left Right Cross Circle Square Triangle L1 R1 L2 R2 Start Select; value 0 or 1).
 # --card / --card2: 128 KiB card images (rushcard.py), written by the run; --analog: a DualShock in analog mode.
+# --pad2: a digital pad in port 2 (the host has none by default).
 # A script file holds one input per line ('#' comments). Frames land in DIR (default build/ps1/<kind>/shots);
 # delete them once read (workspace disk-hygiene rule). Never runs while another DuckStation runs.
 set -uo pipefail
@@ -14,7 +15,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 WS=$(cd ../.. && pwd)
 KIND=playz11dbg; FRAMES=1800; EVERY=60; NOBUILD=0; OUTDIR=""; INPUTS=()
-CARDS=("" ""); PAD=DigitalController
+CARDSET2=(); CARDS=("" ""); PAD=DigitalController
 add_input() {
     local s=$1 n
     n=$(awk -F: '{print NF}' <<<"$s")
@@ -31,6 +32,7 @@ while [ $# -gt 0 ]; do
     --card) CARDS[0]=$(cd "$(dirname "${2:?}")" && pwd)/$(basename "$2"); shift 2 ;;
     --card2) CARDS[1]=$(cd "$(dirname "${2:?}")" && pwd)/$(basename "$2"); shift 2 ;;
     --analog) PAD=AnalogController; shift ;;
+    --pad2) CARDSET2=(-setting Pad2/Type=DigitalController); shift ;;
     --input) add_input "${2:?}"; shift 2 ;;
     --script) while IFS= read -r l; do l=${l%%#*}; l=$(tr -d ' \t' <<<"$l"); [ -n "$l" ] && add_input "$l"; done <"${2:?}"; shift 2 ;;
     *) echo "ds_play.sh: unknown option $1" >&2; exit 4 ;;
@@ -56,7 +58,7 @@ done
     -dumpinterval "$EVERY" -renderer Software -console -log Info -setting Main/EmulationSpeed=0 \
     -setting GPU/UseThread=false -setting "BIOS/SearchDirectory=$BIOSDIR" -setting BIOS/PathNTSCU=SCPH101.BIN \
     -setting BIOS/PatchFastBoot=true -setting BIOS/TTYLogging=true "${CARDSET[@]}" \
-    -setting "Pad1/Type=$PAD" -setting Display/CropMode=None ${INPUTS[@]+"${INPUTS[@]}"} \
+    -setting "Pad1/Type=$PAD" -setting Display/CropMode=None ${CARDSET2[@]+"${CARDSET2[@]}"} ${INPUTS[@]+"${INPUTS[@]}"} \
     ${DS_SETTINGS:-} "$ROOT/$BUILD/game.cue" >"$OUTDIR/run.log" 2>&1
 ST=$?
 grep -a 'I/TTY: SRUSH' "$OUTDIR/run.log" | sed 's/.*I\/TTY: //' | sort | uniq -c | sort -rn | head -25

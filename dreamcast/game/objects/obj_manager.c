@@ -783,9 +783,21 @@ static void spawn_all_map_objects(void) {
             spawn_objects_in_block(xx, yy, &rc, NULL, 8);
 }
 
+/* PS1 Battle Play: the views whose surroundings this frame's StageEvent scans (a bit per view; default all). A view
+ * left out keeps its last scanned position, so its movement is caught up at its next turn, or at once when it is
+ * EV_FAR away from there (objects appear 0x55..0x100 px outside a view). */
+#define EV_FAR (0x40 << 8)
+static int ev_far(s32 d) { return d > EV_FAR || d < -EV_FAR; }
+static u32 s_spawn_views = ~0u;
+void objects_set_spawn_views(u32 mask) { s_spawn_views = mask; }
+
 /* StageEvent_Main: InitialSpawn, then UpdateDualScreen / UpdateBoss */
 static void stage_event_main(void) {
     int i;
+    u32 scan = s_spawn_views;
+    for (i = 0; scan != ~0u && i < g_obj.n_views; i++)
+        if (ev_far(g_obj.view[i].x - g_obj.ev_last[i].x) || ev_far(g_obj.view[i].y - g_obj.ev_last[i].y))
+            scan |= 1u << i;
     if (g_obj.event_state == 0) {
         if (!(W.zone < 9 && W.act < 2)) {
             spawn_all();
@@ -797,11 +809,13 @@ static void stage_event_main(void) {
         }
     } else if (g_obj.event_state == 1) {
         for (i = 0; i < g_obj.n_views; i++)
-            if (g_obj.view[i].x != g_obj.ev_last[i].x || g_obj.view[i].y != g_obj.ev_last[i].y)
+            if ((scan >> i & 1) &&
+                (g_obj.view[i].x != g_obj.ev_last[i].x || g_obj.view[i].y != g_obj.ev_last[i].y))
                 spawn_in_view(i, 5);
     }
     for (i = 0; i < g_obj.n_views; i++)
-        g_obj.ev_last[i] = g_obj.view[i];
+        if (scan >> i & 1)
+            g_obj.ev_last[i] = g_obj.view[i];
 }
 
 static u32 rd32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }

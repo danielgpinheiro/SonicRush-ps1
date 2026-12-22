@@ -27,11 +27,19 @@ void pm1Draw(unsigned frame, int screenX, int screenY, int z);
 
 /* 1:1 Dreamcast DcpModel player API (body + spin-ball + animtab + .dcv vis + all .dca anims). */
 bool pm1PlayerAttach(DcPlayer *p);
+bool pm1PlayerAttachSecond(DcPlayer *p); /* Battle Play: the second player, on the battle pack (pack_player.py --chara vs) */
 void pm1PlayerSetAnim(DcPlayer *p, int32_t anim);
 void pm1PlayerSetSpeed(int32_t speedShift4);
 void pm1PlayerSetSlotSpeed(int32_t fx12);
 void pm1PlayerStep(DcPlayer *p, int paused);
 void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY);
+struct Pm1Drawn {
+    uint32_t from, to;
+    int16_t sx, sy;
+};
+Pm1Drawn pm1PlayerLast(); /* what the last pm1PlayerDraw queued */
+/* the same model for a battle's second view, moved on the screen; false: draw it (it was cut by the first view's edge) */
+bool pm1PlayerRepeat(const Pm1Drawn &d, int32_t camDx, int32_t camDy);
 void pm1PlayerDrawBoss(const DcPlayer *p);
 /* Title-card close-up (DC StageTitleCardPlayer_Draw / dcp_model_titlecard_view) and the results model
  * (draw_results_model), each in its own sub-ordering table spliced into OT bucket `bucket`. */
@@ -44,7 +52,8 @@ void pm1GetPlayerDvis(const uint8_t **out, uint32_t *outSz);
 bool pm1LoadGmkFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
                       uint8_t *scratch32k, uint32_t *outResEnd);
 void pm1ClearGmk();
-void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY);
+/* p2: Battle Play's other player; advance: false for the second view of the same frame */
+void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY, const DcPlayer *p2 = nullptr, bool advance = true);
 
 /* P14: Front-end orthographic 3D menu models (MN3D.PAK: 0=son, 1=blz, sets 0/1/2). */
 struct Pm1MenuDesc {

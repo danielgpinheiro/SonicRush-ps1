@@ -42,7 +42,7 @@ static uint8_t s_opaqueBits[128];
 static uint8_t s_blockOpaque[256]; /* 1 bit per block (up to 2048 blocks): 1 if all 64 tiles opaque */
 static uint16_t s_blockBox[2048];  /* tight non-empty 8x8 tile bbox: bit15=nonempty, [2:0]=x0, [5:3]=y0, [8:6]=w-1, [11:9]=h-1 */
 
-constexpr int kScreenW = 320, kScreenH = 240;
+constexpr int kScreenW = 320;
 constexpr int kLayerZ[2] = {940, 85}; /* layer B behind OBJ prio2, layer A between OBJ prio1 & prio0 */
 constexpr int kBgZ = 1020;
 constexpr unsigned kBgCacheMax = 8192;
@@ -312,97 +312,108 @@ static void emitBgTileStrip(ChainSpan &bg, unsigned &bgUsed, const uint8_t *entr
 
     const uint16_t *rowEnt = reinterpret_cast<const uint16_t *>(entries) + (unsigned)ty * bw;
     const uint8_t *rowRun = (tiles <= kBgCacheMax) ? (s_bgRun + (unsigned)ty * bw) : nullptr;
-    const uint32_t *rgbPal = s_bgRgb24[clutBase == kBgTintClut ? 1 : 0];
 
-    int col = 0;
-    while (col * 8 - offX < kScreenW) {
-        if ((col < 32 ? (colOccLo >> col) : (colOccHi >> (col - 32))) & 1u) {
-            col++;
-            continue;
-        }
-        const int sx = col * 8 - offX;
-        const unsigned tx = (unsigned)(baseTx + col) & bwMask;
-        const unsigned e = rowEnt[tx];
-        const unsigned c = e & 0x3FFu;
-        if (c == 0) { col++; continue; }
-        const unsigned pal = (e >> 12) & 0xFu;
-        const uint8_t rc = rowRun ? rowRun[tx] : 1u;
-        if (rc & 0x80u) {
-            /* Coalesced run of solid single-color 8x8 BG1 tiles -> 1 untextured GP0 TILE (3 words)! */
-            unsigned run = rc & 0x7Fu;
-            const unsigned maxCols = (unsigned)((kScreenW - sx + 7) >> 3);
-            if (run > maxCols) run = maxCols;
-            if (tx + run > bw) run = bw - tx;
-            const unsigned origRun = run;
-            while (run > 1u) {
-                const int tc = col + (int)run - 1;
-                if (!((tc < 32 ? (colOccLo >> tc) : (colOccHi >> (tc - 32))) & 1u)) break;
-                run--;
-            }
-            const unsigned sIdx = s_bgCharSolid[c] & 0x0Fu;
-            if (sIdx != 0) {
-                if (bgUsed + 3u > 240u) {
-                    sr::chainSpanEnd(bg, bgUsed);
-                    bg = sr::chainSpanBegin(240, kBgZ);
-                    if (!bg.frag) return;
-                    bgUsed = 0;
-                }
-                uint32_t *p = bg.data + bgUsed;
-                p[0] = 0x60000000u | rgbPal[(pal << 4) | sIdx];
-                p[1] = xy(sx, sy0);
-                p[2] = ((uint32_t)stripH << 16) | (run << 3);
-                bgUsed += 3u;
-            }
-            col += (int)origRun;
-            continue;
-        }
-        unsigned run = 1;
-        if (rowRun && !(e & 0xC00u)) {
-            run = rc;
-            const unsigned maxCols = (unsigned)((kScreenW - sx + 7) >> 3);
-            if (run > maxCols) run = maxCols;
-            if (tx + run > bw) run = bw - tx;
-            /* Trim trailing occluded columns to save GPU fillrate without splitting runs. */
-            while (run > 1u) {
-                const int tc = col + (int)run - 1;
-                if (!((tc < 32 ? (colOccLo >> tc) : (colOccHi >> (tc - 32))) & 1u)) break;
-                run--;
-            }
-        }
-        const bool flipped = (e & 0xC00u) != 0;
-        const unsigned need = flipped ? 9u : ((run > 1u || stripH != 8) ? 4u : 3u);
-        if (bgUsed + need > 240u) {
-            sr::chainSpanEnd(bg, bgUsed);
-            bg = sr::chainSpanBegin(240, kBgZ);
-            if (!bg.frag) return;
-            bgUsed = 0;
-        }
-        uint32_t *p = bg.data + bgUsed;
-        const uint32_t u = (c & 31u) << 3;
-        const uint32_t v = (c >> 5) << 3;
-        if (flipped) {
-            const bool hf = (e & 0x400u) != 0, vf = (e & 0x800u) != 0;
-            /* mirrored axes run from their last texel to one before their first (GPU far-edge rule) */
-            const uint32_t u0 = hf ? u + 7u : u, u1 = hf ? (u ? u - 1u : u) : u + 8u;
-            const uint32_t vLo = v + 8u - (uint32_t)(vSub + stripH); /* the strip's first source row when flipped */
-            const uint32_t v0 = vf ? (v + 7u - (uint32_t)vSub) : (v + (uint32_t)vSub);
-            const uint32_t v1 = vf ? (vLo ? vLo - 1u : vLo) : (v + (uint32_t)(vSub + stripH));
-            p[0] = 0x2C808080u;
-            p[1] = xy(sx, sy0);          p[2] = clutuv(clutBase + pal, u0, v0);
-            p[3] = xy(sx + 8, sy0);      p[4] = (kBgPageAttr << 16) | uv(u1, v0);
-            p[5] = xy(sx, sy0 + stripH); p[6] = uv(u0, v1);
-            p[7] = xy(sx + 8, sy0 + stripH); p[8] = uv(u1, v1);
-        } else if (run > 1u || stripH != 8) {
-            p[0] = 0x64808080u;
-            p[1] = xy(sx, sy0);
-            p[2] = clutuv(clutBase + pal, u, v + (uint32_t)vSub);
-            p[3] = ((uint32_t)stripH << 16) | (run << 3);
+    /* lo:hi = the hidden columns from the current one on */
+    uint32_t lo = colOccLo, hi = colOccHi;
+    unsigned tx = (unsigned)baseTx & bwMask;
+    uint32_t *p = bg.data + bgUsed, *pEnd = bg.data + 240;
+    const uint32_t yTop = (uint32_t)sy0 << 16, yEnd = (uint32_t)(sy0 + stripH) << 16;
+    const uint32_t clut0 = clutBase << 16, hWord = (uint32_t)stripH << 16;
+    const unsigned vIn = (unsigned)vSub, vOut = (unsigned)(vSub + stripH);
+    const uint32_t *rgbPal = s_bgRgb24[clutBase == kBgTintClut ? 1 : 0];
+    auto room = [&](unsigned need) {
+        if (p + need <= pEnd) return true;
+        sr::chainSpanEnd(bg, (unsigned)(p - bg.data));
+        bg = sr::chainSpanBegin(240, kBgZ);
+        if (!bg.frag) return false;
+        p = bg.data;
+        pEnd = p + 240;
+        return true;
+    };
+    int sx = -offX;
+    while (sx < kScreenW) {
+        unsigned step = 1; /* columns done in this turn */
+        if (lo & 1u) {
+            if ((lo & 15u) == 15u) step = 4;
         } else {
-            p = spr8(p, 0x808080u, sx, sy0, u, v, clutBase + pal);
+            const unsigned e = rowEnt[tx], c = e & 0x3FFu;
+            unsigned run = rowRun ? rowRun[tx] : 1u;
+            if (c == 0) {
+                step = run; /* a run of empty cells */
+            } else if (!(e & 0xC00u) || (run & 0x80u)) {
+                const bool solid = (run & 0x80u) != 0;
+                run &= 0x7Fu;
+                if (run > 1u) {
+                    const unsigned maxCols = (unsigned)((kScreenW - sx + 7) >> 3);
+                    if (run > maxCols) run = maxCols;
+                    if (tx + run > bw) run = bw - tx;
+                    step = run;
+                    /* no fill for hidden columns at the run's end; a run is not split */
+                    if (lo | hi)
+                        while (run > 1u && ((run <= 32u ? lo >> (run - 1u) : hi >> (run - 33u)) & 1u)) run--;
+                    if (!solid) step = run;
+                }
+                if (solid) {
+                    /* solid single-colour tiles: 1 untextured GP0 TILE (3 words) */
+                    const unsigned sIdx = s_bgCharSolid[c] & 0x0Fu;
+                    if (sIdx != 0) {
+                        if (!room(3)) return;
+                        p[0] = 0x60000000u | rgbPal[((e >> 8) & 0xF0u) | sIdx];
+                        p[1] = yTop | ((uint32_t)sx & 0xffffu);
+                        p[2] = hWord | (run << 3);
+                        p += 3;
+                    }
+                } else {
+                    const uint32_t tex = clut0 + ((e >> 12) << 16) + ((((c >> 5) << 3) + vIn) << 8) + ((c & 31u) << 3);
+                    if (run > 1u || stripH != 8) {
+                        if (!room(4)) return;
+                        p[0] = 0x64808080u;
+                        p[1] = yTop | ((uint32_t)sx & 0xffffu);
+                        p[2] = tex;
+                        p[3] = hWord | (run << 3);
+                        p += 4;
+                    } else {
+                        if (!room(3)) return;
+                        p[0] = 0x74808080u;
+                        p[1] = yTop | ((uint32_t)sx & 0xffffu);
+                        p[2] = tex;
+                        p += 3;
+                    }
+                }
+            } else {
+                if (!room(9)) return;
+                const uint32_t u = (c & 31u) << 3, v = (c >> 5) << 3;
+                /* mirrored axes run from their last texel to one before their first (GPU far-edge rule) */
+                uint32_t u0 = u, u1 = u + 8u, v0 = v + vIn, v1 = v + vOut;
+                if (e & 0x400u) { u0 = u + 7u; u1 = u ? u - 1u : u; }
+                if (e & 0x800u) {
+                    const uint32_t vLo = v + 8u - vOut; /* the strip's first source row when flipped */
+                    v0 = v + 7u - vIn;
+                    v1 = vLo ? vLo - 1u : vLo;
+                }
+                const uint32_t xl = (uint32_t)sx & 0xffffu, xr = (uint32_t)(sx + 8) & 0xffffu;
+                u1 &= 0xffu;
+                v0 = (v0 & 0xffu) << 8;
+                v1 = (v1 & 0xffu) << 8;
+                p[0] = 0x2C808080u;
+                p[1] = yTop | xl; p[2] = clut0 + ((e >> 12) << 16) + (v0 | u0);
+                p[3] = yTop | xr; p[4] = (kBgPageAttr << 16) | v0 | u1;
+                p[5] = yEnd | xl; p[6] = v1 | u0;
+                p[7] = yEnd | xr; p[8] = v1 | u1;
+                p += 9;
+            }
         }
-        bgUsed += need;
-        col += (int)run;
+        sx += (int)step << 3;
+        tx = (tx + step) & bwMask;
+        if (step < 32u) {
+            lo = (lo >> step) | (hi << (32u - step));
+            hi >>= step;
+        } else {
+            lo = step < 64u ? hi >> (step - 32u) : 0u;
+            hi = 0;
+        }
     }
+    bgUsed = (unsigned)(p - bg.data);
 }
 
 /* BG1: 8x8 4bpp tiles with exact 1:1 Dreamcast zonefx_lines() per-band / wave scroll & dual CLUTs. */
@@ -411,6 +422,7 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
 #if !(SR_CORE && SR_MODEL_BENCH)
     animateNeon(pack, frame);
 #endif
+    const int kScreenH = g_srViewH, row0 = g_srViewRow; /* row0: DS screen row of line 0 (zonefx_lines) */
     const StageSection *mp = stageSection(pack, "BGMP");
     if (!mp || !mp->data || !s_hasBgCh || mp->size < 4) return;
     const unsigned bw = le16(mp->data), bh = le16(mp->data + 2);
@@ -441,7 +453,9 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
                     continue;
                 }
                 unsigned len = 1;
-                if (c && !(e & 0xC00)) {
+                if (c == 0)
+                    while (tx + len < bw && len < 127u && (le16(entries + (ty * bw + tx + len) * 2) & 0x3FFu) == 0) len++;
+                else if (!(e & 0xC00)) {
                     const unsigned pal = (e >> 12) & 0xF;
                     while (tx + len < bw && (c % 32) + len < 32) {
                         const unsigned e2 = le16(entries + (ty * bw + tx + len) * 2);
@@ -477,7 +491,7 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
         const bool hasWave = (pack.zone == 1 || pack.zone == 2 || (pack.zone == 7 && pack.act == 1));
         int sy = 0;
         while (sy < kScreenH) {
-            const int d0 = sy - 24;
+            const int d0 = sy + row0;
             const int c0 = d0 < 0 ? 0 : (d0 > 191 ? 191 : d0);
             const int x0 = (int)(zl[c0].x & (bgW - 1u));
             const int y0 = (int)zl[c0].y;
@@ -485,7 +499,7 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
             int syEnd = sy + 1;
             bool isWaveBand = false;
             while (syEnd < kScreenH) {
-                const int dn = syEnd - 24;
+                const int dn = syEnd + row0;
                 const int cn = dn < 0 ? 0 : (dn > 191 ? 191 : dn);
                 if ((syEnd >= waterScreenY) != w0) break;
                 const int xn = (int)(zl[cn].x & (bgW - 1u));
@@ -499,14 +513,14 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
             const uint32_t clutBase = w0 ? kBgTintClut : kBgClut;
             if (isWaveBand) {
                 /* Single 8-px strip from nearest tile row (no vertical split inside wave). */
-                const int texY = (y0 + (sy - 24)) & (int)(bgH - 1u);
+                const int texY = (y0 + (sy + row0)) & (int)(bgH - 1u);
                 const int h = (syEnd - sy) > 8 ? 8 : (syEnd - sy);
                 emitBgTileStrip(bg, bgUsed, entries, bw, tiles, sy, h, texY >> 3, 0, x0, clutBase, occLo, occHi);
                 if (!bg.frag) return;
             } else {
                 int curY = sy;
                 while (curY < syEnd) {
-                    const int texY = (y0 + (curY - 24)) & (int)(bgH - 1u);
+                    const int texY = (y0 + (curY + row0)) & (int)(bgH - 1u);
                     const int ty = texY >> 3;
                     const int vSub = texY & 7;
                     int h = 8 - vSub;
@@ -829,6 +843,7 @@ static void texSetSlot(unsigned slot, unsigned id) {
 /* Slots lent to the UI (stageLendUiPage): never allocated while lent. */
 static uint32_t s_lentMask;
 
+extern uint32_t g_srBlockMisses;
 static unsigned texAlloc(unsigned id, uint32_t pinMask) {
     for (unsigned i = 0; i < kVramSlots; i++)
         if (!s_texKey[i] && !(s_lentMask & (1u << i))) { texSetSlot(i, id); return i; }
@@ -841,6 +856,7 @@ static unsigned texAlloc(unsigned id, uint32_t pinMask) {
         }
     }
     /* every slot pinned this frame: take any slot that is not lent */
+    g_srBlockMisses++;
     for (unsigned tries = 0; tries < kVramSlots; tries++) {
         const unsigned i = s_texNext++ & (kVramSlots - 1);
         if (!(s_lentMask & (1u << i))) {
@@ -914,10 +930,14 @@ static bool texUploadBlock(const StagePack &pack, unsigned id, unsigned slot) {
     return true;
 }
 
-void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
+uint32_t g_srBlockMisses; /* blocks drawn from an evicted cache cell (more blocks on screen than cells) */
+
+void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool second) {
+    const int kScreenH = g_srViewH;
+    static uint32_t pinMask; /* the cells this frame draws from: the second view keeps the first one's */
     g_srBenchLayerBlocks = 0;
     g_srBenchLayerWords = 0;
-    stageZoneFxSync(pack);
+    if (!second) stageZoneFxSync(pack);
     const StageSection *la = stageSection(pack, "LAYA");
     const StageSection *lb = stageSection(pack, "LAYB");
     const unsigned laW = (la && la->data && la->size >= 4) ? le16(la->data) : 0u;
@@ -987,7 +1007,7 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame) {
     }
     drawBg(pack, camX, camY, frame, occLo, occHi);
     /* Pin all already-cached visible blocks so we never evict a block needed on this frame! */
-    uint32_t pinMask = 0;
+    if (!second) pinMask = 0;
     for (unsigned k = 0; k < nids; k++) {
         const unsigned sl = texFind(ids[k]);
         if (sl < kVramSlots) pinMask |= (1u << sl);

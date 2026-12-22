@@ -259,14 +259,15 @@ void rect_check_all(void) {
 /* forget a box that is being freed (native: the DS frees the task memory
  * but nothing reads it before the lists are rebuilt) */
 void rect_forget(ObjBox *b) {
-    u8 i, j;
-    for (i = 0; i < 4; i++)
-        for (j = 0; j < OBJ_RECT_PER_LIST; j++) {
-            if (s_cur[i][j] == b)
-                s_cur[i][j] = NULL;
-            if (s_next[i][j] == b)
-                s_next[i][j] = NULL;
-        }
+    u32 i, j, n;
+    for (i = 0; i < 4; i++) {   /* (nothing reads a list past its count) */
+        ObjBox **q = s_cur[i];
+        for (j = 0, n = s_cur_count[i]; j < n; j++)
+            if (q[j] == b) q[j] = NULL;
+        q = s_next[i];
+        for (j = 0, n = s_next_count[i]; j < n; j++)
+            if (q[j] == b) q[j] = NULL;
+    }
 }
 
 dcp_bool rect_box_check(const ObjBox *a, s32 x, s32 y, s32 ox, s16 oy, u16 w, u16 h) {

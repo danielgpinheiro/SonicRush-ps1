@@ -262,6 +262,24 @@ if [ "$IS_MENU" = 1 ]; then
             PAK_LINE="$PAK_LINE
 <file name=\"$XA\" type=\"mixed\" source=\"$ROOT/build/ps1/audio/$XA\" date=\"$DATE\"/>"
         done
+        # P17 Battle Play: both characters in one pack, the battle's sprites per zone, the Vs CPU's racing lines
+        python3 -I tools/ps1/pack_player.py build/ps1/packs/MODELS.PAK "$ISO/BATTLE.PAK" --chara vs --stride 4 >/dev/null
+        PAK_LINE="$PAK_LINE
+<file name=\"BATTLE.PAK\" type=\"data\" source=\"$ROOT/$ISO/BATTLE.PAK\" date=\"$DATE\"/>"
+        for ZN in 1 2 3 4 5 6 7; do
+            [ -f "build/ps1/packs/V${ZN}SPR.PAK" ] || python3 -I tools/ps1/pack_zone_spr.py "build/ps1/packs/V${ZN}SPR.PAK" --zone "$ZN" --vs >/dev/null
+            cp "build/ps1/packs/V${ZN}SPR.PAK" "$ISO/V${ZN}SPR.PAK"
+            PAK_LINE="$PAK_LINE
+<file name=\"V${ZN}SPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/V${ZN}SPR.PAK\" date=\"$DATE\"/>"
+        done
+        [ -f build/ps1/packs/routes/Z72_1.RTP ] || python3 -I tools/ps1/pack_vsroute.py dreamcast/game/vs/routes build/ps1/packs/routes >/dev/null
+        python3 -I tools/ps1/pack_vsroute.py --tag build/dreamcast/menus/font8.bin build/ps1/packs/routes/CPU.TAG
+        for RT in build/ps1/packs/routes/*.RTP; do
+            RN=$(basename "$RT")
+            cat "$RT" build/ps1/packs/routes/CPU.TAG > "$ISO/$RN"
+            PAK_LINE="$PAK_LINE
+<file name=\"$RN\" type=\"data\" source=\"$ROOT/$ISO/$RN\" date=\"$DATE\"/>"
+        done
         # attract demos (dreamcast/game/demo): the DS table and its recorded key files (core.cpp ps1_file_load)
         cp build/dreamcast/demo/demotab.bin "$ISO/DEMOTAB.BIN"
         PAK_LINE="$PAK_LINE

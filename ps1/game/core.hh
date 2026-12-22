@@ -15,14 +15,17 @@ namespace sr {
 bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd);
 
 /* Step 1 tick (60 Hz) of real Sonic Rush player physics + collision + stage objects + camera. */
-void coreTick(uint32_t padButtons);
+void coreTick(uint32_t padButtons, uint32_t pad2Buttons = 0);
 
 /* Draw the live z11/z12 stage + rings/springs/objects + 3D Sonic + HUD bars. */
 bool coreDraw();
 
 void coreDebugCrc(); /* debug builds, SRDEBUG crc=N: the finished list's checksum on the TTY */
 
-/* True when a 3D boss fight is actively rendering and should lock to 30 fps draw / 60 Hz logic (Gate G2). */
+/* True during a split-screen battle: the frame is drawn and handed to the GPU before its two ticks, so that the GPU
+ * works beside them out of one list arena twice the usual size */
+bool coreDrawsFirst();
+/* True when a 3D boss fight or a split-screen battle is actively rendering and should lock to 30 fps draw / 60 Hz logic (Gate G2). */
 bool coreIsBoss30Hz();
 
 /* Print HUD text strings (after chainSubmit, before flip). */

@@ -70,7 +70,12 @@ typedef struct HudWork {
     int active;
 } HudWork;
 
+#ifdef SRUSH_PS1
+static HudWork s_hud0, *s_hudp = &s_hud0;   /* Battle Play has two: hud_ctx_load points at one */
+#define s_hud (*s_hudp)
+#else
 static HudWork s_hud;
+#endif
 #define gHudTask (s_hud.active ? &s_hud : (HudWork *)0)
 
 static void InitSpr(UiSpr *s, u16 anim) {
@@ -752,8 +757,14 @@ void ui_debug_gauge(s16 *target, s16 *shown, u32 *digits_rings, u32 *digits_time
 
 /* Battle Play: one HUD per player (the work swapped around each player's frame and draw) */
 size_t hud_ctx_size(void) { return sizeof(HudWork); }
+#ifdef SRUSH_PS1
+void hud_ctx_save(void *dst) { if (dst != s_hudp) memcpy(dst, s_hudp, sizeof s_hud); }
+void hud_ctx_load(const void *src) { s_hudp = (HudWork *)(uintptr_t)src; }   /* (it must stay there until hud_ctx_release) */
+void hud_ctx_release(void) { if (s_hudp != &s_hud0) s_hud0 = *s_hudp; s_hudp = &s_hud0; }
+#else
 void hud_ctx_save(void *dst) { memcpy(dst, &s_hud, sizeof s_hud); }
 void hud_ctx_load(const void *src) { memcpy(&s_hud, src, sizeof s_hud); }
+#endif
 /* the Battle Play HUD of one player: Hud_SetRingCount / Hud_SetTime as ui_post_update does, no lives
  * (Battle Play has none) and no score, then the HUD quads alone */
 void ui_hud_viewport(ui_f k, int x0, int y0, int x1, int y1, int *saved);   /* ui_data.c */

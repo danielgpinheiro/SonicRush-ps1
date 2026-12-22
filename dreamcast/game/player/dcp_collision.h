@@ -59,8 +59,6 @@ void dcp_bind_map(const rlvl_map_t *m);
 static inline s32 dcp_probe_tile(s32 x, s32 y, u32 flags, u32 dir, u8 *angle, u8 *attr) {
     return rlvl_probe_distance(g_dcp_col.map, x, y, flags, dir, angle, attr);
 }
-static inline s32 dcp_probe_long(s32 x, s32 y, u32 flags, u32 dir, u8 *angle, u8 *attr) {
-    return rlvl_probe_distance_long(g_dcp_col.map, x, y, flags, dir, angle, attr);
-}
+s32 dcp_probe_long(s32 x, s32 y, u32 flags, u32 dir, u8 *angle, u8 *attr);   /* dcp_probe.c */
 
 #endif

@@ -131,7 +131,9 @@ int camera_look_state(void);
 #include <stddef.h>
 size_t camera_ctx_size(void);
 void camera_ctx_save(void *dst);
+void camera_bind_split(const void *level_data);   /* before the players are created */
 void camera_ctx_load(const void *src);
+void camera_ctx_release(void);              /* PS1: before the loaded context is freed */
 void camera_set_rival(DcPlayer *p);
 
 #endif

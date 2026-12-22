@@ -3,7 +3,7 @@
 #include "game/core.hh"
 #include <stdlib.h>
 extern "C" char __bss_end;
-extern "C" char __sru_cutsceneovl_end[];
+extern "C" char __sru_cutsceneovl_end[], __sru_overlay_slot[], __sru_vs_start[], __sru_zonesovl_end[];
 extern "C" void sr_heapSpill(int on);
 extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap runs from here to the overlay slot (ps1/heapcap.ld) */
 #include "srbuild.h"
@@ -32,6 +32,7 @@ extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap run
 #include "render/mn_ps1.hh"
 #include "render/cs_ps1.hh"
 #include "platform/stack.hh"
+#include "game/vs_ps1.hh"
 #endif
 
 #if SR_AUDIO
@@ -77,12 +78,16 @@ void bossf_ovl_register(void);
 extern "C" { SrCard g_srCard; int32_t g_srCardFail, g_srCardSwap; }
 #endif
 
+extern volatile uint32_t g_srFrame;
 namespace sr {
 
 volatile uint32_t g_srCoreOk, g_srCoreVcacheOk, g_srCoreTick, g_srCoreCrc;
 volatile int32_t g_srCoreX, g_srCoreY, g_srCoreVx, g_srCoreVy;
 volatile uint32_t g_srCoreSimLines, g_srCoreSimMax;
 #if SR_MODEL_BENCH
+uint32_t g_srVsRaces = 0;
+bool g_srVsProf = false;
+uint32_t g_srVsLog = 0;
 const MenusPs1Ops *g_ps1MenusOps = nullptr;
 void ps1MenusRegister(const MenusPs1Ops *ops) { g_ps1MenusOps = ops; }
 const CutscenePs1Ops *g_ps1CutsceneOps = nullptr;
@@ -218,6 +223,22 @@ static DemoInfo s_demoInfo; /* the running attract demo (demo_start) */
 static int32_t s_dbgCrc = 0; /* SRDEBUG crc=N: the draw list's checksum every N stage ticks (A/B of the renderer) */
 static bool s_dbgAutoClearArmed = true; /* SRDEBUG autoclear: once per stage (re-armed by startStageInternal) */
 #endif
+/* P17 Battle Play: the race asked for (startStageInternal reads it while s_vsLoading), and the one running */
+static MenuRequest s_vsReq{};
+static bool s_vsLoading = false, s_inVs = false;
+static InputState s_vsPrev[2];
+static uint16_t s_vsPrevKeys[2];
+static int s_dbgVs[5] = {-1, 0, 0, 1, 0}; /* SRDEBUG vs=zone,act,c1,c2,cpu: a race at boot (cpu 2: both players) */
+static bool startVs(const MenuRequest &r);
+static void vsTick(uint32_t pad1, uint32_t pad2);
+/* g_dcp_hooks.gravity_flipped = Stage_IsGravityFlipped (DC main.c): Dead Line's acts flip gravity below (act 1) /
+ * above (act 2) the split line */
+extern "C" s32 Stage_GetSplitLineY(s32 x);
+static dcp_bool gravityFlippedHook(void *, s32 x, s32 y) {
+    if (g_dcp_world.zone != 6 || g_dcp_world.act >= 2) return DCP_FALSE;
+    const s32 l = Stage_GetSplitLineY(x);
+    return (g_dcp_world.act == 1 ? y < l : y > l) ? DCP_TRUE : DCP_FALSE;
+}
 static bool s_audioInited = false, s_saveBackendInited = false;
 static bool s_soakMode = false;
 /* P15: a full-screen cutscene (CUTSCENE.OVL) runs alone, then the core goes on with s_csAfter */
@@ -686,6 +707,7 @@ bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize)
     g_dcp_world.check_x = sx;
     g_dcp_world.check_y = sy;
     memset(&s_player, 0, sizeof(s_player));
+    camera_bind_split(s_hdr);
     dcp_player_create(&s_player, s_chara, 0, sx, sy);
 #if SR_TEST
     s_player.rings = 10;
@@ -705,7 +727,8 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     uint32_t lba = 0, sz = 0;
     s_ready = s_hasStage = s_hasModel = s_hasObj = s_hasUi = s_hasAudio = false;
     s_isBoss = s_isExtraBoss = s_bossStarted = false;
-    s_inMenus = false;
+    s_inMenus = s_inVs = false;
+    g_dcp_hooks.gravity_flipped = gravityFlippedHook;
     s_inDemoMode = isDemo;
     s_demoTicks = 0;
 #if SR_DEBUG_OVERLAY || SR_TEST
@@ -880,12 +903,17 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         syscall_flushCache();
         bossSpec->regFn();
     } else if (sr_ftbFind("ZONES.OVL", &lba, &sz) && sz > 0) {
-        const uint32_t ovlAligned = (sz + 2047u) & ~2047u;
+        /* the battle code at its end only for a race (overlay.ld: at a sector) */
+        const uint32_t full = (uint32_t)(__sru_zonesovl_end - __sru_overlay_slot);
+        if (!s_vsLoading) sz = (uint32_t)(__sru_vs_start - __sru_overlay_slot);
+        const uint32_t ovlAligned = ((s_vsLoading ? full : sz) + 2047u) & ~2047u;
+        const uint32_t rd = (sz + 2047u) & ~2047u;
         uint8_t *ovlDst = g_arena[kArOverlay].alloc(ovlAligned, 64);
-        if (!ovlDst || !sr_cdReadBlocking(lba, ovlAligned >> 11, ovlDst)) {
+        if (!ovlDst || !sr_cdReadBlocking(lba, rd >> 11, ovlDst)) {
             printf("SRUSH core: ZONES.OVL load fail (%u B)\n", (unsigned)sz);
             return false;
         }
+        if (s_vsLoading && full > sz) memset(ovlDst + sz, 0, full - sz);
         syscall_flushCache();
     }
 
@@ -998,6 +1026,11 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     if (!bindStageFromRpak(hdrBuf, stgBuf, stgSz)) { printf("SRUSH core: stage bind fail\n"); return false; }
 
 #if SR_MODEL_BENCH
+    if (s_vsLoading) { /* DC run_vs_stage: gGameState.unk10 / unk18 before the objects are made */
+        g_dcp_world.mode = 1;
+        g_dcp_world.flags = 0x20;
+        g_dcp_world.lives = 0;
+    }
     /* On stage bosses, absorb empty PoolArena into PackArena (828 KiB contiguous) so
      * stage+M06+B7/BF all coexist with ~200 KiB headroom! */
     if (bossSpec) arenaExtendPackIntoPool();
@@ -1018,6 +1051,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     /* boss 7 needs more of the player's animations, the final boss a smaller pack: their own, coarser key frames */
     if (bossSpec && !strcmp(bossSpec->name, "z73")) modFile = s_chara ? "BLZ7.PAK" : "SON7.PAK";
     if (bossSpec && !strcmp(bossSpec->name, "zf3")) modFile = s_chara ? "BLZF.PAK" : "SONF.PAK";
+    if (s_vsLoading) modFile = "BATTLE.PAK"; /* both characters in one */
     if (!sr_ftbFind(modFile, &lba, &sz)) modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
     if (!sr_ftbFind(modFile, &lba, &sz)) modFile = "M06.PAK";
     Arena &modArena = bossSpec ? g_arena[kArPack] : g_arena[kArPool];
@@ -1065,6 +1099,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     if (bossSpec) {
         strcpy(sprName, "BSPR.PAK");
     } else {
+        if (s_vsLoading) sprName[0] = 'V'; /* the battle's sprites instead of the story screens' */
         sprName[1] = (char)('0' + zIdx);
     }
     if (!sr_ftbFind(sprName, &lba, &sz)) sr_ftbFind("LSSPR.PAK", &lba, &sz);
@@ -1089,7 +1124,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         if (sprResAligned > 0) {
             uint8_t *sprRes = g_arena[kArOverlay].alloc(sprResAligned, 64);
             uint8_t *scrMark = g_arena[kArOverlay].mark();
-            uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
+            uint8_t *scr = g_arena[kArOverlay].room() >= 32768u + 64u ? g_arena[kArOverlay].alloc(32768, 64) : chainBorrow(32768u);
             if (sprRes && scr) {
                 sprOk = ps1SprUploadFromCd(lba, sz, sprRes, sprResAligned, scr, nullptr);
             }
@@ -1156,17 +1191,20 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             if (gmkResAligned > 0) {
                 uint8_t *gmkRes = g_arena[kArOverlay].alloc(gmkResAligned, 64);
                 uint8_t *scrMark = g_arena[kArOverlay].mark();
-                uint8_t *scr = g_arena[kArOverlay].alloc(32768, 64);
+                uint8_t *scr = g_arena[kArOverlay].room() >= 32768u + 64u ? g_arena[kArOverlay].alloc(32768, 64) : chainBorrow(32768u);
                 if (gmkRes && scr) {
                     hasGmk = pm1LoadGmkFromCd(lba, sz, gmkRes, gmkResAligned, scr, nullptr);
                 }
+                chainBegin();
                 g_arena[kArOverlay].release(scrMark);
             }
         }
     }
 
     /* 7. Init Dreamcast zonefx, objects, UI, audio BGM, and camera in exact main.c order! */
+    if (s_vsLoading && !vsPs1Load(s_vsReq)) return false;
     sr_heapSpill(1); /* every scene load is done: stage-lifetime heap requests may use the arenas' slack (RV-13) */
+    if (s_vsLoading) vsPs1HeapRoom();
     if (sprOk) {
         objects_set_paths("/cd/objects", "/cd/sprites");
         ui_set_paths("/cd/ui", "/cd/sprites");
@@ -1188,6 +1226,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             g_obj_hooks.effect = ps1ObjEffectHook;
         }
         s_hasUi = (ui_init() == 0);
+        if (s_vsLoading) s_hasUi = vsPs1UiOk(); /* V<n>SPR.PAK has no story screens: ui_init counts them missing */
         if (s_hasUi) {
             ui_hud_layout(1, 16, 12, 304, 228);
             ui_bind_player(&s_player);
@@ -1257,6 +1296,17 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         if (s_camY < 0) s_camY = 0;
         if (s_camY > s_map.bottom - 240) s_camY = s_map.bottom - 240;
         ui_set_camera(s_camX, s_camY);
+    }
+    if (s_vsLoading) {
+        if (!s_hasObj || !s_hasUi || !s_hasModel || !s_hasStage) {
+            printf("SRUSH vs: stage incomplete (stage %d model %d sprites %d objects %d ui %d; free Pack %u Pool %u Overlay %u)\n",
+                   (int)s_hasStage, (int)s_hasModel, (int)sprOk, (int)s_hasObj, (int)s_hasUi,
+                   (unsigned)g_arena[kArPack].room(), (unsigned)g_arena[kArPool].room(),
+                   (unsigned)g_arena[kArOverlay].room());
+            return false;
+        }
+        vsPs1Start(&s_player, reinterpret_cast<const uint8_t *>(s_hdr));
+        s_inVs = true;
     }
 #endif
 
@@ -1350,12 +1400,27 @@ static void readDebugTxt() {
             printf("SRUSH debug: cutscene %d/%d character %d at boot\n", v[0], v[1], v[2]);
             c--;
         }
+        if (strncmp(c, "vs=", 3) == 0) {
+            int k = 0;
+            memset(s_dbgVs, 0, sizeof(s_dbgVs));
+            for (c += 3; k < 5; c++) {
+                if (*c >= '0' && *c <= '9') s_dbgVs[k] = s_dbgVs[k] * 10 + (*c - '0');
+                else if (*c == ',') k++;
+                else break;
+            }
+            c--;
+        }
         if (strncmp(c, "card=0", 6) == 0) {
             g_srCard.mode = SR_CARD_OFF; /* scripted routes with no card screens */
             printf("SRUSH debug: memory card off\n");
         }
         if (strncmp(c, "cardswap=1", 10) == 0) g_srCardSwap = 1;
         if (strncmp(c, "rumble=1", 8) == 0) s_dbgRumble = true;
+        if (strncmp(c, "prof=1", 6) == 0) g_srVsProf = true;
+        if (strncmp(c, "vslog=", 6) == 0) {
+            for (c += 6; *c >= '0' && *c <= '9'; c++) g_srVsLog = g_srVsLog * 10 + (uint32_t)(*c - '0');
+            c--;
+        }
         if (strncmp(c, "crc=", 4) == 0) {
             int32_t v = 0;
             for (c += 4; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
@@ -1423,6 +1488,17 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     s_soakPhase = 0;
     s_soakStepTick = 0;
     if (s_hasMenusDisc) {
+        if (s_dbgVs[0] >= 0) {
+            MenuRequest req{};
+            req.kind = MENU_REQ_VS_STAGE;
+            req.zone = s_dbgVs[0];
+            req.act = s_dbgVs[1];
+            req.character = s_dbgVs[2];
+            req.character2 = s_dbgVs[3];
+            req.cpu = s_dbgVs[4];
+            s_dbgVs[0] = -1;
+            if (startVs(req)) return true;
+        }
         if (s_dbgStory[0] >= 0) {
             /* as MENU_REQ_STAGE from the story zone map (stage_new 1: a first visit) */
             MenuRequest req{};
@@ -1658,12 +1734,58 @@ static void finishCutscene() {
     g_ps1CutsceneOps = nullptr;
     s_inCutscene = false;
 }
+
+/* P17: one Battle Play race (DC run_vs_stage's loop body) */
+static bool startVs(const MenuRequest &r) {
+    s_vsReq = r;
+    if (s_vsReq.character2 == s_vsReq.character) s_vsReq.character2 = !s_vsReq.character; /* never the same one */
+    char pakName[16];
+    stagePakForRequest(r.zone, r.act, pakName);
+    memset(s_vsPrev, 0, sizeof(s_vsPrev));
+    s_vsPrevKeys[0] = s_vsPrevKeys[1] = 0;
+    s_vsLoading = true;
+    const bool ok = startStageInternal(pakName, s_vsReq.character, 1, s_menuDiff, s_menuLang, false);
+    s_vsLoading = false;
+    if (!ok) teardownStage();
+    return ok;
+}
+
+static void vsTick(uint32_t pad1, uint32_t pad2) {
+    const uint32_t pads[2] = {pad1, pad2};
+    InputState in[2];
+    uint16_t held[2], pressed[2], released[2];
+    for (int i = 0; i < 2; i++) {
+        in[i] = InputState{};
+        in[i].held = mapPs1ToInputState(pads[i]);
+        in[i].pressed = in[i].held & ~s_vsPrev[i].held;
+        in[i].released = s_vsPrev[i].held & ~in[i].held;
+        s_vsPrev[i] = in[i];
+        held[i] = mapPs1Pad(pads[i]);
+        pressed[i] = (uint16_t)(held[i] & ~s_vsPrevKeys[i]);
+        released[i] = (uint16_t)(s_vsPrevKeys[i] & ~held[i]);
+        s_vsPrevKeys[i] = held[i];
+    }
+    const int r = vsPs1Tick(in, held, pressed, released);
+    if (r == VS_PS1_RUN) {
+        rumbleStage(&s_player);
+        return;
+    }
+    VsRaceResult res;
+    vsPs1End(&res);
+    s_inVs = false;
+    g_dcp_world.mode = 0;
+    g_dcp_world.flags = 0;
+    teardownStage();
+    const MenuRequest race = s_vsReq;
+    if (r == VS_PS1_RESTART && startVs(race)) return;
+    if (startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0) && g_ps1MenusOps) g_ps1MenusOps->vsExit(&race, &res);
+}
 }  // namespace
 
-void coreTick(uint32_t padButtons) {
+void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
     if (!s_ready) return;
 #if SR_DEBUG_OVERLAY || SR_TEST
-    if (s_dbgAutoPress > 0 && (g_srCoreTick % (uint32_t)s_dbgAutoPress) < 4u) padButtons |= 1u << 14;
+    if (s_dbgAutoPress > 0 && ((g_srCoreTick ? g_srCoreTick : ::g_srFrame) % (uint32_t)s_dbgAutoPress) < 4u) padButtons |= 1u << 14;
     if (s_dbgRumble) {
         static uint32_t last;
         const uint32_t m = g_srRumbleMotors;
@@ -1704,6 +1826,16 @@ void coreTick(uint32_t padButtons) {
         in.pressed = in.held & ~s_prevInButtons;
         in.released = s_prevInButtons & ~in.held;
         s_prevInButtons = in.held;
+
+        {
+            static uint32_t prev2;
+            InputState in2{};
+            in2.held = mapPs1ToInputState(pad2Buttons);
+            in2.pressed = in2.held & ~prev2;
+            in2.released = prev2 & ~in2.held;
+            prev2 = in2.held;
+            g_ps1MenusOps->setPad2(&in2);
+        }
 
         /* P14 WP3: Automated 20-cycle Title -> ZoneMap -> Stage -> Quit -> ZoneMap -> Title soak test (SOAK.TAG). */
         if (s_soakMode) {
@@ -1804,6 +1936,15 @@ void coreTick(uint32_t padButtons) {
                 return;
             }
         }
+        if (req.kind == MENU_REQ_VS_STAGE) {
+            s_menuLang = g_ps1MenusOps->getLanguage();
+            s_menuDiff = (gSaveData.unk8 & 1u) ? 0 : 1;
+            g_ps1MenusOps->shutdown();
+            s_inMenus = false;
+            g_srMenusActive = 0;
+            if (!startVs(req)) startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0);
+            return;
+        }
         if (req.kind != MENU_REQ_NONE && req.kind != MENU_REQ_STAGE && req.kind != MENU_REQ_DEMO) {
             static int s_lastLogged = -1;
             if (s_lastLogged != (int)req.kind) {
@@ -1862,6 +2003,21 @@ void coreTick(uint32_t padButtons) {
             }
             return;
         }
+        g_srCoreTick = tick + 1;
+        const uint32_t dt = (uint16_t)(lines() - l0);
+        g_srCoreSimLines = dt;
+        if (dt > g_srCoreSimMax) g_srCoreSimMax = dt;
+        return;
+    }
+#endif
+
+#if SR_MODEL_BENCH
+    if (s_inVs) {
+        vsTick(padButtons, pad2Buttons);
+#if SR_AUDIO
+        sound_update();
+        audio_update();
+#endif
         g_srCoreTick = tick + 1;
         const uint32_t dt = (uint16_t)(lines() - l0);
         g_srCoreSimLines = dt;
@@ -2157,9 +2313,17 @@ void coreTick(uint32_t padButtons) {
     }
 }
 
+bool coreDrawsFirst() {
+#if SR_MODEL_BENCH
+    return s_inVs;
+#else
+    return false;
+#endif
+}
+
 bool coreIsBoss30Hz() {
 #if SR_MODEL_BENCH
-    return !s_inMenus && (s_isExtraBoss || (s_isBoss && s_bossStarted));
+    return !s_inMenus && (s_inVs || s_isExtraBoss || (s_isBoss && s_bossStarted));
 #else
     return false;
 #endif
@@ -2222,6 +2386,10 @@ bool coreDraw() {
 #else
         (void)t0; (void)t1; (void)t2; (void)t3;
 #endif
+        return true;
+    }
+    if (s_inVs) {
+        vsPs1Draw(s_stage, g_srFbY);
         return true;
     }
 #endif

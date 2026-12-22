@@ -2,7 +2,7 @@
 __stack_start = __sru_overlay_slot;
 ASSERT(__bss_end <= __sru_overlay_slot, "the image's .bss runs into the overlay slot");
 ASSERT(__sru_testovl_end <= __sru_overlay_slot + 256K, "the test overlay is larger than the 256 KiB slot");
-ASSERT(__sru_zonesovl_end <= __sru_overlay_slot + 144K, "ZONES.OVL exceeds its 144 KiB overlay budget");
+ASSERT(__sru_zonesovl_end <= __sru_overlay_slot + 148K, "ZONES.OVL exceeds its 148 KiB overlay budget (the battle part included)");
 ASSERT(__sru_boss1ovl_end <= __sru_overlay_slot + 256K, "boss1 overlay exceeds the 256 KiB slot");
 ASSERT(__sru_boss2ovl_end <= __sru_overlay_slot + 256K, "boss2 overlay exceeds the 256 KiB slot");
 ASSERT(__sru_boss3ovl_end <= __sru_overlay_slot + 256K, "boss3 overlay exceeds the 256 KiB slot");

@@ -211,6 +211,12 @@ void DemoScene::frame() {
 #endif
     }
 
+#if SR_CORE
+    const bool drawsFirst = sr::coreDrawsFirst();
+    if (drawsFirst) chainWait();
+#else
+    const bool drawsFirst = false;
+#endif
     chainBegin();
     const uint16_t l2d = lines();
     {
@@ -231,13 +237,26 @@ void DemoScene::frame() {
     bool boss30 = false;
 #if SR_CORE
     boss30 = sr::coreIsBoss30Hz();
-    sr::coreTick(padWord);
+    if (drawsFirst) {
+        /* P17: the picture of the ticks before, then this frame's ticks while the GPU draws it */
+        bench = sr::coreDraw();
+        chainKickNow();
+    }
+    sr::coreTick(padWord, pad2Word);
     if (boss30) {
-        /* Gate G2: locked 30 fps draw / 60 Hz logic pacing on heavy 3D bosses. */
-        sr::coreTick(padWord);
+        /* Gate G2: locked 30 fps draw / 60 Hz logic pacing on heavy 3D bosses (and in the split-screen battles, P17). */
+        sr::coreTick(padWord, pad2Word);
         g_srLogicTicks = g_srLogicTicks + 1;
     }
-    bench = sr::coreDraw();
+    if (!drawsFirst) {
+        if (sr::coreDrawsFirst()) { /* a battle was loaded in this tick: its list arena is another, and drawn at once */
+            const uint32_t bd = sr::stageBackdropBgr();
+            chainBegin();
+            g_srFbY = gpu().getParity() ? 256 : 0;
+            fill(1023, g_srFbY, (uint8_t)(bd & 0xffu), (uint8_t)((bd >> 8) & 0xffu), (uint8_t)((bd >> 16) & 0xffu));
+        }
+        bench = sr::coreDraw();
+    }
 #elif SR_STAGE_BENCH && SR_MODEL_BENCH
     bench = sr::benchBuildFrame();
     if (bench) sr::modelBenchFrame();
@@ -285,7 +304,8 @@ void DemoScene::frame() {
 #endif
     loadingEnd(); /* a load inside this frame: the screen as it was, before this frame's list or the next flip */
 #if SR_CORE && SR_MODEL_BENCH
-    if (chainIsSingleBuf()) chainSubmit();
+    if (drawsFirst) chainWait();
+    else if (chainIsSingleBuf()) chainSubmit();
     else chainDefer();
 #else
     chainSubmit();

@@ -13,6 +13,7 @@
 
 namespace sr {
 volatile uint32_t g_srChainWords, g_srChainPrims, g_srChainOverflows, g_srChainWaits, g_srChainLastWords;
+int g_srViewH = 240, g_srViewRow = -24;
 }
 
 namespace {
@@ -35,7 +36,18 @@ unsigned s_used;
 unsigned s_pendingUsed;
 
 inline psyqo::Fragments::ChainEntry *curOt() { return s_otBuf[s_curBuf]; }
+/* the table the primitives go to: the frame's, or one of the split screen's (chainViewBegin) */
+constexpr unsigned kOverlayBuckets = 32;
+psyqo::Fragments::ChainEntry s_overlayOt[kChainBufs][kOverlayBuckets + 1];
+psyqo::Fragments::ChainEntry *s_viewMem, *s_viewOt;
+unsigned s_viewN = sr::kOtBuckets;
+inline psyqo::Fragments::ChainEntry *dstOt() { return s_viewOt ? s_viewOt : curOt(); }
 inline uint32_t *curArena() { return s_extArena[s_curBuf] ? s_extArena[s_curBuf] : s_arenaBuf[s_curBuf]; }
+
+inline void clearOt(psyqo::Fragments::ChainEntry *ot, unsigned n) {
+    ot[0].setEndMarker();
+    for (unsigned i = 1; i <= n; i++) ot[i].head = (uintptr_t)&ot[i - 1] & 0xffffff;
+}
 
 inline bool gpuReady() { return (psyqo::Hardware::GPU::Ctrl & (1u << 26)) != 0; }
 inline bool dmaBusy() { return (DMA_CTRL[DMA_GPU].CHCR & 0x01000000u) != 0; }
@@ -93,14 +105,104 @@ void sr::chainBegin() {
     g_srChainWords = 0;
     g_srChainPrims = 0;
     /* platform/ot.hh's clear: ot[0] ends; ot[i] links to the address of ot[i-1] */
-    auto *ot = curOt();
-    ot[0].setEndMarker();
-    for (unsigned i = 1; i <= kOtBuckets; i++) ot[i].head = (uintptr_t)&ot[i - 1] & 0xffffff;
+    s_viewOt = nullptr;
+    s_viewN = kOtBuckets;
+    clearOt(curOt(), kOtBuckets);
+}
+
+void sr::chainViewsMemory(uint32_t *mem) {
+    chainWait();
+    s_hasPending = false;
+    s_viewMem = reinterpret_cast<psyqo::Fragments::ChainEntry *>(mem);
+    chainBegin();
+}
+
+void sr::chainViewBegin(int view) {
+    s_viewOt = nullptr;
+    s_viewN = kOtBuckets;
+    if (view == 1 && s_viewMem) s_viewOt = s_viewMem + s_curBuf * (kOtBuckets + 1);
+    if (view == 2) {
+        s_viewOt = s_overlayOt[s_curBuf];
+        s_viewN = kOverlayBuckets;
+    }
+    if (s_viewOt) clearOt(s_viewOt, s_viewN);
+}
+
+void sr::chainViewEnd(int y, int h) {
+    /* the last packet of the farthest bucket: the first one of this table the GPU gets */
+    if (uint32_t *p = chainPrim(3, (int)s_viewN - 1)) {
+        p[0] = 0xE3000000u | ((uint32_t)y << 10);
+        p[1] = 0xE4000000u | ((uint32_t)(y + h - 1) << 10) | 319u;
+        p[2] = 0xE5000000u | ((uint32_t)y << 11);
+    }
+}
+
+uint32_t sr::chainUsed() { return s_used; }
+
+/* A model seen in both halves: its projection offset is a whole number of pixels, so its packets differ only by that
+ * offset. The bucket of a packet is where view 0's table holds it; order inside a bucket is kept. */
+bool sr::chainReplay(uint32_t from, uint32_t to, int lo, int hi, int dx, int dy) {
+    if (to <= from) return true;
+    if (s_used + (to - from) > s_curCap) return false;
+    uint32_t *const base = curArena();
+    const uint32_t a0 = (uint32_t)((uintptr_t)(base + from) & 0xffffff), len = (to - from) * 4;
+    const uint32_t *src = reinterpret_cast<const uint32_t *>(curOt() + 1);
+    uint32_t *dst = reinterpret_cast<uint32_t *>(dstOt() + 1);
+    uint32_t *out = base + s_used;
+    const uint32_t ddx = (uint32_t)dx & 0xffffu, ddy = (uint32_t)dy << 16;
+    unsigned prims = 0, words = 0;
+    for (int z = lo; z <= hi; z++) {
+        const uint32_t stop = (uint32_t)((uintptr_t)(src + z - 1) & 0xffffff); /* an empty bucket links there */
+        uint32_t at = src[z] & 0xffffff;
+        if (at == stop) continue;
+        uint32_t *link = &dst[z];
+        const uint32_t old = dst[z] & 0xffffff;
+        while (at != stop && at != 0xffffff) {
+            const uint32_t *p = reinterpret_cast<const uint32_t *>(0x80000000u | at);
+            const uint32_t head = p[0];
+            at = head & 0xffffff;
+            if ((uint32_t)((uintptr_t)p & 0xffffff) - a0 >= len) continue;
+            const unsigned n = head >> 24;
+            *link = (*link & 0xff000000u) | (uint32_t)((uintptr_t)out & 0xffffff);
+            link = out;
+            out[0] = (n << 24) | old;
+            out[1] = p[1];
+            const uint32_t *q = p + 2;
+            uint32_t *o = out + 2;
+            for (unsigned k = n >> 1; k; k--) {
+                const uint32_t xy = q[0], uv = q[1];
+                o[0] = ((xy + ddx) & 0xffffu) | ((xy & 0xffff0000u) + ddy);
+                o[1] = uv;
+                q += 2;
+                o += 2;
+            }
+            out += n + 1;
+            words += n;
+            prims++;
+        }
+    }
+    s_used = (uint32_t)(out - base);
+    g_srChainPrims = g_srChainPrims + prims;
+    g_srChainWords = g_srChainWords + words;
+    return true;
+}
+
+void sr::chainViewsLink() {
+    auto *v1 = s_viewMem ? s_viewMem + s_curBuf * (kOtBuckets + 1) : nullptr;
+    auto *ov = s_overlayOt[s_curBuf];
+    if (v1) {
+        curOt()[0].head = (uintptr_t)&v1[kOtBuckets] & 0xffffff;
+        v1[0].head = (uintptr_t)&ov[kOverlayBuckets] & 0xffffff;
+    } else {
+        curOt()[0].head = (uintptr_t)&ov[kOverlayBuckets] & 0xffffff;
+    }
+    s_viewOt = nullptr;
+    s_viewN = kOtBuckets;
 }
 
 uint32_t *sr::chainPrim(unsigned words, int z) {
     if (z < 0) z = 0;
-    if (z > (int)kOtBuckets - 1) z = (int)kOtBuckets - 1;
+    if (z > (int)s_viewN - 1) z = (int)s_viewN - 1;
     if (words == 0) return nullptr;
     if (s_used + words + 1 > s_curCap) {
         g_srChainOverflows = g_srChainOverflows + 1;
@@ -108,7 +210,7 @@ uint32_t *sr::chainPrim(unsigned words, int z) {
     }
     auto *frag = reinterpret_cast<psyqo::Fragments::ChainEntry *>(&curArena()[s_used]);
     s_used += words + 1;
-    auto *table = curOt() + 1;
+    auto *table = dstOt() + 1;
     frag->set(&table[z], words);
     table[z].head = (uintptr_t)frag & 0xffffff;
     g_srChainWords = g_srChainWords + words;
@@ -118,14 +220,14 @@ uint32_t *sr::chainPrim(unsigned words, int z) {
 
 sr::ChainSpan sr::chainSpanBegin(unsigned maxWords, int z) {
     if (z < 0) z = 0;
-    if (z > (int)kOtBuckets - 1) z = (int)kOtBuckets - 1;
+    if (z > (int)s_viewN - 1) z = (int)s_viewN - 1;
     ChainSpan span{};
     if (maxWords == 0 || maxWords > 255 || s_used + maxWords + 1 > s_curCap) {
         g_srChainOverflows = g_srChainOverflows + 1;
         return span;
     }
     auto *frag = reinterpret_cast<psyqo::Fragments::ChainEntry *>(&curArena()[s_used]);
-    auto *table = curOt() + 1;
+    auto *table = dstOt() + 1;
     span.frag = frag;
     span.nextLow = (unsigned)(table[z].head & 0xffffff);
     span.data = reinterpret_cast<uint32_t *>(frag + 1);
@@ -149,7 +251,7 @@ void sr::chainSpanEnd(ChainSpan &span, unsigned usedWords) {
 
 void sr::chainFastBegin(ChainFast &cf) {
     cf.arena = curArena();
-    cf.ot = reinterpret_cast<uint32_t *>(curOt() + 1);
+    cf.ot = reinterpret_cast<uint32_t *>(dstOt() + 1);
     cf.used = s_used;
     cf.cap = s_curCap;
     cf.prims = 0;
@@ -177,8 +279,8 @@ uint32_t *sr::chainSubOtBegin(unsigned n) {
 void sr::chainSubOtEnd(uint32_t *sub, unsigned n, int z) {
     if (!sub || n < 2) return;
     if (z < 0) z = 0;
-    if (z > (int)kOtBuckets - 1) z = (int)kOtBuckets - 1;
-    auto *table = curOt() + 1;
+    if (z > (int)s_viewN - 1) z = (int)s_viewN - 1;
+    auto *table = dstOt() + 1;
     sub[0] = table[z].head;                                     /* then whatever bucket z already held */
     table[z].head = (uint32_t)((uintptr_t)&sub[n - 1] & 0xffffff);
 }
@@ -335,6 +437,15 @@ void sr::chainDefer() {
 #else
     chainSubmit();
 #endif
+}
+
+void sr::chainKickNow() {
+    chainWait();
+    psyqo::Hardware::GPU::Ctrl = 0x04000002;
+    DMA_CTRL[DMA_GPU].MADR = (uintptr_t)&curOt()[kOtBuckets] & 0xffffff;
+    psyqo::Kernel::dmaReleaseBarrier();
+    DMA_CTRL[DMA_GPU].CHCR = 0x01000401;
+    g_srChainLastWords = s_used;
 }
 
 void sr::chainSubmit() {

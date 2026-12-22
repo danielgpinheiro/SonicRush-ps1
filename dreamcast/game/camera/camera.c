@@ -28,6 +28,43 @@ extern float g_cam_x, g_cam_y;   /* render.h: drawing window (world px) */
 #define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : ((v) > (hi) ? (hi) : (v)))
 #define ABS(v) ((v) < 0 ? -(v) : (v))
 
+#ifdef SRUSH_PS1
+/* the per-camera state in one block: Battle Play changes the block instead of copying it (camera_ctx_load) */
+struct CamCtx {
+    CamLayer l[3];
+    CamGlobal g;
+    CamLook look;
+    CamStats stats;
+    DcPlayer *pl[2];
+    struct { s16 lead_x, lead_y, tgt_x, tgt_y; } lead[2];
+    s32 z6_t;
+    int z6_on, inited;
+    s32 win_x, win_y, raw_prev_y;
+    int win_snap, respawn;
+    struct { u16 flags; s16 t; u8 mode; s8 x, y; } shake;
+    ObjCamera objcam[3];
+};
+static struct CamCtx s_ctx0, *s_ctx = &s_ctx0;
+#define s_l (s_ctx->l)               /* 0, 1 = gCamera[0..1]; 2 = the DC window */
+#define s_g (s_ctx->g)
+#define s_look (s_ctx->look)
+#define s_stats (s_ctx->stats)
+#define s_pl (s_ctx->pl)
+#define s_lead (s_ctx->lead)
+#define s_z6_t (s_ctx->z6_t)
+#define s_z6_on (s_ctx->z6_on)
+#define s_inited (s_ctx->inited)
+#define s_win_x (s_ctx->win_x)
+#define s_win_y (s_ctx->win_y)
+#define s_raw_prev_y (s_ctx->raw_prev_y)
+#define s_win_snap (s_ctx->win_snap)
+#define s_respawn (s_ctx->respawn)
+#define s_shake (s_ctx->shake)
+static const u8 *s_split;
+static u16 s_split_w, s_split_h;
+static u8 s_zone, s_act;
+static void (*s_zone_hook)(void);
+#else
 static CamLayer s_l[3];          /* 0, 1 = gCamera[0..1]; 2 = the DC window (single-screen gCamera[0]) */
 static CamGlobal s_g;
 static CamLook s_look;
@@ -49,6 +86,7 @@ static s32 s_win_x, s_win_y, s_raw_prev_y;
 static int s_win_snap, s_respawn;
 /* ScreenShake task work */
 static struct { u16 flags; s16 t; u8 mode; s8 x, y; } s_shake;
+#endif
 static s8 s_shk3c[4], s_shk40[12], s_shk4c[22];
 
 static void init_dual(DcPlayer *p, int full);
@@ -108,6 +146,16 @@ s32 Stage_GetSplitLineY(s32 x) {
             return (s32)(start + i) << 13;
     }
     return 0;
+}
+
+/* the split-line map alone, before the camera exists: Player_Create asks Stage_IsGravityFlipped (Dead Line), and on the
+ * DS the stage's map is loaded by then */
+void camera_bind_split(const void *level_data) {
+    const rlvl_header_t *h = (const rlvl_header_t *)level_data;
+    s_split = (const u8 *)rlvl_section(level_data, RLVL_SEC_SPLIT, NULL);
+    s_split_w = h->width_blocks;
+    s_split_h = h->height_blocks;
+    s_g.map_w = (u16)(h->width_blocks << 6);
 }
 
 /* Camera_GetSplitLineScreenY: the water / quicksand line in screen rows */
@@ -1322,6 +1370,24 @@ int camera_look_state(void) {
  * The DS ran one camera per console. Here the module's per-camera state is swapped: each player's
  * camera_create / update / apply runs with that player's context loaded. Shared: the split-line
  * map, zone / act, the shake tables and the hooks. */
+#ifdef SRUSH_PS1
+/* a context is loaded by pointing at it (it must stay where it is until another one is loaded or camera_ctx_release);
+ * only the object module's view of the camera is copied */
+size_t camera_ctx_size(void) { return sizeof(struct CamCtx); }
+void camera_ctx_save(void *dst) {
+    struct CamCtx *c = (struct CamCtx *)dst;
+    if (c != s_ctx) *c = *s_ctx;
+    memcpy(c->objcam, g_obj_camera, sizeof c->objcam);
+}
+void camera_ctx_load(const void *src) {
+    s_ctx = (struct CamCtx *)(uintptr_t)src;
+    memcpy(g_obj_camera, s_ctx->objcam, sizeof s_ctx->objcam);
+}
+void camera_ctx_release(void) {   /* the loaded context becomes the module's own again */
+    if (s_ctx != &s_ctx0) s_ctx0 = *s_ctx;
+    s_ctx = &s_ctx0;
+}
+#else
 struct CamCtx {
     CamLayer l[3];
     CamGlobal g;
@@ -1375,6 +1441,7 @@ void camera_ctx_load(const void *src) {
     memcpy(&s_shake, &c->shake, sizeof s_shake);
     memcpy(g_obj_camera, c->objcam, sizeof c->objcam);
 }
+#endif
 /* gPlayers[1] of the loaded camera (the rival: Camera_GetPlayerScreenMask) */
 void camera_set_rival(DcPlayer *p) { s_pl[1] = p; }
 

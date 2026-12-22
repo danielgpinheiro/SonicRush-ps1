@@ -70,11 +70,12 @@ bool s_useVisBits;
 /* 2-level player pose & GTE palette cache: skips 36-joint quaternion/hierarchy walk when
  * (curRes, jntAnim, frameInt) is unchanged, and skips buildPalette + packGteMat when rootRot also matches. */
 static int s_poseRes = -1, s_poseAnim = -1, s_poseFrame = -1;
+static uint32_t s_poseSerial; /* the step whose blended pose s_world holds (0: not a blended pose) */
 static uint32_t s_gteCacheRot = 0;
 static bool s_gteCacheValid = false;
 static int s_visCacheRes = -1, s_visCacheAnim = -1, s_visCacheFrame = -1;
 static inline void invalidatePlayerCache() {
-    s_poseRes = -1; s_poseAnim = -1; s_poseFrame = -1;
+    s_poseRes = -1; s_poseAnim = -1; s_poseFrame = -1; s_poseSerial = 0;
     s_gteCacheValid = false;
     s_visCacheRes = -1; s_visCacheAnim = -1; s_visCacheFrame = -1;
 }
@@ -95,8 +96,18 @@ struct PlayerAnimState {
     /* DC dcp_model blend (disp_flags 0x400): the previous animation, frozen at its frame, mixed in by ratio */
     int blendAnim = -1;
     int32_t blendFrame = 0, ratio = 0x1000;
+    /* Battle Play (P17): the player of this slot, its first model in the pack (0 Sonic, 4 Blaze) and its last step */
+    const DcPlayer *who = nullptr;
+    int mdlBase = 0;
+    uint32_t serial = 0;
+    bool compact = false; /* DANI flags bit 0: 8-byte channels */
 };
-PlayerAnimState s_pl;
+/* one slot per player on screen: slot 0 is the only one outside Battle Play */
+PlayerAnimState s_plv[2], *s_plp = &s_plv[0];
+uint32_t s_plSerial;
+#define s_pl (*s_plp)
+inline void plFor(const DcPlayer *p) { s_plp = (p && p == s_plv[1].who) ? &s_plv[1] : &s_plv[0]; }
+inline int plModel() { return s_plp->mdlBase + s_plp->curRes; }
 
 inline __attribute__((always_inline)) uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 inline __attribute__((always_inline)) uint32_t le32(const uint8_t *p) {
@@ -167,6 +178,8 @@ void prepareMaps() {
     s_npage = s_nclut = 0;
     for (unsigned i = 0; i < 256; i++) { s_pageMap[i] = -1; s_clutMap[i] = -1; }
     if (!t) return;
+    /* the battle pack (6 models) has 19 CLUTs and row 506 is the gimmicks': 20 in its row, x 0..319 */
+    const unsigned perRow = (s_nmodels == 6 && sec("ATAB")) ? 20u : 16u;
     for (unsigned mi = 0; mi < s_nmodels; mi++) {
         const Header &mh = s_models[mi];
         for (unsigned i = 0; i < mh.nt; i++) {
@@ -183,8 +196,8 @@ void prepareMaps() {
             if (pal < 256 && s_clutMap[pal] < 0 && s_nclut < 64) {
                 unsigned k = s_nclut++;
                 s_clutMap[pal] = (int16_t)k;
-                s_clutX[k] = (uint16_t)((k & 15u) * 16u);
-                s_clutY[k] = (uint16_t)(s_clutBaseY + (k >> 4));
+                s_clutX[k] = (uint16_t)((k % perRow) * 16u);
+                s_clutY[k] = (uint16_t)(s_clutBaseY + k / perRow);
             }
         }
     }
@@ -413,6 +426,7 @@ struct DaniCursor {
     const uint8_t *chBase = nullptr, *pool = nullptr;
     unsigned aJoints = 0, s0 = 0, s1 = 0;
     int32_t tQ12 = 0;
+    bool compact = false;
 };
 
 static DaniCursor daniCursor(int animId, int frameInt) {
@@ -464,11 +478,12 @@ static DaniCursor daniCursor(int animId, int frameInt) {
                     }
                 }
                 chBase = ah + 8;
-                pool = chBase + aJoints * 16;
+                pool = chBase + aJoints * (s_pl.compact ? 8u : 16u);
             }
         }
     }
     c.chBase = chBase; c.pool = pool; c.aJoints = aJoints; c.s0 = s0; c.s1 = s1; c.tQ12 = tQ12;
+    c.compact = s_pl.compact;
     return c;
 }
 
@@ -481,7 +496,13 @@ static void daniSampleJoint(const DaniCursor &cur, unsigned j, const int32_t *je
     const bool interp = (tQ12 != 0);
         unsigned tm = 0, rm = 0, sm = 0, tShift = 1, sShift = 0;
     uint32_t to = 0, ro = 0, so = 0;
-    if (chBase && j < aJoints) {
+    if (chBase && j < aJoints && cur.compact) {
+        const uint8_t *ch = chBase + j * 8;   /* pack_player.py pack_dani(compact): offsets in halfwords */
+        tm = ch[0] & 3u; sm = (ch[0] >> 2) & 3u; rm = ch[0] >> 4;
+        tShift = (unsigned)(ch[1] & 0x0Fu) + 1u;
+        sShift = (unsigned)((ch[1] >> 4) & 0x0Fu);
+        to = (uint32_t)le16(ch + 2) << 1; ro = (uint32_t)le16(ch + 4) << 1; so = (uint32_t)le16(ch + 6) << 1;
+    } else if (chBase && j < aJoints) {
         const uint8_t *ch = chBase + j * 16;
         tm = ch[0]; rm = ch[1]; sm = ch[2];
         tShift = (unsigned)(ch[3] & 0x0Fu) + 1u;
@@ -895,7 +916,8 @@ bool pm1LoadCommon(const uint8_t *image, uint32_t resSize, uint32_t totalSize, b
         s_anim = s_animBase = nullptr; s_animFrames = s_animNodes = s_animModel = 0;
     }
     /* Optional 1:1 Dreamcast player sections (ATAB + DVIS + DANI) */
-    memset(&s_pl, 0, sizeof(s_pl));
+    memset(s_plv, 0, sizeof(s_plv));
+    s_plp = &s_plv[0];
     s_pl.jntAnim = s_pl.visAnim = -1;
     s_pl.speed = 0x1000;
     s_pl.slotSpeed = 0x1000;
@@ -906,6 +928,7 @@ bool pm1LoadCommon(const uint8_t *image, uint32_t resSize, uint32_t totalSize, b
         s_pl.dvis = dv->data; s_pl.dvisSz = dv->size;
         s_pl.dani = da->data; s_pl.daniSz = da->size;
         s_pl.nAnims = le16(da->data);
+        s_pl.compact = (le16(da->data + 2) & 1u) != 0;
         s_pl.ok = true;
     }
     bool baseOk = sec("MDLH") && sec("MLIM") && sec("MVTX") && sec("MFAC");
@@ -1031,18 +1054,37 @@ void pm1DrawModelEx(unsigned model, unsigned frame, int screenX, int screenY, in
 #if SR_CORE
 
 static void hookAnim(void *, DcPlayer *p, s32 anim) { pm1PlayerSetAnim(p, anim); }
-static void hookSpeed(void *, DcPlayer *, s32 s) { pm1PlayerSetSpeed(s); }
-static void hookModelSpeed(void *, DcPlayer *, s32 fx) { s_pl.speed = fx; }
+static void hookSpeed(void *, DcPlayer *p, s32 s) { plFor(p); pm1PlayerSetSpeed(s); }
+static void hookModelSpeed(void *, DcPlayer *p, s32 fx) { plFor(p); s_pl.speed = fx; }
 
-bool pm1PlayerAttach(DcPlayer *p) {
-    if (!s_pl.ok) return false;
-    invalidatePlayerCache();
+static void plReset(DcPlayer *p) {
+    s_pl.who = p;
+    s_pl.mdlBase = (s_pl.compact && s_nmodels >= 6 && p && p->chara) ? 4 : 0; /* the battle pack holds both characters */
     s_pl.curRes = 0;
     s_pl.jntAnim = s_pl.visAnim = -1;
     s_pl.jntFrame = s_pl.visFrame = 0;
     s_pl.parts0 = s_pl.parts4 = 0;
     s_pl.speed = 0x1000;
     s_pl.slotSpeed = 0x1000;
+    s_pl.blendAnim = -1;
+}
+
+/* Battle Play: the second player's slot, on the same pack. After pm1PlayerAttach. */
+bool pm1PlayerAttachSecond(DcPlayer *p) {
+    if (!s_plv[0].ok || !p) return false;
+    s_plv[1] = s_plv[0];
+    s_plp = &s_plv[1];
+    plReset(p);
+    pm1PlayerSetAnim(p, p->anim);
+    return true;
+}
+
+bool pm1PlayerAttach(DcPlayer *p) {
+    s_plv[1].who = nullptr;
+    s_plp = &s_plv[0];
+    if (!s_pl.ok) return false;
+    invalidatePlayerCache();
+    plReset(p);
     g_dcp_hooks.anim = hookAnim;
     g_dcp_hooks.anim_speed = hookSpeed;
     g_dcp_hooks.model_speed = hookModelSpeed;
@@ -1051,7 +1093,9 @@ bool pm1PlayerAttach(DcPlayer *p) {
 }
 
 void pm1PlayerSetAnim(DcPlayer *p, int32_t anim) {
+    plFor(p);
     if (!s_pl.ok || !p) return;
+    s_pl.serial = ++s_plSerial;
     int32_t a = anim;
     if (p->chara != 0 && a >= 0x30) a = (int16_t)(a + p->chara * 0x1b);
     if (a < 0 || a >= (int32_t)s_pl.nTab) a = 0;
@@ -1094,7 +1138,9 @@ void pm1PlayerSetSpeed(int32_t s) { s_pl.speed = (s << 12) >> 4; }
 void pm1PlayerSetSlotSpeed(int32_t fx) { s_pl.slotSpeed = fx; }
 
 void pm1PlayerStep(DcPlayer *p, int paused) {
+    plFor(p);
     if (!s_pl.ok || !p) return;
+    s_pl.serial = ++s_plSerial;
     if (s_pl.jntAnim < 0) pm1PlayerSetAnim(p, p->anim);
     uint16_t flags = p->disp_flags;
     const int32_t ts = g_dcp_world.timescale ? g_dcp_world.timescale : 0x100;
@@ -1143,9 +1189,44 @@ void pm1PlayerStep(DcPlayer *p, int paused) {
     if (!frozen) p->disp_flags = flags;
 }
 
+/* s_world holds slot s_pl's pose at frameInt (a blended one only for the same step: the other view of a split screen) */
+static inline bool plPoseCached(int frameInt) {
+    if (s_poseRes != plModel() || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) return false;
+    return plBlending() ? s_poseSerial == s_pl.serial : s_poseSerial == 0;
+}
+static void plPose(int frameInt) {
+    evalPlayerPose(frameInt);
+    s_poseRes = plModel();
+    s_poseAnim = s_pl.jntAnim;
+    s_poseFrame = frameInt;
+    s_poseSerial = plBlending() ? s_pl.serial : 0;
+}
+static void plVisibility() {
+    const int visFrameInt = s_pl.visFrame >> 12;
+    if (s_visCacheRes == plModel() && s_visCacheAnim == s_pl.visAnim && s_visCacheFrame == visFrameInt) return;
+    if (s_pl.curRes == 0 && s_pl.visAnim >= 0) evalVisibility(s_pl.visAnim, visFrameInt);
+    else { memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj); s_useVisBits = true; }
+    s_visCacheRes = plModel();
+    s_visCacheAnim = s_pl.visAnim;
+    s_visCacheFrame = visFrameInt;
+}
+
+/* Where pm1PlayerDraw's last packets are: a battle's second view repeats them (pm1PlayerRepeat). */
+static Pm1Drawn s_lastDraw;
+Pm1Drawn pm1PlayerLast() { return s_lastDraw; }
+bool pm1PlayerRepeat(const Pm1Drawn &d, int32_t camDx, int32_t camDy) {
+    /* whole packets off the screen were dropped: only a model that was well inside it can be repeated */
+    constexpr int kR = 64;
+    const int x = d.sx + 160, y = d.sy + 120;
+    if (d.to <= d.from || x < kR || x > 319 - kR || y < kR || y > 239 - kR) return false;
+    return chainReplay(d.from, d.to, 160, 860, (int)camDx, (int)camDy);
+}
+
 void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
+    s_lastDraw = {};
+    plFor(p);
     if (!s_pl.ok || !p || (p->disp_flags & 0x20)) return;
-    pm1Select((unsigned)s_pl.curRes);
+    pm1Select((unsigned)plModel());
 
     /* Exact dcp_model_matrix() rotation order (row-vector):
      * R = RotY((disp_flags & 1) ? 0xC000 : 0x4000) * RotX(-rot2<<8) * RotY(-rot3<<8) * RotZ(-(angle+grav_rot)<<8) */
@@ -1190,28 +1271,16 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
                             ((uint32_t)(uint8_t)p->rot3 << 8) |
                             (uint32_t)rz;
     bool useCachedGte = false;
-    if (!plBlending() && s_gteCacheValid && s_poseRes == s_pl.curRes && s_poseAnim == s_pl.jntAnim &&
-        s_poseFrame == frameInt && s_gteCacheRot == rotKey) {
+    const bool posed = plPoseCached(frameInt);
+    if (posed && s_gteCacheValid && s_gteCacheRot == rotKey) {
         useCachedGte = true;
     } else {
-        if (plBlending() || s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
-            evalPlayerPose(frameInt);
-            s_poseRes = s_pl.curRes;
-            s_poseAnim = s_pl.jntAnim;
-            s_poseFrame = frameInt;
-        }
+        if (!posed) plPose(frameInt);
         buildPalette(r);
         s_gteCacheRot = rotKey;
         s_gteCacheValid = true;
     }
-    const int visFrameInt = s_pl.visFrame >> 12;
-    if (s_visCacheRes != s_pl.curRes || s_visCacheAnim != s_pl.visAnim || s_visCacheFrame != visFrameInt) {
-        if (s_pl.curRes == 0 && s_pl.visAnim >= 0) evalVisibility(s_pl.visAnim, visFrameInt);
-        else { memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj); s_useVisBits = true; }
-        s_visCacheRes = s_pl.curRes;
-        s_visCacheAnim = s_pl.visAnim;
-        s_visCacheFrame = visFrameInt;
-    }
+    plVisibility();
 
     /* Exact PM_OFS_Y = -16 DS px rotated by R (dcp_model.c finish):
      * World (Y up): out_x = tx + (-16)*r[3], out_y = ty + (-16)*r[4].
@@ -1226,7 +1295,9 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
     const int zShift = (s_h.shift > 9) ? (int)(s_h.shift - 9) : 0;
     const int effShift = (int)s_h.shift - zShift;
     const int32_t cz = (int32_t)(((uint32_t)kStageZMilli << effShift) / 1000u);
+    const uint32_t from = chainUsed();
     emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr, useCachedGte);
+    s_lastDraw = {from, chainUsed(), (int16_t)sx, (int16_t)sy};
 }
 
 /* The posed player (s_world + visibility ready) through a camera: model = v * S(scaleQ12) * rot + trans (Q12 DS px,
@@ -1375,27 +1446,16 @@ constexpr unsigned kSubOtNodes = 701; /* limb buckets 160..860 */
 
 static void posePlayerCurrent() {
     const int frameInt = s_pl.jntFrame >> 12;
-    if (plBlending() || s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
-        evalPlayerPose(frameInt);
-        s_poseRes = s_pl.curRes;
-        s_poseAnim = s_pl.jntAnim;
-        s_poseFrame = frameInt;
-    }
-    const int visFrameInt = s_pl.visFrame >> 12;
-    if (s_visCacheRes != s_pl.curRes || s_visCacheAnim != s_pl.visAnim || s_visCacheFrame != visFrameInt) {
-        if (s_pl.curRes == 0 && s_pl.visAnim >= 0) evalVisibility(s_pl.visAnim, visFrameInt);
-        else { memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj); s_useVisBits = true; }
-        s_visCacheRes = s_pl.curRes;
-        s_visCacheAnim = s_pl.visAnim;
-        s_visCacheFrame = visFrameInt;
-    }
+    if (!plPoseCached(frameInt)) plPose(frameInt);
+    plVisibility();
     s_gteCacheValid = false;
 }
 
 void pm1PlayerDrawTitleCard(const DcPlayer *p, const int32_t eye[3], const int32_t at[3], int32_t mx, int32_t my,
                             int zoom, int32_t lightQ12, int bucket) {
-    if (!p || !s_pl.ok || s_pl.curRes >= (int)s_nmodels) return;
-    s_h = s_models[s_pl.curRes];
+    plFor(p);
+    if (!p || !s_pl.ok || plModel() >= (int)s_nmodels) return;
+    s_h = s_models[plModel()];
     posePlayerCurrent();
     /* dcp_model_titlecard_view: RotY(facing) * RotX(-rot2) * RotY(-rot3) * RotZ(-grav_rot), no ground angle */
     int32_t rot[9], t[9];
@@ -1469,25 +1529,13 @@ void pm1PlayerDrawResults(const int32_t pos[3], int32_t scaleQ12, uint16_t rotY,
 void pm1PlayerDrawBoss(const DcPlayer *p) {
 #if SR_MODEL_BENCH
     if (!p || !s_pl.ok || (p->disp_flags & 0x20)) return;
-    if (s_pl.curRes >= (int)s_nmodels) return;
-    s_h = s_models[s_pl.curRes];
+    if (plModel() >= (int)s_nmodels) return;
+    s_h = s_models[plModel()];
 
     /* Evaluate joint pose & visibility (reusing pose/vis caches!) */
     const int frameInt = s_pl.jntFrame >> 12;
-    if (plBlending() || s_poseRes != s_pl.curRes || s_poseAnim != s_pl.jntAnim || s_poseFrame != frameInt) {
-        evalPlayerPose(frameInt);
-        s_poseRes = s_pl.curRes;
-        s_poseAnim = s_pl.jntAnim;
-        s_poseFrame = frameInt;
-    }
-    const int visFrameInt = s_pl.visFrame >> 12;
-    if (s_visCacheRes != s_pl.curRes || s_visCacheAnim != s_pl.visAnim || s_visCacheFrame != visFrameInt) {
-        if (s_pl.curRes == 0 && s_pl.visAnim >= 0) evalVisibility(s_pl.visAnim, visFrameInt);
-        else { memset(s_visBits, 1, s_h.nj > 64 ? 64 : s_h.nj); s_useVisBits = true; }
-        s_visCacheRes = s_pl.curRes;
-        s_visCacheAnim = s_pl.visAnim;
-        s_visCacheFrame = visFrameInt;
-    }
+    if (!plPoseCached(frameInt)) plPose(frameInt);
+    plVisibility();
     s_gteCacheValid = false;
 
     /* Build world model matrix M12 (row vectors, Q12 DS pixel units), 1:1 with Dreamcast main.c:337-353. */
@@ -2201,8 +2249,13 @@ static void emitEffectModel(int screenX, int screenY, int hFocal, int zShift, in
     }
 }
 
-void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY) {
-    if (!s_pl.ok || s_nmodels < 3) return;
+/* The magnet shield's layers turn once a frame: `advance` on the first view that draws the player. */
+struct MagnetSpin { uint16_t a, b, c; uint32_t frame; };
+static MagnetSpin s_magSpin[2];
+static void drawMagnet(const DcPlayer *p, int32_t camX, int32_t camY, bool advance);
+
+void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY, const DcPlayer *p2, bool advance) {
+    if (!s_plv[0].ok || s_nmodels < 3) return;
 
     /* 1. Active ObjModelView instances from Dreamcast objects (Barrier + all 9 3D stage gimmicks). */
     const int n = objects_model_count();
@@ -2221,7 +2274,7 @@ void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY) {
 
             const int sx = (int)((v.x >> 8) - camX - 160);
             const int sy = (int)((v.y >> 8) - camY - 120);
-            if (sx < -224 || sx > 224 || sy < -184 || sy > 184) continue;
+            if (sx < -224 || sx > 224 || sy < -184 || sy > g_srViewH - 56) continue;
 
             int32_t ident[9] = {4096, 0, 0, 0, 4096, 0, 0, 0, 4096};
             const int32_t *rot = v.mtx ? v.mtx : ident;
@@ -2275,51 +2328,57 @@ void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY) {
         for (int rep = 0; rep < reps; rep++) {
             const int sx = (int)((v.x >> 8) - camX - 160);
             const int sy = (int)(((v.y + rep * v.rep_dy) >> 8) - camY - 120);
-            if (sx < -280 || sx > 280 || sy < -240 || sy > 240) continue;
+            if (sx < -280 || sx > 280 || sy < -240 || sy > g_srViewH) continue;
             emitGmkModel((unsigned)mIdx, sx, sy, kStageH, zShift, cz, scaledM, visMask, matMask);
         }
     }
 
-    /* 2. Magnet shield (p->pf & 0x20000000, item box kind 7): 1:1 Magnet_State_Main.c 3-layer rotation. */
+    drawMagnet(p, camX, camY, advance);
+    if (p2) drawMagnet(p2, camX, camY, advance);
+}
+
+/* 2. Magnet shield (p->pf & 0x20000000, item box kind 7): 1:1 Magnet_State_Main.c 3-layer rotation. */
+static void drawMagnet(const DcPlayer *p, int32_t camX, int32_t camY, bool advance) {
     if (p && (p->pf & 0x20000000u) && !(p->disp_flags & 0x20u) && s_nmodels >= 4) {
-        static uint16_t s_magA = 0, s_magB = 0, s_magC = 0;
-        static uint32_t s_magFrame = 0;
-        if ((s_magFrame & 7u) == 0) {
-            s_magA = (uint16_t)(s_magA + 0x2aaau);
-            s_magB = (uint16_t)(s_magB * 0x41c6u + 0x3039u);
+        MagnetSpin &mg = s_magSpin[p == s_plv[1].who ? 1 : 0];
+        if (advance) {
+            if ((mg.frame & 7u) == 0) {
+                mg.a = (uint16_t)(mg.a + 0x2aaau);
+                mg.b = (uint16_t)(mg.b * 0x41c6u + 0x3039u);
+            }
+            mg.c = (uint16_t)((mg.c + 0x600u) & 0x7fffu);
+            mg.frame++;
         }
-        s_magC = (uint16_t)((s_magC + 0x600u) & 0x7fffu);
-        s_magFrame++;
 
         const int sx = (int)((p->x >> 8) - camX - 160);
         const int sy = (int)((p->y >> 8) - camY - 120);
-        if (sx >= -224 && sx <= 224 && sy >= -184 && sy <= 184) {
+        if (sx >= -224 && sx <= 224 && sy >= -184 && sy <= g_srViewH - 56) {
             pm1Select(3);
             const int zShift = (s_h.shift > 9) ? (int)(s_h.shift - 9) : 0;
             const int effShift = (int)s_h.shift - zShift;
             const int32_t cz = (int32_t)(((uint32_t)kStageZMilli << effShift) / 1000u);
 
             int32_t r[9], ry[9], rz[9];
-            /* Group 1 (vis 2, 3, 4): RotZ(s_magA) */
+            /* Group 1 (vis 2, 3, 4): RotZ(mg.a) */
             {
-                const int32_t s = dcp_sin(s_magA), c = dcp_cos(s_magA);
+                const int32_t s = dcp_sin(mg.a), c = dcp_cos(mg.a);
                 r[0] = c; r[1] = s; r[2] = 0;
                 r[3] = -s; r[4] = c; r[5] = 0;
                 r[6] = 0; r[7] = 0; r[8] = 4096;
                 emitEffectModel(sx, sy, kStageH, zShift, cz, r, (1u << 2) | (1u << 3) | (1u << 4));
             }
-            /* Group 2 (vis 1): RotZ(s_magB) */
+            /* Group 2 (vis 1): RotZ(mg.b) */
             {
-                const int32_t s = dcp_sin(s_magB), c = dcp_cos(s_magB);
+                const int32_t s = dcp_sin(mg.b), c = dcp_cos(mg.b);
                 r[0] = c; r[1] = s; r[2] = 0;
                 r[3] = -s; r[4] = c; r[5] = 0;
                 r[6] = 0; r[7] = 0; r[8] = 4096;
                 emitEffectModel(sx, sy, kStageH, zShift, cz, r, (1u << 1));
             }
-            /* Group 3 (vis 5, 6): RotY(-s_magC) * RotZ(-22.5 deg) */
+            /* Group 3 (vis 5, 6): RotY(-mg.c) * RotZ(-22.5 deg) */
             {
-                const int32_t sy_ = dcp_sin((uint16_t)(-(int32_t)s_magC));
-                const int32_t cy_ = dcp_cos((uint16_t)(-(int32_t)s_magC));
+                const int32_t sy_ = dcp_sin((uint16_t)(-(int32_t)mg.c));
+                const int32_t cy_ = dcp_cos((uint16_t)(-(int32_t)mg.c));
                 ry[0] = cy_; ry[1] = 0; ry[2] = -sy_;
                 ry[3] = 0;   ry[4] = 4096; ry[5] = 0;
                 ry[6] = sy_; ry[7] = 0; ry[8] = cy_;
@@ -2335,7 +2394,7 @@ void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY) {
 #else
 bool pm1LoadGmkFromCd(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t *) { return false; }
 void pm1ClearGmk() {}
-void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t) {}
+void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t, const DcPlayer *, bool) {}
 #endif
 
 #else
@@ -2350,7 +2409,7 @@ void pm1GetPlayerDani(const uint8_t **out, uint32_t *outSz) { if (out) *out = nu
 void pm1GetPlayerDvis(const uint8_t **out, uint32_t *outSz) { if (out) *out = nullptr; if (outSz) *outSz = 0; }
 bool pm1LoadGmkFromCd(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t *) { return false; }
 void pm1ClearGmk() {}
-void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t) {}
+void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t, const DcPlayer *, bool) {}
 __attribute__((section(".text.menusovl"))) bool pm1MenuAttach() { return false; }
 int pm1MenuAnimFrames(int, int) { return 0; }
 void pm1MenuDrawOrtho(const Pm1MenuDesc &) {}

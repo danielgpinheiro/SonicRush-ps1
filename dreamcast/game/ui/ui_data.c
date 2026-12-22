@@ -339,6 +339,14 @@ const UiImage *UiSpr_Image(const UiSpr *s, int *index) {
 #endif
 static UiQuad s_quads[UI_MAX_QUADS];
 static int s_nquads;
+#ifdef SRUSH_PS1
+/* a UI step whose picture is not drawn (two ticks a picture in Battle Play): the modules advance, no quad is made */
+static int s_ui_dry;
+void ui_set_dry(int on) { s_ui_dry = on; }
+#define UI_DRY_RETURN if (s_ui_dry) return
+#else
+#define UI_DRY_RETURN
+#endif
 #ifdef __mips__
 /* PS1 320x240 native: HUD at 1x crisp DS pixels inside 4:3 safe area (16,12)..(304,228),
  * screen-space art at 1.25x (320/256 = 5/4 = Q8 320), world-space popups at 1x (Q8 256). */
@@ -449,6 +457,7 @@ static int s_swap_res = -1, s_swap_pal, s_swap_var;
 void ui_pal_swap(int res, int pal, int variant) { s_swap_res = res; s_swap_pal = pal; s_swap_var = variant; }
 
 void ui_emit(const UiSpr *s, int space, s32 scale_x, s32 scale_y, int flip, u32 argb, int variant) {
+    UI_DRY_RETURN;
     int idx;
     const UiImage *im = UiSpr_Image(s, &idx);
     UiQuad *q;
@@ -482,6 +491,7 @@ void ui_emit(const UiSpr *s, int space, s32 scale_x, s32 scale_y, int flip, u32 
 }
 
 void ui_emit_flat(int space, ui_f x, ui_f y, ui_f w, ui_f h, u32 argb) {
+    UI_DRY_RETURN;
     UiQuad *q;
     s32 px, py, kq8;
     if (s_nquads >= UI_MAX_QUADS) return;
@@ -498,6 +508,7 @@ void ui_emit_flat(int space, ui_f x, ui_f y, ui_f w, ui_f h, u32 argb) {
 
 static void emit_clipped(int tex, int image, int space, s32 x, s32 y, s32 w, s32 h, s32 u0, s32 v0,
                          s32 uw, s32 vh, s32 cx0, s32 cy0, s32 cx1, s32 cy1, u32 argb) {
+    UI_DRY_RETURN;
     UiQuad *q;
     s32 l = x, t = y, r = x + w, b = y + h, px, py, kq8, px1, py1;
     if (w <= 0 || h <= 0) return;

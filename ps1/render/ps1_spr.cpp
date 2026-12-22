@@ -108,7 +108,7 @@ const SprResRec *findRes(const char *id) {
 /* Emit a textured quad (POLY_FT4, supports arbitrary H/V flip, scale, semi-transparency, color mod). */
 void emitQuadFT4(int otZ, int x0, int y0, int x1, int y1, unsigned pg, unsigned cl,
                  uint32_t u0, uint32_t v0, uint32_t u1, uint32_t v1, uint32_t bgr, bool semi, unsigned abr = 0) {
-    if (x1 <= 0 || x0 >= 320 || y1 <= 0 || y0 >= 240) return;
+    if (x1 <= 0 || x0 >= 320 || y1 <= 0 || y0 >= g_srViewH) return;
     if (otZ < 1) otZ = 1;
     else if (otZ > 1020) otZ = 1020;
     uint32_t *p = chainPrim(9, otZ);
@@ -128,7 +128,7 @@ void emitQuadFT4Free(int otZ, const int xs[4], const int ys[4], unsigned pg, uns
     if ((xs[0] < 0 && xs[1] < 0 && xs[2] < 0 && xs[3] < 0) ||
         (xs[0] >= 320 && xs[1] >= 320 && xs[2] >= 320 && xs[3] >= 320) ||
         (ys[0] < 0 && ys[1] < 0 && ys[2] < 0 && ys[3] < 0) ||
-        (ys[0] >= 240 && ys[1] >= 240 && ys[2] >= 240 && ys[3] >= 240))
+        (ys[0] >= g_srViewH && ys[1] >= g_srViewH && ys[2] >= g_srViewH && ys[3] >= g_srViewH))
         return;
     if (otZ < 1) otZ = 1;
     else if (otZ > 1020) otZ = 1020;
@@ -148,7 +148,7 @@ void emitQuadFT4Free(int otZ, const int xs[4], const int ys[4], unsigned pg, uns
 /* abr: the PS1 blend of a semi-transparent tile (0 B/2+F/2, 1 B+F, 2 B-F, 3 B+F/4), set by its own E1 word (a flat
  * rectangle takes the draw mode's ABR; the page base stays the BG char page the stage's tiles use). */
 void emitTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi, unsigned abr = 0) {
-    if (w <= 0 || h <= 0 || x + w <= 0 || x >= 320 || y + h <= 0 || y >= 240) return;
+    if (w <= 0 || h <= 0 || x + w <= 0 || x >= 320 || y + h <= 0 || y >= g_srViewH) return;
     if (otZ < 1) otZ = 1;
     else if (otZ > 1020) otZ = 1020;
     uint32_t *p = chainPrim(semi ? 4 : 3, otZ);
@@ -515,7 +515,7 @@ bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint
     return ps1SprBind(resDst, resEnd);
 }
 
-void ps1ObjectsDraw(int32_t camX, int32_t camY) {
+void ps1ObjectsDraw(int32_t camX, int32_t camY, int view) {
     if (!s_ready || !g_obj.hdr) return;
 
     /* 1. All live stage objects, enemies, gimmicks, effects, decorations */
@@ -528,7 +528,8 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
         if (o->has_sprA) drawObjSpr(&o->sprA, o->sprA.x, o->sprA.y, 0, camX, camY, false, tint);
         const bool suppressStandIn = (!g_ps1ModelSprites && o->model != nullptr);
         if (o->has_spr && !suppressStandIn && (is3d || !(o->spr.flags & 0x80000u))) {
-            drawObjSpr(&o->spr, o->spr.x, o->spr.y, 0, camX, camY, is3d, tint);
+            const bool alt = view >= 0 && o->has_vs_alt && !(o->vs_touched & (1 << view));
+            drawObjSpr(alt ? &o->vs_alt : &o->spr, o->spr.x, o->spr.y, 0, camX, camY, is3d, tint);
         }
         for (int i = 0; i < o->n_xspr; i++) {
             const ObjSprite *xs = o->xspr[i];
@@ -548,12 +549,12 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
             }
         }
         if (s_waterSprOk) {
-            spr_process(&s_waterSpr, nullptr, nullptr);
+            if (view <= 0) spr_process(&s_waterSpr, nullptr, nullptr);
             /* DC zonefx water_surface: screen-fixed copies at cam - 0x20 + n * 0x40 over the view, drawn when the line
              * is within 3 px of the view */
             const int32_t wy = (int32_t)g_obj_camera[0].water;
             const int32_t sy = wy - camY;
-            if (sy >= -3 && sy <= 240 + 3) {
+            if (sy >= -3 && sy <= g_srViewH + 3) {
                 for (int32_t x = -0x20; x < 320; x += 0x40)
                     drawObjSprAt(&s_waterSpr, camX + x, wy, 0, camX, camY, false, false);
             }
@@ -561,9 +562,13 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY) {
     }
 
     /* 2. Boost ribbon trail (EffTrail_Draw: semi-transparent colored quads behind Sonic) */
-    ObjTrailQuad tq[24];
-    const int nq = objects_trail_quads(tq, 24); /* DC asks for 24 */
+    ObjTrailQuad tq[48];
+    const int nq = objects_trail_quads(tq, view >= 0 ? 48 : 24); /* DC asks for 24; both players' in a battle */
     for (int i = 0; i < nq; i++) {
+        if (view >= 0) {
+            const int32_t x = (tq[i].x[0] >> 8) - camX, y = (tq[i].y[0] >> 8) - camY;
+            if (x < -128 || x > 448 || y < -128 || y > 368) continue; /* the rival's, elsewhere */
+        }
         const u16 c = tq[i].bgr555;
         uint32_t r = ((c & 0x1fu) * 255u) / 31u;
         uint32_t g = (((c >> 5) & 0x1fu) * 255u) / 31u;
@@ -710,6 +715,11 @@ void ps1SprTileFlat(int otZ, int x, int y, int w, int h, uint32_t bgr, bool semi
 void ps1UiDraw(int screenFlash) {
     if (!s_ready) return;
     ui_draw_tr(); /* runs Dreamcast's exact sort_quads() painter's order! */
+    ps1UiEmit(screenFlash, true);
+}
+
+void ps1UiEmit(int screenFlash, bool bright) {
+    if (!s_ready) return;
     const UiQuad **sorted = nullptr;
     const int n = ui_debug_sorted(&sorted);
     /* Push UI quads in reverse (front-to-back) into OT bucket 20:
@@ -784,7 +794,7 @@ void ps1UiDraw(int screenFlash) {
     }
 
     /* Master brightness fade (white/black overlay during Title Card GO! flash & fades) */
-    ps1SprMasterBright(1, g_ui_bright_main);
+    if (bright) ps1SprMasterBright(1, g_ui_bright_main);
 
     /* Screen flash (OBJ_FX_SCREEN_FLASH: mine / Kuragen bomb white flash fading over 16 frames) */
     if (screenFlash > 0) {

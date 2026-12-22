@@ -41,7 +41,7 @@ ifeq ($(CORE),1)
 SRCS += platform/vcache.cpp game/core.cpp \
         player/dcp_math.c player/dcp_probe.c player/dcp_object.c player/dcp_player.c player/dcp_states.c
 ifeq ($(MODEL_BENCH),1)
-SRCS += render/ps1_spr.cpp game/dc_stubs.c game/mn_resident.c \
+SRCS += game/vs_ps1.cpp vs/vs.c vs/vs_cpu.c render/ps1_spr.cpp game/dc_stubs.c game/mn_resident.c \
         camera/camera.c zonefx/zonefx.c \
         objects/obj_manager.c objects/obj_anim.c objects/obj_colmap.c objects/obj_rect.c \
         objects/obj_ring.c objects/obj_shared.c objects/obj_gimmicks.c objects/obj_leafstorm.c \
@@ -100,7 +100,7 @@ SRCS += audio/spu.cpp audio/snd_out_ps1.cpp audio/xa_music.cpp audio/audio_ps1.c
 endif
 
 ifeq ($(DEBUG_OVERLAY),1)
-SRCS += debug_overlay.cpp
+SRCS += debug_overlay.cpp prof.cpp
 LDFLAGS += -Wl,--wrap=libc_malloc,--wrap=libc_free,--wrap=libc_realloc
 endif
 
@@ -111,5 +111,5 @@ endif
 include $(ROOT)/../SonicRush_nugget/psyqo/psyqo.mk
 
 # Tiny hot inner-loop units compiled at -O2 (placed AFTER psyqo.mk so -O2 overrides -Os without bloating .text)
-player/dcp_probe.o objects/obj_rect.o objects/obj_ring.o render/ps1_spr.o gpu_chain.o: CPPFLAGS += -O2
+render/pm1.o render/stage.o objects/obj_colmap.o ui/ui_data.o player/dcp_probe.o player/dcp_object.o player/dcp_math.o objects/obj_manager.o ui/ui_draw.o objects/obj_rect.o objects/obj_ring.o render/ps1_spr.o gpu_chain.o: CPPFLAGS += -O2
 
