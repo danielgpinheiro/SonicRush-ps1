@@ -839,7 +839,9 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
 #if SR_AUDIO
         ensureAudioInit();
         {
+            sr_heapSpill(1);
             if (sound_load_bank("ze") == 0) s_hasAudio = true;
+            sr_heapSpill(0);
             bgm_set_context("ze");
             sound_hooks_reset_players();
         }
