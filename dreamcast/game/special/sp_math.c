@@ -16,6 +16,24 @@ fx32 FX_Div(fx32 n, fx32 d) {
     s64 q;
     if (d == 0) /* hardware: quotient = -1 or +1 times all ones; never reached by the game */
         return n >= 0 ? (fx32)0x7fffffff : (fx32)0x80000000;
+#ifdef SRUSH_PS1
+    {
+        /* the same with a 32-bit divider when the quotient's 12 + 12 bits of whole part fit: q = whole.fraction */
+        u32 un = n < 0 ? 0u - (u32)n : (u32)n, ud = d < 0 ? 0u - (u32)d : (u32)d, w = un / ud, r = un - w * ud, f = 0, k;
+        if (w < 0x80000u && ud < 0x10000000u) {
+            /* 32 more bits of the quotient, four at a time; only the first 12 and "is the rest at least a half" count */
+            for (k = 0; k < 8; k++) {
+                r <<= 4;
+                f = f << 4 | r / ud;
+                r %= ud;
+            }
+            q = (s64)((u64)w << 32 | f);
+            if ((n ^ d) < 0)
+                q = -q;
+            return (fx32)((q + (1 << 19)) >> 20);
+        }
+    }
+#endif
     q = ((s64)n << 32) / (s64)d;
     return (fx32)((q + (1 << 19)) >> 20);
 }

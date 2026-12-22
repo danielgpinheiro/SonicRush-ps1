@@ -46,7 +46,7 @@ constexpr int kOtSky = 990;
 struct Limb {             /* a limb as the asm loops take it */
     const uint8_t *verts, *faces;
     uint32_t page, clut;
-    int16_t z0, z1, r;    /* its vertices' z range, and how far x and y go */
+    int16_t c[3], e[3];   /* the box around its vertices: centre and half sizes */
     uint8_t nv, nf, pi, cull, vis, visDef, mixed, plain;   /* plain: an opaque textured material */
 };
 struct Mdl {              /* one model of the pack: the handle of sp3d_model_load */
@@ -469,13 +469,17 @@ void *sp3d_model_load(const char *file) {
         b.nv = (uint8_t)(le16(lim + 4) > 64 ? 64 : le16(lim + 4));
         b.nf = (uint8_t)le16(lim + 8);
         b.pi = (uint8_t)le16(lim);
-        b.z0 = 0x7fff; b.z1 = -0x8000; b.r = 0;
+        int lo[3] = {32767, 32767, 32767}, hi[3] = {-32768, -32768, -32768};
         for (unsigned i = 0; i < b.nv; i++) {
             const int16_t *v = reinterpret_cast<const int16_t *>(b.verts + i * kVtx);
-            if (v[2] < b.z0) b.z0 = v[2];
-            if (v[2] > b.z1) b.z1 = v[2];
-            if (iabs(v[0]) > b.r) b.r = (int16_t)iabs(v[0]);
-            if (iabs(v[1]) > b.r) b.r = (int16_t)iabs(v[1]);
+            for (int k = 0; k < 3; k++) {
+                if (v[k] < lo[k]) lo[k] = v[k];
+                if (v[k] > hi[k]) hi[k] = v[k];
+            }
+        }
+        for (int k = 0; k < 3; k++) {
+            b.c[k] = (int16_t)((lo[k] + hi[k]) >> 1);
+            b.e[k] = (int16_t)(((hi[k] - lo[k]) >> 1) + 1);
         }
         const unsigned mf = le16(me + 2), tx = le16(me);
         b.cull = (mf & 0x300) == 0x100 ? 1 : (mf & 0x300) == 0x200 ? 2 : 0;
@@ -582,9 +586,11 @@ __attribute__((optimize("O2"))) void sp3d_pipe(void *mdl, const int32_t world[12
     e.near = 3 << zs;
     e.nearCut = e.near - (e.near >> 2);
     s_dz[0] = (int16_t)(g[3] & 0xffff); s_dz[1] = (int16_t)(g[3] >> 16); s_dz[2] = (int16_t)g[4]; s_dz[3] = (int32_t)g[7];
+    const int dx[4] = {(int16_t)(g[0] & 0xffff), (int16_t)(g[0] >> 16), (int16_t)(g[1] & 0xffff), (int32_t)g[5]},
+              dy[4] = {(int16_t)(g[1] >> 16), (int16_t)(g[2] & 0xffff), (int16_t)(g[2] >> 16), (int32_t)g[6]};
     e.zs = zs;
     e.bias = 18 * 8;
-    const int wholeZ = kWholeZ << zs, splitZ = 90 << zs, farZ = 1500 << zs;
+    const int wholeZ = kWholeZ << zs, splitZ = kWholeZ << zs, farZ = 1500 << zs;
     for (unsigned l = 0; l < nl; l++, lim += 16) {
         const uint8_t *v0 = vtx + le16(lim + 2) * kVtx, *f0 = fac + le16(lim + 6) * 8;
         const unsigned nv = le16(lim + 4), nf = le16(lim + 8);
@@ -595,10 +601,19 @@ __attribute__((optimize("O2"))) void sp3d_pipe(void *mdl, const int32_t world[12
         e.cull = cull;
         /* its depths, from its extents: a far limb goes to the asm loop as it is */
         const Limb &lb = m->limbs[l];
-        const int za = (lb.z0 * s_dz[2] >> 12) + s_dz[3], zb = (lb.z1 * s_dz[2] >> 12) + s_dz[3],
-                  side = lb.r * (iabs(s_dz[0]) + iabs(s_dz[1])) >> 12;
-        const int zmin = (za < zb ? za : zb) - side, zmax = (za > zb ? za : zb) + side;
+        const int zc = ((lb.c[0] * s_dz[0] + lb.c[1] * s_dz[1] + lb.c[2] * s_dz[2]) >> 12) + s_dz[3],
+                  zh = ((lb.e[0] * iabs(s_dz[0]) + lb.e[1] * iabs(s_dz[1]) + lb.e[2] * iabs(s_dz[2])) >> 12) + 1;
+        const int zmin = zc - zh, zmax = zc + zh;
         if (zmax < e.near || zmin > farZ) continue;
+        /* all of it beside, above or below the screen: |x| H > 160 z for its nearest point at its farthest depth */
+        {
+            const int xc = ((lb.c[0] * dx[0] + lb.c[1] * dx[1] + lb.c[2] * dx[2]) >> 12) + dx[3],
+                      xh = ((lb.e[0] * iabs(dx[0]) + lb.e[1] * iabs(dx[1]) + lb.e[2] * iabs(dx[2])) >> 12) + 1;
+            if ((iabs(xc) - xh) * s_h > zmax * 164) continue;
+            const int yc = ((lb.c[0] * dy[0] + lb.c[1] * dy[1] + lb.c[2] * dy[2]) >> 12) + dy[3],
+                      yh = ((lb.e[0] * iabs(dy[0]) + lb.e[1] * iabs(dy[1]) + lb.e[2] * iabs(dy[2])) >> 12) + 1;
+            if ((iabs(yc) - yh) * s_h > zmax * 124) continue;
+        }
         if (zmin >= splitZ) {
             ChainFast cf;
             chainFastBegin(cf);
@@ -682,18 +697,9 @@ __attribute__((optimize("O2"))) void sp3d_pipe(void *mdl, const int32_t world[12
                 p[8] = (uint32_t)d.sxy; p[9] = le16(td);
                 continue;
             }
-            const int16_t *ma = reinterpret_cast<const int16_t *>(v0 + i0 * kVtx), *mb = reinterpret_cast<const int16_t *>(v0 + i1 * kVtx),
-                          *mc = reinterpret_cast<const int16_t *>(v0 + i2 * kVtx);
-            /* which pair of edges runs along the pipe (the model's z) */
-            if (iabs(ma[2] - mc[2]) >= iabs(ma[2] - mb[2])) {
-                const EdgeBuf &el = edge(i0, i2);
-                emitStrip(el, edge(i1, i3), e, cf);
-            } else {
-                Emit e2 = e;
-                e2.cull = e.cull ? 3u - e.cull : 0;   /* 0-2 across 1-3: turned over */
-                const EdgeBuf &el = edge(i0, i1);
-                emitStrip(el, edge(i2, i3), e2, cf);
-            }
+            /* its edges 0-2 and 1-3 run along the pipe (pack_special.py) */
+            const EdgeBuf &el = edge(i0, i2);
+            emitStrip(el, edge(i1, i3), e, cf);
         }
         chainFastEnd(cf);
     }
@@ -956,9 +962,8 @@ __attribute__((optimize("O2"))) void sp3d_model(void *mdl, const Sp3dAnim &jnt, 
 __attribute__((optimize("O2"))) void sp3d_sprite(const Sp3dSprite &im, const int32_t world[12], bool facing, int32_t kx,
                                                  int32_t ky, bool hflip) {
     int32_t t[3];
-    for (int c = 0; c < 3; c++)
-        t[c] = (int32_t)(((int64_t)world[9] * s_view[c] + (int64_t)world[10] * s_view[3 + c] +
-                          (int64_t)world[11] * s_view[6 + c]) >> 12) + s_view[9 + c];
+    vecMul(t, world + 9, s_view);
+    for (int c = 0; c < 3; c++) t[c] += s_view[9 + c];
     const int32_t z = -t[2];
     if (z < 3 * 4096 || z > 1500 * 4096) return;
     const int ox = hflip ? im.w - im.ox : im.ox;
@@ -976,15 +981,24 @@ __attribute__((optimize("O2"))) void sp3d_sprite(const Sp3dSprite &im, const int
         y[0] = y[1] = (int16_t)((u + 8) >> 4);
         y[2] = y[3] = (int16_t)((d + 8) >> 4);
     } else {
-        int32_t mv[12];
-        mul43(mv, world, s_view);
-        const int32_t cx[2] = {-ox, im.w - ox}, cy[2] = {im.oy, im.oy - im.h};
+        /* its corners: the first one and the steps along its two sides, Q12 (its sides' vectors are under 16 units) */
+        int32_t a[3], b[3], p[3];
+        vecMul(a, world, s_view);
+        vecMul(b, world + 3, s_view);
+        const int32_t ax = -ox, by = im.oy;
+        for (int c = 0; c < 3; c++) p[c] = t[c] + a[c] * ax + b[c] * by;
+        const int32_t wx = a[0] * im.w, wy = a[1] * im.w, wz = a[2] * im.w, hx = b[0] * im.h, hy = b[1] * im.h, hz = b[2] * im.h;
+        int32_t inv = 0, was = 0;
         for (int i = 0; i < 4; i++) {
-            const int32_t a = cx[i & 1], b = cy[i >> 1];
-            const int32_t ez = -(a * mv[2] + b * mv[5] + mv[11]) >> 4;
+            const int32_t X = p[0] + (i & 1 ? wx : 0) - (i & 2 ? hx : 0), Y = p[1] + (i & 1 ? wy : 0) - (i & 2 ? hy : 0),
+                          ez = -(p[2] + (i & 1 ? wz : 0) - (i & 2 ? hz : 0)) >> 4;
             if (ez < 3 * 256) return;
-            x[i] = (int16_t)(160 + (int32_t)((int64_t)(a * mv[0] + b * mv[3] + mv[9]) * s_h / ez >> 4));
-            y[i] = (int16_t)(120 - (int32_t)((int64_t)(a * mv[1] + b * mv[4] + mv[10]) * s_h / ez >> 4));
+            if (ez != was) {   /* nearly always all four at the same depth */
+                inv = (int32_t)(((uint32_t)s_h << 20) / (uint32_t)ez);
+                was = ez;
+            }
+            x[i] = (int16_t)(160 + (((int32_t)((int64_t)X * inv >> 20) + 8) >> 4));
+            y[i] = (int16_t)(120 - (((int32_t)((int64_t)Y * inv >> 20) + 8) >> 4));
         }
     }
     int x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];

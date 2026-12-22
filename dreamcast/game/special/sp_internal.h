@@ -667,6 +667,15 @@ SpObj *SpecialStageGimmick_FindAttackTarget(SpObj *a, SpObjList *list);
 void SpecialStageGimmick_SpawnTrickReward(SpObjList **a, s32 x, s32 y, s32 z);
 SpObj *SpecialStageGimmick_SpawnActObjAt(void *parent, s32 type, u16 ang, s32 y, s32 z);
 void SpecialStageGimmick_CalcPipeMatrix(MtxFx43 *m, s32 mode, s32 flag, s32 force, u32 ang, s32 y, s32 z);
+/* MTX_MultVec43 for a run of points through the same few matrices (they do not change during the run): the PS1 keeps
+ * the last one in the GTE. sp_gte_run() starts a run */
+#ifdef SP_PS1
+void sp_gte_run(void);
+void sp_mult_run(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d);
+#else
+#define sp_gte_run() ((void)0)
+#define sp_mult_run MTX_MultVec43
+#endif
 void SpecialStageGimmick_CalcPipePlace(VecFx32 *o, s32 mode, s32 flag, s32 force, u32 ang, s32 y, s32 z);
 BOOL SpecialStageGimmick_Unk_ov001_02310144(SpObj *p);
 void SpecialStageGimmick_Unk_ov001_02312dc8(SpObj *p, SpObj *v);

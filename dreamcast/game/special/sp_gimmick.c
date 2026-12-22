@@ -183,8 +183,15 @@ void SpecialStageObjList_Free(SpObjList *g, SpObj *n) {
 
 void SpecialStageObjList_Update(SpObjList *g) {
     SpObj *o, *r, *nx;
+    u32 any = 0;
+    sp_gte_run();
     for (o = g->head.next; o != &g->tail; o = o->next)
         SpecialStage_UpdateObject(g, o);
+    /* the two passes below only act on destroyed objects and on objects with a link */
+    for (o = g->head.next; o != &g->tail; o = o->next)
+        any |= (o->unk60 & 1) | (o->unk64 & 0x22);
+    if (!any)
+        return;
     for (o = g->head.next; o != &g->tail; o = nx) {
         int freed = 0;
         nx = o->next;
@@ -211,7 +218,7 @@ BOOL SpecialStageObjList_IsCulled(SpObj *p) {
         return TRUE;
     if (p->pos.x > 0x64000 || p->pos.x < -0x64000)
         return TRUE;
-    MTX_MultVec43(&p->pos, &g_sp_view, &out);
+    sp_mult_run(&p->pos, &g_sp_view, &out);
 #ifdef SRUSH_PS1
     (void)sx;
     (void)sy;
@@ -231,6 +238,11 @@ BOOL SpecialStageObjList_IsCulled(SpObj *p) {
 static void set_rot(MtxFx33 *rot, const SpObj *e) {
     MtxFx33 a, b, c;
     s32 idx;
+    idx = (s32)(((e->unk64 & 0x2000) ? e->unk16 : e->unk14) & 0xffff) >> 4;
+    if (!((e->unk12 | e->unk10) & 0xfff0)) {   /* the two others are the unit matrix */
+        MTX_RotZ33_(rot, SIN_IDX(idx), COS_IDX(idx));
+        return;
+    }
     idx = (s32)(e->unk12 & 0xffff) >> 4;
     MTX_RotY33_(&a, SIN_IDX(idx), COS_IDX(idx));
     idx = (s32)(e->unk10 & 0xffff) >> 4;
@@ -244,10 +256,9 @@ static void set_rot(MtxFx33 *rot, const SpObj *e) {
 void SpecialStageObjList_Draw(SpObjList *p) {
     SpObj *e;
     s32 idx;
+    sp_gte_run();
     for (e = p->head.next; e != &p->tail; e = e->next) {
-        if (e->unk60 & 1)
-            continue;
-        if (e->unk60 & 4)
+        if (e->unk60 & 5)
             continue;
         if (SpecialStageObjList_IsCulled(e) == 1)
             continue;
@@ -1088,7 +1099,7 @@ void SpecialStage_UpdateObject(SpObjList *c, SpObj *w) {
             }
         }
         /* the origin through (the pipe matrix * the segment's) = the pipe matrix's translation through the segment's */
-        MTX_MultVec43(&w->pm_at, &((SpSeg *)w->unk78)->mtx, &w->pos);
+        sp_mult_run(&w->pm_at, &((SpSeg *)w->unk78)->mtx, &w->pos);
     } else {
         u16 a = (u16)(w->unk16 - 0x4000);
         w->pos.x = FX_Mul(COS(a), 0x1e000);

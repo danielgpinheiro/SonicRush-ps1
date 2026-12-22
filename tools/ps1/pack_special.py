@@ -17,6 +17,7 @@ Members (ps1/render/sp_ps1.cpp reads them):
                                tables, see place()); then the 64 x 256 VRAM pages and the CLUT rows
     special/spdata.bin, special/ss/*    as the Dreamcast port has them
 """
+import math
 import struct
 import subprocess
 import sys
@@ -104,6 +105,24 @@ def spnm(files: list[str]) -> bytes:
     return struct.pack("<I", len(files)) + bytes(head) + bytes(body)
 
 
+def pipe_order(name: str):
+    """(how far along the half-pipe a point is, in units; the point d units further) of a pipe piece, or None: the
+    curves turn about the model's origin, 191 units away."""
+    if name not in PIPE:
+        return None
+    if any(k in name for k in ("_left_", "_right_", "_up_", "_down_")):
+        k = 0 if "_left_" in name or "_right_" in name else 1
+        side = 1 if "_left_" in name or "_down_" in name else -1   # the sign of its x or y
+
+        def further(p, d):
+            r, a = math.hypot(p[k], p[2]), math.atan2(-p[2], abs(p[k])) + d / 191
+            q = list(p)
+            q[k], q[2] = side * r * math.cos(a), -r * math.sin(a)
+            return q
+        return lambda p: 191 * math.atan2(-p[2], abs(p[k])), further
+    return lambda p: -p[2], lambda p, d: [p[0], p[1], p[2] - d]
+
+
 def stage_pack(n: int, out: Path) -> None:
     sky = f"mod__ss_map_sky{n:02d}__ss_map_sky{n:02d}.dcm"
     eme = f"mod__ss_eme{n:02d}__ss_eme{n:02d}.dcm"
@@ -111,7 +130,7 @@ def stage_pack(n: int, out: Path) -> None:
     files += [p.name for p in sorted((SP / "models").glob("narc__ss_*.dc[av]"))]
     pack_boss.build_boss_pak("cs", out, stride=2, files=files, models_dir=SP / "models",
                              anim_opts={"compact": True}, extra=[("SPMA", spma(sky)), ("SPNM", spnm([eme]))],
-                             subdivide=False)
+                             subdivide=False, face_order=pipe_order)
 
 
 # ------------------------------------------------------------------ 2D

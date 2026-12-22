@@ -112,5 +112,5 @@ endif
 include $(ROOT)/../SonicRush_nugget/psyqo/psyqo.mk
 
 # Tiny hot inner-loop units compiled at -O2 (placed AFTER psyqo.mk so -O2 overrides -Os without bloating .text)
-render/pm1.o render/stage.o objects/obj_colmap.o ui/ui_data.o player/dcp_probe.o player/dcp_object.o player/dcp_math.o objects/obj_manager.o ui/ui_draw.o objects/obj_rect.o objects/obj_ring.o render/ps1_spr.o gpu_chain.o render/sp3d_ps1.o render/sp_ps1.o special/sp_math.o special/sp_map.o: CPPFLAGS += -O2
+render/pm1.o render/stage.o objects/obj_colmap.o ui/ui_data.o player/dcp_probe.o player/dcp_object.o player/dcp_math.o objects/obj_manager.o ui/ui_draw.o objects/obj_rect.o objects/obj_ring.o render/ps1_spr.o gpu_chain.o render/sp3d_ps1.o render/sp_ps1.o special/sp_math.o special/sp_map.o special/sp_gimmick.o special/sp_player.o special/sp_camera.o special/sp_core.o special/sp_model.o special/sp_sprite.o: CPPFLAGS += -O2
 

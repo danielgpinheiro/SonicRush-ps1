@@ -396,6 +396,54 @@ BOSS_STAGE_IDS = {
 }
 
 
+def _limbs_along(raw_limbs, raw_verts, raw_faces, order, scale: float):
+    """Limbs of neighbouring faces: the faces sorted by how far along the model they are, then filled into limbs of up to
+    64 vertices and 85 units, so that a limb covers a short stretch of a long model (one material, palette and flag set at a time).
+    order = (along(p), further(p, d)). Every quad's edges 0-2 and 1-3 run along the model (the renderer cuts those), and
+    the model's far end reaches one unit into the next piece: no gap between them from the rounding of two matrices."""
+    along, further = order
+    end = max(along([c / scale for c in struct.unpack_from("<hhh", v, 0)]) for v in raw_verts)
+    groups: dict[tuple, list] = {}
+    for lb in raw_limbs:
+        l_pi, l_fv, l_nv, l_ff, l_nf, l_mat, l_vis, l_visdef, l_fl, l_pad = struct.unpack_from(rcm.LIMB_FMT, lb, 0)
+        assert not l_fl & 1, "one palette matrix a limb"
+        for fi in range(l_ff, l_ff + l_nf):
+            kind, _p1, _p2, *ix = struct.unpack_from("<BBHBBBB", raw_faces[fi], 0)
+            vs = []
+            for k in range(kind):
+                rv = raw_verts[l_fv + ix[k]]
+                vs.append(bytes(rv[:8]) + bytes(6) + bytes(rv[14:16]) + bytes(4))
+            pos = [[c / scale for c in struct.unpack_from("<hhh", v, 0)] for v in vs]
+            at = [along(p) for p in pos]
+            for k in range(kind):
+                if at[k] > end - 0.1:
+                    vs[k] = struct.pack("<hhh", *(round(c * scale) for c in further(pos[k], 1.0))) + vs[k][6:]
+            if kind == 4 and abs(at[0] - at[2]) + abs(at[1] - at[3]) < abs(at[0] - at[1]) + abs(at[2] - at[3]):
+                vs = [vs[2], vs[0], vs[3], vs[1]]   # a quarter turn: the same side stays in front
+            groups.setdefault((l_pi, l_mat, l_vis, l_visdef, l_fl, l_pad), []).append((round(sum(at) / kind, 3), vs))
+    m_limbs: list[bytes] = []
+    m_verts: list[bytes] = []
+    m_faces: list[bytes] = []
+    for (l_pi, l_mat, l_vis, l_visdef, l_fl, l_pad), fl in groups.items():
+        fl.sort(key=lambda f: f[0])
+        batches: list[tuple[dict, list]] = [({}, [])]
+        first = 0.0
+        for a, vs in fl:
+            vmap, fs = batches[-1]
+            if fs and (len(vmap) + len({v for v in vs if v not in vmap}) > 64 or a - first >= 85):
+                batches.append(({}, []))
+                vmap, fs = batches[-1]
+            if not fs:
+                first = a
+            fs.append([vmap.setdefault(v, len(vmap)) for v in vs])
+        for vmap, fs in batches:
+            m_limbs.append(struct.pack(rcm.LIMB_FMT, l_pi, len(m_verts), len(vmap), len(m_faces), len(fs), l_mat, l_vis,
+                                       l_visdef, l_fl, l_pad))
+            m_verts += list(vmap)
+            m_faces += [struct.pack("<BBHBBBB", len(f), 0, 0, *(f + [0])[:4]) for f in fs]
+    return m_limbs, m_verts, m_faces
+
+
 def trim_bossdata(raw: bytes, stage_id: int) -> bytes:
     """Trim bossdata.bin to active stage effs and omit PS1-unused matfiles/effmats (~34 KiB saved)."""
     nchunks = struct.unpack_from("<H", raw, 6)[0]
@@ -520,7 +568,7 @@ def split_assets(files: list[str]) -> tuple[list[str], list[str], list[str]]:
 
 def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[str] | None = None,
                    models_dir: Path | None = None, anim_opts: dict | None = None,
-                   extra: list[tuple[str, bytes]] | None = None, subdivide: bool = True) -> None:
+                   extra: list[tuple[str, bytes]] | None = None, subdivide: bool = True, face_order=None) -> None:
     """boss_key 'cs' with files: a cutscene scene pack (the same runtime sections, no BDAT). P13 (pack_special.py):
     models_dir names another converted set, anim_opts are pack_dani's options, extra sections go before the VRAM tail
     and subdivide=False keeps the skies' faces whole."""
@@ -765,7 +813,11 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
                 active["faces"].append(1)
         flush()
 
-        m_limbs, m_verts, m_faces = _coalesce_limbs(raw_limbs, raw_verts, raw_faces)
+        along = face_order(fname) if face_order else None
+        if along:
+            m_limbs, m_verts, m_faces = _limbs_along(raw_limbs, raw_verts, raw_faces, along, float(scale))
+        else:
+            m_limbs, m_verts, m_faces = _coalesce_limbs(raw_limbs, raw_verts, raw_faces)
 
         joints += m_joints
         palettes += m_pals

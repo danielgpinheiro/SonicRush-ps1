@@ -198,21 +198,27 @@ struct Cmd {
 constexpr int kMaxCmds = 256;
 Cmd s_cmd[kMaxCmds];
 int s_ncmd, s_cmdMax, s_2dMax;
+int s_2dFirst;        /* the first command that is not of the 3D scene: the HUD records after it */
+uint32_t s_kinds;     /* the kinds recorded, bit = kind */
 uint32_t *s_chainBuf;
 constexpr uint32_t kChainWords = 14848u;
 
-Cmd *newCmd(int kind) {
+Cmd *newCmd(int kind, bool all = true) {
     if (s_ncmd >= kMaxCmds) return nullptr;
     Cmd *c = &s_cmd[s_ncmd++];
-    memset(c, 0, sizeof(*c));
+    if (all) memset(c, 0, sizeof(*c));
+    else c->group = c->facing = 0, c->prio = 0, c->flags = 0, c->image = 0;   /* the caller writes the rest */
+    if (kind != C_MODEL && kind != C_SPR3D && s_2dFirst > s_ncmd - 1) s_2dFirst = s_ncmd - 1;
+    s_kinds |= 1u << kind;
     c->kind = (uint8_t)kind;
     if (s_ncmd > s_cmdMax) s_cmdMax = s_ncmd;
     return c;
 }
-bool hasOp(const SpModel *m, int op) {
-    for (int i = 0; i < 8 && m->cb[i]; i++)
-        if (m->cb[i] == op) return true;
-    return false;
+/* the model's node commands, bit = command */
+inline uint32_t opMask(const SpModel *m) {
+    uint32_t r = 0;
+    for (int i = 0; i < 8 && m->cb[i]; i++) r |= 1u << (m->cb[i] & 31);
+    return r;
 }
 
 /* ============================================================================ 2D */
@@ -469,7 +475,7 @@ void draw3d() {
 void drawSprites(bool main, int bright, int tint, bool faded) {
     static uint8_t idx[kMaxCmds];
     int n = 0;
-    for (int i = s_ncmd - 1; i >= 0; i--) {
+    for (int i = s_ncmd - 1; i >= s_2dFirst; i--) {
         if (s_cmd[i].kind != C_SPR2D || (s_cmd[i].group == G_MAIN) != main) continue;
         int k = n++;
         while (k > 0 && s_cmd[idx[k - 1]].prio < s_cmd[i].prio) {
@@ -560,8 +566,15 @@ u16 ps1_sp_anim_frames(const SpAnmRes *res, u32 idx, int *ok) {
     return (u16)(n > 0 ? n : 0);
 }
 static void baseMatrix(const SpModel *m, int32_t w[12]) {
-    for (int r = 0; r < 3; r++)
-        for (int c = 0; c < 3; c++) w[r * 3 + c] = FX_Mul(m->rot.m[r * 3 + c], m->scale[r]);
+    for (int r = 0; r < 3; r++) {
+        const int32_t *a = m->rot.m + r * 3, s = m->scale[r];
+        if (s == 0x1000) {   /* FX_Mul by one is the number itself */
+            w[r * 3] = a[0];
+            w[r * 3 + 1] = a[1];
+            w[r * 3 + 2] = a[2];
+        } else
+            for (int c = 0; c < 3; c++) w[r * 3 + c] = FX_Mul(a[c], s);
+    }
     for (int c = 0; c < 3; c++) w[9 + c] = m->trans[c];
 }
 int ps1_sp_joint_world(const SpModel *m, int joint, MtxFx43 *out) {
@@ -572,8 +585,13 @@ int ps1_sp_joint_world(const SpModel *m, int joint, MtxFx43 *out) {
 }
 
 /* ---- sp_math.c's matrix products on the GTE */
-void MTX_Concat33(const MtxFx33 *a, const MtxFx33 *b, MtxFx33 *ab) { sr::mtx33Mul(ab->m, a->m, b->m); }
+static const MtxFx43 *s_run;   /* the run's matrix in the GTE; every other product overwrites it */
+void MTX_Concat33(const MtxFx33 *a, const MtxFx33 *b, MtxFx33 *ab) {
+    s_run = nullptr;
+    sr::mtx33Mul(ab->m, a->m, b->m);
+}
 void MTX_Concat43(const MtxFx43 *a, const MtxFx43 *b, MtxFx43 *ab) {
+    s_run = nullptr;
     int32_t t[3];
     const int32_t bt[3] = {b->m[9], b->m[10], b->m[11]};
     sr::vecMul(t, a->m + 9, b->m);
@@ -583,12 +601,36 @@ void MTX_Concat43(const MtxFx43 *a, const MtxFx43 *b, MtxFx43 *ab) {
 void MTX_TransApply43(const MtxFx43 *s, MtxFx43 *d, fx32 x, fx32 y, fx32 z) {
     const int32_t v[3] = {x, y, z};
     int32_t t[3];
+    s_run = nullptr;
     sr::vecMul(t, v, s->m);
     for (int c = 0; c < 3; c++) t[c] += s->m[9 + c];
     if (d != s) memcpy(d, s, 36);
     for (int c = 0; c < 3; c++) d->m[9 + c] = t[c];
 }
+void sp_gte_run(void) { s_run = nullptr; }
+void sp_mult_run(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d) {
+    const int32_t in[3] = {v->x, v->y, v->z};
+    const uint32_t lim = ((uint32_t)in[0] + 0x20000000u) | ((uint32_t)in[1] + 0x20000000u) | ((uint32_t)in[2] + 0x20000000u);
+    if (m != s_run) {
+        if (!sr::gteFits9(m->m)) {
+            MTX_MultVec43(v, m, d);
+            return;
+        }
+        sr::gteLoadM(m->m);
+        s_run = m;
+    }
+    if (lim >= 0x40000000u) {
+        MTX_MultVec43(v, m, d);
+        return;
+    }
+    int32_t t[3];
+    sr::gteVec(in, t);
+    d->x = t[0] + m->m[9];
+    d->y = t[1] + m->m[10];
+    d->z = t[2] + m->m[11];
+}
 void MTX_MultVec43(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d) {
+    s_run = nullptr;
     const int32_t in[3] = {v->x, v->y, v->z};
     int32_t t[3];
     sr::vecMul(t, in, m->m);
@@ -598,18 +640,23 @@ void MTX_MultVec43(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d) {
 }
 
 /* ---- recording (sp_draw.c) */
-void sp_draw_reset(void) { s_ncmd = 0; }
+void sp_draw_reset(void) {
+    s_ncmd = 0;
+    s_2dFirst = kMaxCmds;
+    s_kinds = 0;
+}
 int sp_draw_count(void) { return s_ncmd; }
 void sp_draw_model(const SpModel *m, int light) {
     if (m->flag & 1) return;
-    Cmd *c = newCmd(m->type == 2 ? C_SPR3D : C_MODEL);
+    Cmd *c = newCmd(m->type == 2 ? C_SPR3D : C_MODEL, false);
     if (!c) return;
     c->src = m;
     c->light = (uint8_t)light;
-    if (hasOp(m, 2)) {
+    const uint32_t ops = opMask(m);
+    if (ops & 1u << 2) {
         memcpy(c->world, &g_sp_mtx_slot[m->unk8 & 31], sizeof(c->world));
     } else {
-        const bool cam = hasOp(m, 0x13) || hasOp(m, 0x14), mul = hasOp(m, 0x10);
+        const bool cam = (ops & (1u << 0x13 | 1u << 0x14)) != 0, mul = (ops & 1u << 0x10) != 0;
         if (cam && !mul && m->type == 2) {
             c->facing = 1;                 /* only its place is needed */
             for (int k = 0; k < 3; k++) c->world[9 + k] = m->trans[k];
@@ -625,7 +672,7 @@ void sp_draw_model(const SpModel *m, int light) {
                 MtxFx43 b, t;
                 memcpy(&b, c->world, sizeof(b));
                 MTX_Concat43(&m->unk60, &b, &t);
-                if (hasOp(m, 0xd)) MTX_TransApply43(&t, &t, m->trans2[0], m->trans2[1], m->trans2[2]);
+                if (ops & 1u << 0xd) MTX_TransApply43(&t, &t, m->trans2[0], m->trans2[1], m->trans2[2]);
                 memcpy(c->world, &t, sizeof(t));
             }
         }
@@ -686,7 +733,7 @@ void sp_render_frame(void) {
     const int under = s_t2 * (16 - ca) >> 4;   /* what is below the card */
     int keep = 4096;                           /* 3D left by the fog and the fade quad */
     if (g_sp_fog > 0) keep = keep * (127 - g_sp_fog) / 127;
-    for (int i = 0; i < s_ncmd; i++)
+    for (int i = s_kinds & 1u << C_FADE ? s_2dFirst : s_ncmd; i < s_ncmd; i++)
         if (s_cmd[i].kind == C_FADE) keep = keep * (31 - (s_cmd[i].v.a > 31 ? 31 : (int)s_cmd[i].v.a)) / 31;
     s_t3 = under * keep >> 12;
     s_z = 119;
@@ -707,7 +754,7 @@ void sp_render_frame(void) {
             if (b) quad(1004, x, y, x + w, y + im.h * 160, im, 0, grey(s_t3 * b >> 4), 1, (int)makeClut(kWhiteX, kWhiteY));
         }
         addWhite(nextOt(), (under * (4096 - keep) >> 12) * 255 >> 7);
-        for (int i = 0; i < s_ncmd; i++) {
+        for (int i = s_kinds & 1u << C_BAR ? s_2dFirst : s_ncmd; i < s_ncmd; i++) {
             const Cmd &c = s_cmd[i];
             if (c.kind != C_BAR) continue;
             const u16 col = sp_rom_u16(0x02317090u + (u32)(c.v.b ? 4 : c.v.a * 2));

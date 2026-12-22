@@ -392,7 +392,7 @@ void sp_camera_dcm(dcm_camera_t *c) {
 
 #ifdef SRUSH_PS1
 /* {cot, cot / aspect} of the projection, made again only when it changes */
-static const s32 *proj_cot(void) {
+static inline const s32 *proj_cot(void) {
     static s32 k[2], from[3];
     if (from[0] != g_sp_proj[0] || from[1] != g_sp_proj[1] || from[2] != g_sp_proj[2] || !k[0]) {
         from[0] = g_sp_proj[0];

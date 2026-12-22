@@ -1439,7 +1439,7 @@ static void readDebugTxt() {
         }
         if (strncmp(c, "cardswap=1", 10) == 0) g_srCardSwap = 1;
         if (strncmp(c, "rumble=1", 8) == 0) s_dbgRumble = true;
-        if (strncmp(c, "prof=", 5) == 0) { /* 1[,tick] = sampling profiler (a Special Stage: 400 ticks from there), 2 = line counts only */
+        if (strncmp(c, "prof=", 5) == 0) { /* 1[,tick] = sampling profiler (a Special Stage: 200 ticks from there), 2 = line counts only */
             g_srVsProf = c[5] - '0';
             if (c[6] == ',')
                 for (s_spProfAt = 0, c += 7; *c >= '0' && *c <= '9'; c++) s_spProfAt = s_spProfAt * 10 + (*c - '0');
@@ -1940,7 +1940,7 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
         in.rt = in.held & IN_R ? 255 : 0;
 #if SR_DEBUG_OVERLAY
         if (g_srVsProf == 1 && ++s_spTicks == s_spProfAt) profStart();
-        if (g_srVsProf == 1 && s_spTicks == s_spProfAt + 400) profStop();
+        if (g_srVsProf == 1 && s_spTicks == s_spProfAt + 200) profStop();
 #endif
         const int done = g_ps1SpecialOps->runFrame(&in);
 #if SR_AUDIO

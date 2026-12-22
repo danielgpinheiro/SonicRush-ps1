@@ -572,6 +572,24 @@ int main(int argc, char **argv) {
         special_show_legend(0);
     }
 
+    printf("[FX_Div]\n");
+    {
+        int k, bad = 0;
+        u32 x = 99;
+        for (k = 0; k < 400000; k++) {
+            s32 n, d, sh;
+            s64 q;
+            x = x * 1664525u + 1013904223u; sh = x >> 28;
+            x = x * 1664525u + 1013904223u; n = (s32)x >> sh;
+            x = x * 1664525u + 1013904223u; sh = x >> 27;
+            x = x * 1664525u + 1013904223u; d = (s32)x >> sh;
+            if (d == 0) d = 1;
+            q = ((s64)n << 32) / (s64)d;
+            bad += FX_Div(n, d) != (fx32)((q + (1 << 19)) >> 20);
+        }
+        CHECK(bad == 0, "the divider's result: %d of 400000 differ", bad);
+    }
+
     printf("[pipe places]\n");
     {
         int k, bad = 0;
