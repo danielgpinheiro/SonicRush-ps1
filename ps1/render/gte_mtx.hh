@@ -85,4 +85,23 @@ inline __attribute__((optimize("O2"))) void vecMul(int32_t *o, const int32_t *v,
     for (int c = 0; c < 3; c++) o[c] = r[c];
 }
 
+/* one matrix product, M loaded once: w = r * M (3 x 3), w[9..11] = t * M (no translation added) */
+inline __attribute__((optimize("O2"))) void mtx43Mul(int32_t *w, const int32_t *r, const int32_t *t, const int32_t *m) {
+    const uint32_t lim = ((uint32_t)t[0] + 0x20000000u) | ((uint32_t)t[1] + 0x20000000u) | ((uint32_t)t[2] + 0x20000000u);
+    if (lim < 0x40000000u && gteFits9(r) && gteFits9(m)) {
+        int32_t o[3];
+        gteLoadM(m);
+        gteVec(t, o);
+        gteRow(r, w);
+        gteRow(r + 3, w + 3);
+        gteRow(r + 6, w + 6);
+        w[9] = o[0]; w[10] = o[1]; w[11] = o[2];
+        return;
+    }
+    int32_t o[3];
+    vecMul(o, t, m);
+    mtx33Mul(w, r, m);
+    w[9] = o[0]; w[10] = o[1]; w[11] = o[2];
+}
+
 }  // namespace sr

@@ -1055,12 +1055,39 @@ static void destroy_tasks(void) { /* Stage_DestroyTasks: object tasks and the ri
         obj_destroy(g_obj.head);
     ring_destroy();
 }
+#if defined(SRUSH_PS1) && defined(__mips__)
+#define OBJ_EV_PS1
+void *ps1_event_state_room(u32 bytes);   /* game/core.cpp */
+static u32 objects_event_state_size(void) {
+    return (g_obj.hdr->num_objects ? g_obj.hdr->num_objects : 1) * sizeof(ObjParam) + g_obj.hdr->num_rings + 1;
+}
+/* the stage is gone: its lists move to `room`, where the next stage's objects_init uses them in place */
+void objects_event_state_move(void *room) {
+    ObjParam *p = (ObjParam *)room;
+    if (room == NULL)
+        s_ev.valid = 0;
+    if (!s_ev.valid)
+        return;
+    memcpy(p, s_ev.prm, (u32)((u8 *)s_ev.ring - (u8 *)s_ev.prm) + s_ev.n_ring);
+    s_ev.ring = (u8 *)p + ((u8 *)s_ev.ring - (u8 *)s_ev.prm);
+    s_ev.prm = p;
+}
+#endif
 void objects_save_event_state(void) {
     const rlvl_header_t *h = g_obj.hdr;
     void *p;
     if (h == NULL || g_obj.prm == NULL)
         return;
     destroy_tasks();
+#ifdef OBJ_EV_PS1
+    /* the stage's heap goes with the stage: the lists wait in the caller's room (objects_event_state_move) */
+    s_ev.valid = 0;
+    p = ps1_event_state_room(objects_event_state_size());
+    if (p == NULL)
+        return;
+    s_ev.prm = (ObjParam *)p;
+    s_ev.ring = (u8 *)(s_ev.prm + (h->num_objects ? h->num_objects : 1));
+#else
     p = realloc(s_ev.prm, (h->num_objects ? h->num_objects : 1) * sizeof(ObjParam));
     if (p == NULL)
         return;
@@ -1069,6 +1096,7 @@ void objects_save_event_state(void) {
     if (p == NULL)
         return;
     s_ev.ring = (u8 *)p;
+#endif
     s_ev.n_obj = h->num_objects;
     s_ev.n_ring = h->num_rings;
     s_ev.stage = h->stage;
@@ -1090,8 +1118,13 @@ static int apply_event_state(void) {
     if (!s_ev.valid || h == NULL || h->stage != s_ev.stage || h->num_objects != s_ev.n_obj || h->num_rings != s_ev.n_ring)
         return 0;
     s_ev.valid = 0;
-    memcpy(g_obj.prm, s_ev.prm, s_ev.n_obj * sizeof(ObjParam));
-    memcpy(g_obj.ring_state, s_ev.ring, s_ev.n_ring);
+#ifdef OBJ_EV_PS1
+    if (g_obj.prm != s_ev.prm) /* else in use already (objects_init) */
+#endif
+    {
+        memcpy(g_obj.prm, s_ev.prm, s_ev.n_obj * sizeof(ObjParam));
+        memcpy(g_obj.ring_state, s_ev.ring, s_ev.n_ring);
+    }
     g_obj_stage = s_ev.vars;
     W.check_x = g_obj_stage.check_x; /* data_022c4590.unk1C/unk20 live across the special stage:
                                       * the respawn point of a later death */
@@ -1243,11 +1276,19 @@ int objects_init(const rlvl_map_t *map, const uint8_t *level_data) {
     g_obj.lv_ring_region = (const uint32_t *)rlvl_section(level_data, RLVL_SEC_RING_REGION, NULL);
     if (load_objdata(h->stage) != 0)
         return -2;
-    g_obj.prm = (ObjParam *)calloc(h->num_objects ? h->num_objects : 1, sizeof(ObjParam));
-    g_obj.ring_state = (u8 *)calloc(h->num_rings ? h->num_rings : 1, 1);
-    if (!g_obj.prm || !g_obj.ring_state)
-        return -3;
-    fill_lists(h);
+#ifdef OBJ_EV_PS1
+    if (s_ev.pending && s_ev.valid && h->stage == s_ev.stage && h->num_objects == s_ev.n_obj && h->num_rings == s_ev.n_ring) {
+        g_obj.prm = s_ev.prm; /* back from the Special Stage: the kept lists are this stage's (arena blocks: free() */
+        g_obj.ring_state = s_ev.ring; /* leaves them alone) */
+    } else
+#endif
+    {
+        g_obj.prm = (ObjParam *)calloc(h->num_objects ? h->num_objects : 1, sizeof(ObjParam));
+        g_obj.ring_state = (u8 *)calloc(h->num_rings ? h->num_rings : 1, 1);
+        if (!g_obj.prm || !g_obj.ring_state)
+            return -3;
+        fill_lists(h);
+    }
     if (dec_init_level(level_data) != 0)
         return -3;
 #ifdef _arch_dreamcast

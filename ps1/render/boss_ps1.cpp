@@ -402,8 +402,7 @@ static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
         if (parent >= 0 && (unsigned)parent < nj) {
             const int32_t *pw = s_world[parent];
             if (one[parent] && unit) {
-                sr::mtx33Mul(w, r, pw);
-                sr::vecMul(w + 9, t, pw);
+                sr::mtx43Mul(w, r, t, pw);
                 for (int k = 9; k < 12; k++) w[k] += pw[k];
                 acc[j][0] = acc[j][1] = acc[j][2] = 4096;
                 invAcc[j][0] = invAcc[j][1] = invAcc[j][2] = 4096;
@@ -430,8 +429,7 @@ static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
                     pwu[i * 3 + 1] = (int32_t)(((int64_t)pw[i * 3 + 1] * pi[i]) >> 12);
                     pwu[i * 3 + 2] = (int32_t)(((int64_t)pw[i * 3 + 2] * pi[i]) >> 12);
                 }
-                sr::mtx33Mul(w, rs, pwu);
-                sr::vecMul(w + 9, ps, pwu);
+                sr::mtx43Mul(w, rs, ps, pwu);
                 for (int k = 9; k < 12; k++) w[k] += pw[k];
                 for (int c = 0; c < 3; c++) {
                     acc[j][c] = (int32_t)(((int64_t)pa[c] * sc[c]) >> 12);

@@ -87,11 +87,24 @@ uint32_t clutHi(unsigned c) { return ((506u + c / 20u) << 6 | c % 20u) << 16; }
 
 /* out = a * b (row vectors); out may be a or b */
 void mul43(int32_t out[12], const int32_t a[12], const int32_t b[12]) {
-    int32_t t[3];
     const int32_t bt[3] = {b[9], b[10], b[11]};
-    vecMul(t, a + 9, b);
-    mtx33Mul(out, a, b);
-    for (int c = 0; c < 3; c++) out[9 + c] = t[c] + bt[c];
+    mtx43Mul(out, a, a + 9, b);
+    for (int c = 0; c < 3; c++) out[9 + c] += bt[c];
+}
+/* o = v * the view's rotation, which stays in the GTE from one sprite to the next */
+bool s_viewIn;
+inline void viewVec(int32_t *o, const int32_t *v) {
+    const uint32_t lim = ((uint32_t)v[0] + 0x20000000u) | ((uint32_t)v[1] + 0x20000000u) | ((uint32_t)v[2] + 0x20000000u);
+    if (!s_viewIn) {
+        if (!gteFits9(s_view)) return vecMul(o, v, s_view);
+        gteLoadM(s_view);
+        s_viewIn = true;
+    }
+    if (lim >= 0x40000000u) {
+        s_viewIn = false;
+        return vecMul(o, v, s_view);
+    }
+    gteVec(v, o);
 }
 
 /* the view matrix mv for vertices of 1 << shift a unit, screen coordinates in 1 << zs a unit; false: zs too high */
@@ -555,6 +568,7 @@ bool sp3d_joint_world(void *mdl, const Sp3dAnim &jnt, const int32_t base[12], in
 
 void sp3d_begin(const int32_t view[12], int h, int tint) {
     memcpy(s_view, view, sizeof(s_view));
+    s_viewIn = false;
     s_h = h;
     s_tint = tint;
     g_sp3dFaces = g_sp3dSplit = 0;
@@ -568,6 +582,7 @@ void sp3d_begin(const int32_t view[12], int h, int tint) {
 __attribute__((optimize("O2"))) void sp3d_pipe(void *mdl, const int32_t world[12]) {
     Mdl *m = static_cast<Mdl *>(mdl);
     if (!m) return;
+    s_viewIn = false;
     int32_t mv[12];
     uint32_t g[8];
     mul43(mv, world, s_view);
@@ -790,6 +805,7 @@ __attribute__((optimize("O2"))) void sp3d_model(void *mdl, const Sp3dAnim &jnt, 
                                                 const Sp3dAnim &mat, const int32_t world[12], int light) {
     Mdl *m = static_cast<Mdl *>(mdl);
     if (!m) return;
+    s_viewIn = false;
     const uint8_t *h = m->h;
     const int shift = h[20];
     unsigned np = le16(h + 24);
@@ -961,9 +977,18 @@ __attribute__((optimize("O2"))) void sp3d_model(void *mdl, const Sp3dAnim &jnt, 
 
 __attribute__((optimize("O2"))) void sp3d_sprite(const Sp3dSprite &im, const int32_t world[12], bool facing, int32_t kx,
                                                  int32_t ky, bool hflip) {
-    int32_t t[3];
-    vecMul(t, world + 9, s_view);
-    for (int c = 0; c < 3; c++) t[c] += s_view[9 + c];
+    int32_t v[12];
+    viewVec(v + 9, world + 9);
+    for (int c = 0; c < 3; c++) v[9 + c] += s_view[9 + c];
+    if (!facing) {
+        viewVec(v, world);
+        viewVec(v + 3, world + 3);
+    }
+    sp3d_sprite_view(im, v, facing, kx, ky, hflip);
+}
+__attribute__((optimize("O2"))) void sp3d_sprite_view(const Sp3dSprite &im, const int32_t v[12], bool facing, int32_t kx,
+                                                      int32_t ky, bool hflip) {
+    const int32_t *const t = v + 9;
     const int32_t z = -t[2];
     if (z < 3 * 4096 || z > 1500 * 4096) return;
     const int ox = hflip ? im.w - im.ox : im.ox;
@@ -982,9 +1007,8 @@ __attribute__((optimize("O2"))) void sp3d_sprite(const Sp3dSprite &im, const int
         y[2] = y[3] = (int16_t)((d + 8) >> 4);
     } else {
         /* its corners: the first one and the steps along its two sides, Q12 (its sides' vectors are under 16 units) */
-        int32_t a[3], b[3], p[3];
-        vecMul(a, world, s_view);
-        vecMul(b, world + 3, s_view);
+        const int32_t *const a = v, *const b = v + 3;
+        int32_t p[3];
         const int32_t ax = -ox, by = im.oy;
         for (int c = 0; c < 3; c++) p[c] = t[c] + a[c] * ax + b[c] * by;
         const int32_t wx = a[0] * im.w, wy = a[1] * im.w, wz = a[2] * im.w, hx = b[0] * im.h, hy = b[1] * im.h, hz = b[2] * im.h;

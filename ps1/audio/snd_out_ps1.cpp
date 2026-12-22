@@ -521,12 +521,24 @@ void ps1_audio_set_temp_heap(void *(*alloc)(uint32_t), void (*release)(void *)) 
     s_tempFree = release;
 }
 
+/* the scene's room for a sound bank's tables where the resident heap cannot hold them (core.cpp bankRoom) */
+static uint8_t *s_bankRoom;
+static uint32_t s_bankRoomBytes;
+void ps1_audio_set_bank_room(void *p, uint32_t bytes) {
+    s_bankRoom = static_cast<uint8_t *>(p);
+    s_bankRoomBytes = bytes;
+}
+
 void *snd_out_read_file(const char *path, uint32_t off, uint32_t size) {
     uint32_t lba = 0, fsz = 0;
     if (!ps1AudioResolvePath(path, &lba, &fsz)) return nullptr;
     if (off > fsz || size > fsz - off) return nullptr;
     uint8_t *buf = static_cast<uint8_t *>(malloc(size ? size : 1u));
-    if (!buf) return nullptr;
+    if (!buf && size <= s_bankRoomBytes) buf = s_bankRoom;   /* one bank at a time; free() leaves arena blocks alone */
+    if (!buf) {
+        printf("SRUSH snd: no room for %u B of %s\n", (unsigned)size, path);
+        return nullptr;
+    }
     if (size && !readCdRange(lba, off, size, buf)) {
         free(buf);
         return nullptr;

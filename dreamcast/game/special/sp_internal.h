@@ -672,6 +672,9 @@ void SpecialStageGimmick_CalcPipeMatrix(MtxFx43 *m, s32 mode, s32 flag, s32 forc
 #ifdef SP_PS1
 void sp_gte_run(void);
 void sp_mult_run(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d);
+/* sp_draw_model of an object's 3D sprite whose place in view space is known: turned by (sin, cos) about its z, or a
+ * billboard if its model says so */
+void sp_draw_billboard(const SpModel *m, const VecFx32 *view, const VecFx32 *scale, fx32 sin, fx32 cos);
 #else
 #define sp_gte_run() ((void)0)
 #define sp_mult_run MTX_MultVec43

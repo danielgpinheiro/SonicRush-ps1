@@ -71,7 +71,7 @@ struct Track {
     uint16_t flags;
     uint32_t startRow, audioRows, loopStart, loopEnd;
 };
-Track *s_tracks = nullptr;
+Track s_tracks[XA_MAX_TRACKS];
 uint32_t slugHash(const char *s) {
     uint32_t h = 0x811c9dc5u;
     for (unsigned i = 0; i < 24u && s[i]; i++) h = (h ^ (uint8_t)s[i]) * 0x01000193u;
@@ -399,12 +399,6 @@ bool PS1XaInit() {
 
     const uint32_t nRec = (sz - recOff) / sizeof(MusicRec);
     s_trackCount = nRec > XA_MAX_TRACKS ? XA_MAX_TRACKS : nRec;
-    s_tracks = static_cast<Track *>(malloc(s_trackCount * sizeof(Track)));
-    if (!s_tracks) {
-        printf("SRUSH xa: no memory for %u tracks: music off\n", (unsigned)s_trackCount);
-        ps1AudioReleaseTemp(mark);
-        return false;
-    }
     for (uint32_t i = 0; i < s_trackCount; ++i) {
         MusicRec r;
         memcpy(&r, raw + recOff + i * sizeof(MusicRec), sizeof(r));

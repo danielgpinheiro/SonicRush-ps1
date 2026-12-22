@@ -226,7 +226,22 @@ inline uint32_t opMask(const SpModel *m) {
 bool s_dbgPlayer;   /* SRDEBUG special=stage,quota,1 */
 #endif
 #if SR_DEBUG_OVERLAY
-/* SRDEBUG prof=1: lines a frame (mean of 64): tick, sky, pipe, models, 2D; the GPU's wait after the flip */
+/* SRDEBUG prof=1: lines a frame (mean of 64): tick, sky, pipe, models, 2D; the GPU's wait after the flip.
+ * prof=3: a speed run: no checksum, and the records are kept and printed at the end (both cost most of a frame). */
+struct ProfRec { int f; uint32_t v[20]; } s_rec3[124];
+int s_nrec3;
+void profPrint(const ProfRec &r) {
+    const uint32_t *v = r.v;
+    printf("sp prof f%d: tick %u/%u sky %u/%u pipe %u/%u mdl %u/%u 2d %u/%u gpu %u/%u words %u prims %u faces %u split %u cmds %u build %u/%u slow %u\n",
+           r.f, (unsigned)v[0], (unsigned)v[1], (unsigned)v[2], (unsigned)v[3], (unsigned)v[4], (unsigned)v[5],
+           (unsigned)v[6], (unsigned)v[7], (unsigned)v[8], (unsigned)v[9], (unsigned)v[10], (unsigned)v[11],
+           (unsigned)v[12], (unsigned)v[13], (unsigned)v[14], (unsigned)v[15], (unsigned)v[16], (unsigned)v[17],
+           (unsigned)v[18], (unsigned)v[19]);
+}
+void profDump() {
+    for (int i = 0; i < s_nrec3; i++) profPrint(s_rec3[i]);
+    s_nrec3 = 0;
+}
 uint32_t s_prof[6], s_profMax[6], s_profN, s_profBuild, s_profBuildMax, s_profSlow;
 struct Prof {
     int k;
@@ -245,14 +260,28 @@ void profFrame() {
     s_prof[5] += g_srPerf[sr::kPfGpuTail];
     if (g_srPerf[sr::kPfGpuTail] > s_profMax[5]) s_profMax[5] = g_srPerf[sr::kPfGpuTail];
     if (++s_profN < 64) return;
-    if (sr::g_srVsProf)
-        printf("sp prof f%d: tick %u/%u sky %u/%u pipe %u/%u mdl %u/%u 2d %u/%u gpu %u/%u words %u prims %u faces %u split %u cmds %d build %u/%u slow %u\n",
-               gSpecialStageWork ? (int)gSpecialStageWork->timer : -1, (unsigned)s_prof[0] / 64, (unsigned)s_profMax[0],
-               (unsigned)s_prof[1] / 64, (unsigned)s_profMax[1], (unsigned)s_prof[2] / 64, (unsigned)s_profMax[2],
-               (unsigned)s_prof[3] / 64, (unsigned)s_profMax[3], (unsigned)s_prof[4] / 64, (unsigned)s_profMax[4],
-               (unsigned)s_prof[5] / 64, (unsigned)s_profMax[5], (unsigned)g_srPerf[sr::kPfChainWords],
-               (unsigned)g_srPerf[sr::kPfPrims], (unsigned)g_sp3dFaces, (unsigned)g_sp3dSplit, s_ncmd,
-               (unsigned)s_profBuild / 64, (unsigned)s_profBuildMax, (unsigned)(g_srPerf[sr::kPfSlow] - s_profSlow));
+    if (sr::g_srVsProf) {
+        ProfRec r;
+        r.f = gSpecialStageWork ? (int)gSpecialStageWork->timer : -1;
+        for (int i = 0; i < 6; i++) {
+            r.v[i * 2] = s_prof[i] / 64;
+            r.v[i * 2 + 1] = s_profMax[i];
+        }
+        r.v[12] = g_srPerf[sr::kPfChainWords];
+        r.v[13] = g_srPerf[sr::kPfPrims];
+        r.v[14] = g_sp3dFaces;
+        r.v[15] = g_sp3dSplit;
+        r.v[16] = (uint32_t)s_ncmd;
+        r.v[17] = s_profBuild / 64;
+        r.v[18] = s_profBuildMax;
+        r.v[19] = g_srPerf[sr::kPfSlow] - s_profSlow;
+        if (sr::g_srVsProf == 3) {
+            s_rec3[s_nrec3++] = r;
+            if (s_nrec3 == 124) profDump();
+        } else {
+            profPrint(r);
+        }
+    }
     s_profBuild = s_profBuildMax = 0;
     s_profSlow = g_srPerf[sr::kPfSlow];
     for (int i = 0; i < 6; i++) s_prof[i] = s_profMax[i] = 0;
@@ -450,7 +479,8 @@ void draw3d() {
             const SpModel *m = static_cast<const SpModel *>(c.src);
             PROF(3);
             if (c.image < 0 || !m->spr.res || !m->spr.res->loaded) continue;
-            sp3d_sprite(image(m->spr.res, c.image), c.world, c.facing, m->scale[0], m->scale[1], (c.flags & 0x80) != 0);
+            if (c.light) sp3d_sprite_view(image(m->spr.res, c.image), c.world, c.facing, c.world[6], c.world[7], (c.flags & 0x80) != 0);
+            else sp3d_sprite(image(m->spr.res, c.image), c.world, c.facing, m->scale[0], m->scale[1], (c.flags & 0x80) != 0);
         } else if (c.kind == C_MODEL) {
             const SpModel *m = static_cast<const SpModel *>(c.src);
             if (!m->res || !m->res->loaded) continue;
@@ -592,11 +622,9 @@ void MTX_Concat33(const MtxFx33 *a, const MtxFx33 *b, MtxFx33 *ab) {
 }
 void MTX_Concat43(const MtxFx43 *a, const MtxFx43 *b, MtxFx43 *ab) {
     s_run = nullptr;
-    int32_t t[3];
     const int32_t bt[3] = {b->m[9], b->m[10], b->m[11]};
-    sr::vecMul(t, a->m + 9, b->m);
-    sr::mtx33Mul(ab->m, a->m, b->m);
-    for (int c = 0; c < 3; c++) ab->m[9 + c] = t[c] + bt[c];
+    sr::mtx43Mul(ab->m, a->m, a->m + 9, b->m);
+    for (int c = 0; c < 3; c++) ab->m[9 + c] += bt[c];
 }
 void MTX_TransApply43(const MtxFx43 *s, MtxFx43 *d, fx32 x, fx32 y, fx32 z) {
     const int32_t v[3] = {x, y, z};
@@ -651,7 +679,7 @@ void sp_draw_model(const SpModel *m, int light) {
     Cmd *c = newCmd(m->type == 2 ? C_SPR3D : C_MODEL, false);
     if (!c) return;
     c->src = m;
-    c->light = (uint8_t)light;
+    c->light = m->type == 2 ? 0 : (uint8_t)light;
     const uint32_t ops = opMask(m);
     if (ops & 1u << 2) {
         memcpy(c->world, &g_sp_mtx_slot[m->unk8 & 31], sizeof(c->world));
@@ -681,6 +709,36 @@ void sp_draw_model(const SpModel *m, int light) {
         c->image = (int16_t)sp_sprite_image(&m->spr);
         c->flags = m->spr.flags;
     }
+}
+void sp_draw_billboard(const SpModel *m, const VecFx32 *view, const VecFx32 *scale, fx32 sn, fx32 cs) {
+    if (m->flag & 1) return;
+    Cmd *c = newCmd(C_SPR3D, false);
+    if (!c) return;
+    c->src = m;
+    c->light = 1;   /* in view space */
+    c->image = m->spr.cur_image;
+    c->flags = m->spr.flags;
+    c->world[9] = view->x;
+    c->world[10] = view->y;
+    c->world[11] = view->z;
+    const int32_t sx = scale->x, sy = scale->y;
+    if (m->cb[0] == 0x13) {
+        c->facing = 1;
+        c->world[6] = sx;
+        c->world[7] = sy;
+        return;
+    }
+    int32_t a[3] = {cs, sn, 0}, b[3] = {-sn, cs, 0};
+    if (sx != 0x1000) { a[0] = FX_Mul(cs, sx); a[1] = FX_Mul(sn, sx); }
+    if (sy != 0x1000) { b[0] = FX_Mul(-sn, sy); b[1] = FX_Mul(cs, sy); }
+    if (s_run != &g_sp_view) {
+        s_run = nullptr;
+        sr::vecMul(c->world, a, g_sp_view.m);
+        sr::vecMul(c->world + 3, b, g_sp_view.m);
+        return;
+    }
+    sr::gteVec(a, c->world);
+    sr::gteVec(b, c->world + 3);
 }
 void sp_draw_sprite(const SpSprite *s, s32 sx, s32 sy, int rotscale) {
     const int im = s->flags & 0x80000 ? -1 : sp_sprite_image(s);
@@ -868,10 +926,13 @@ int opsRunFrame(const InputState *in) {
             PROF(0);
             r = special_run_frame(&play);
         }
-        if (++s_dbg_frame % 64 == 0 || r)
+        if ((++s_dbg_frame % 64 == 0 || r) && sr::g_srVsProf != 3)
             printf("sp crc %d %08x rings %d state %d\n", s_dbg_frame, (unsigned)sp_debug_crc(),
                    (int)gSpecialStageWork->unk18->unk148, (int)gSpecialStageWork->unk18->unk228);
-        if (r) printf("sp end %d result %d\n", s_dbg_frame, r);
+        if (r) {
+            profDump();
+            printf("sp end %d result %d\n", s_dbg_frame, r);
+        }
         return r;
     }
 #endif

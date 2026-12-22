@@ -261,6 +261,32 @@ extern "C" int g_srMenusDbgStory[3];
 int g_srMenusDbgStory[3] = {-1, 0, 0};    /* read by MENUS.OVL's opsStart: the story stage set without the menus */
 static int s_dbgStory[3] = {-1, 0, 0};    /* SRDEBUG story=zone,act,character: a story stage at boot */
 static bool s_inSpecial = false;
+/* DC main.c g_ss: what the act gets back after its Special Stage (the DS keeps them in gGameState) */
+static struct {
+    bool active;
+    int16_t rings, tension;
+    int32_t ringsTotal;
+    uint32_t shield, water, frame, score;
+    int x, y, lives, zone, act;
+} s_ss;
+static bool s_ssPending = false;    /* the special ring took the player (OBJ_EXIT_SPECIAL_STAGE) */
+static int s_emeralds = 0;          /* gGameState.unk28: into the save with the lives when the act ends */
+static void (*s_prevStageExit)(void *, s32) = nullptr;
+static void stageExitHook(void *ctx, s32 kind) {
+    if (kind == OBJ_EXIT_SPECIAL_STAGE) {
+        s_ssPending = true;
+        return;
+    }
+    if (s_prevStageExit) s_prevStageExit(ctx, kind);
+}
+static void enterSpecialFromStage();
+extern "C" void objects_event_state_move(void *room);
+static uint32_t s_ssBytes, s_ssRoom;
+/* obj_manager.c, while the stage ends: room for its lists (12 KiB at most) until objects_event_state_move */
+extern "C" void *ps1_event_state_room(u32 bytes) {
+    s_ssRoom = bytes;
+    return sr::chainBorrow(bytes);
+}
 static bool startSpecialInternal(int stage);
 static int s_spProfAt = 1500;
 static int s_dbgSpecial[3] = {-1, 0, 0};  /* SRDEBUG special=stage 0..6,quota,player: a Special Stage at boot */
@@ -376,11 +402,31 @@ static void teardownStage() {
         s_hasObj = false;
     }
     s_hasStage = s_hasModel = s_bossStarted = s_exPauseOpen = s_inDemoMode = false;
+    if (s_ssBytes) arenaKeepTop(0);   /* the object lists brought back from a Special Stage */
+    s_ssBytes = 0;
+}
+
+/* The menus and the cutscenes own the arenas, so a sound bank's tables (18 KiB for the menus') come from the resident
+ * heap; where that cannot hold them (the debug builds: their own code is in its place) the end of the scene's heap is
+ * their room. Returns what is left for the scene. */
+extern "C" void ps1_audio_set_bank_room(void *p, uint32_t bytes);
+static uint32_t bankRoom(uint8_t *heap, uint32_t bytes) {
+    constexpr uint32_t kBank = 18u * 1024u + 256u;
+    void *p = malloc(kBank);
+    free(p);
+    if (p || !heap || bytes < 2u * kBank) return bytes;
+    bytes = (bytes - kBank) & ~63u;
+    ps1_audio_set_bank_room(heap + bytes, kBank);
+    return bytes;
+}
+static void sceneBegin() {
+    loadingScene();
+    ps1_audio_set_bank_room(nullptr, 0);
 }
 
 static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t score, int lives, int emeralds,
                                uint32_t time) {
-    loadingScene();
+    sceneBegin();
     uint32_t lba = 0, sz = 0;
     s_ready = s_inMenus = false;
 #if SR_AUDIO
@@ -493,8 +539,9 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     }
 
     /* 6. Hand the remaining ~510 KiB of merged Pack+Pool Arena to the Menu Heap! */
-    const uint32_t heapBytes = g_arena[kArPack].room() & ~63u;
+    uint32_t heapBytes = g_arena[kArPack].room() & ~63u;
     uint8_t *heapBase = g_arena[kArPack].alloc(heapBytes, 64);
+    heapBytes = bankRoom(heapBase, heapBytes);
     if (!heapBase || heapBytes < 65536u) {
         printf("SRUSH menus: heap alloc fail (%u B)\n", (unsigned)heapBytes);
         return false;
@@ -696,6 +743,8 @@ bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize)
     g_dcp_world.death_y = s_map.bottom;
     g_dcp_world.timescale = 0x100;
 
+    if (s_ss.active) g_dcp_world.lives = (u8)s_ss.lives;
+
     int32_t sx = 128, sy = 768;
     const bool demoStart = s_inDemoMode && demo_active() && (s_demoInfo.start_x || s_demoInfo.start_y);
     if (s_inDemoMode && demo_active()) {
@@ -714,6 +763,10 @@ bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize)
                 break;
             }
         }
+    }
+    if (s_ss.active) {
+        sx = s_ss.x; /* 280 px below the special ring */
+        sy = s_ss.y;
     }
     if (demoStart) {
         sx = s_demoInfo.start_x; /* DemoPlay start point (data_02073bd4 / bd6) */
@@ -738,7 +791,7 @@ bool bindStageFromRpak(rlvl_header_t *hdr, const uint8_t *pak, uint32_t pakSize)
 #if SR_MODEL_BENCH
 static bool startStageInternal(const char *forcePak, int forceChara, int forceMode, int forceDiff, int forceLang,
                                bool isDemo) {
-    loadingScene();
+    sceneBegin();
     uint32_t lba = 0, sz = 0;
     s_ready = s_hasStage = s_hasModel = s_hasObj = s_hasUi = s_hasAudio = false;
     s_isBoss = s_isExtraBoss = s_bossStarted = false;
@@ -746,6 +799,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     g_dcp_hooks.gravity_flipped = gravityFlippedHook;
     s_inDemoMode = isDemo;
     s_demoTicks = 0;
+    s_ssPending = false;
 #if SR_DEBUG_OVERLAY || SR_TEST
     s_dbgAutoClearArmed = true;
     if (s_dbgCrc) g_srCoreTick = 0; /* the same ticks whatever the loads took */
@@ -1054,7 +1108,10 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     ensureAudioInit();
     {
         const char *sdat = sound_stage_sdat(g_dcp_world.zone, g_dcp_world.act, s_chara);
+        sr_heapSpill(1);   /* the bank's tables (10 KiB) live as long as the stage */
         if (sdat && sound_load_bank(sdat) == 0) s_hasAudio = true;
+        else printf("SRUSH core: sound bank %s not loaded\n", sdat ? sdat : "-");
+        sr_heapSpill(0);
         sound_hooks_reset_players();
     }
 #endif
@@ -1224,6 +1281,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         objects_set_paths("/cd/objects", "/cd/sprites");
         ui_set_paths("/cd/ui", "/cd/sprites");
         zonefx_load_data("/cd/zonefx/zonefx.bin");
+        if (s_ss.active) objects_restore_event_state(); /* applied by objects_init where the DS applies it */
         s_hasObj = (objects_init(&s_map, reinterpret_cast<const uint8_t *>(s_hdr)) == 0);
         if (!s_hasObj) {
             /* never run a stage without its objects silently (a heap that has shrunk below the object pools'
@@ -1260,7 +1318,27 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             g_ui_hooks.sfx_handle = bgm_ui_sfx_handle_hook;
             g_ui_hooks.sfx_stop = bgm_ui_sfx_stop_hook;
 #endif
+            /* StageEntry_StartFromSpecialStage: gGameState.unk18 & 0x40, no title card */
+            if (s_ss.active) g_dcp_world.flags |= 0x40;
             ui_stage_start(g_dcp_world.zone, g_dcp_world.act, s_chara);
+            if (g_obj_hooks.stage_exit != stageExitHook) {
+                s_prevStageExit = g_obj_hooks.stage_exit;
+                g_obj_hooks.stage_exit = stageExitHook;
+            }
+        }
+        if (s_ss.active) {
+            /* Player_Create with unk18 & 0x40: rings, shield, tension, water flag, blinking invulnerability */
+            s_player.rings = s_ss.rings;
+            s_player.rings_total = s_ss.ringsTotal;
+            s_player.tension = s_ss.tension;
+            s_player.pf |= s_ss.shield;
+            if (s_hasObj && (s_ss.shield & 0x10000000u)) objects_player_restore_barrier(&s_player);
+            if (s_ss.water) s_player.pf2 |= 0x8000;
+            s_player.pf2 |= 0x200000;
+            s_player.invuln = s_player.invuln_len;
+            g_dcp_world.frame = s_ss.frame;
+            g_ui_game.total = s_ss.score;
+            s_ss.active = false;
         }
         if (bossSpec) {
             memset(&g_boss_hooks, 0, sizeof(g_boss_hooks));
@@ -1370,6 +1448,8 @@ extern "C" int ps1_file_load(const char *path, u8 **out, u32 *size) {
  * "key=value" lines. autoclear=N clears the act (goal / boss defeated) at stage frame N after the title card. */
 static int32_t s_dbgAutoClear = -1;
 static int32_t s_dbgAutoPress = 0;   /* SRDEBUG autopress=N */
+static int32_t s_dbgSpecialAt = -1;  /* SRDEBUG ssat=N */
+static int32_t s_dbgRingAt = -1;     /* SRDEBUG ssring=N */
 static bool s_dbgRumble = false;     /* SRDEBUG rumble=1: each change of the motor bytes on the TTY */
 static void readDebugTxt() {
     uint32_t lba = 0, sz = 0;
@@ -1439,7 +1519,15 @@ static void readDebugTxt() {
         }
         if (strncmp(c, "cardswap=1", 10) == 0) g_srCardSwap = 1;
         if (strncmp(c, "rumble=1", 8) == 0) s_dbgRumble = true;
-        if (strncmp(c, "prof=", 5) == 0) { /* 1[,tick] = sampling profiler (a Special Stage: 200 ticks from there), 2 = line counts only */
+        if (strncmp(c, "ssring=", 7) == 0) { /* at stage frame N to the act's first special ring, and boost in it */
+            for (s_dbgRingAt = 0, c += 7; *c >= '0' && *c <= '9'; c++) s_dbgRingAt = s_dbgRingAt * 10 + (*c - '0');
+            c--;
+        }
+        if (strncmp(c, "ssat=", 5) == 0) { /* the act's Special Stage at stage frame N */
+            for (s_dbgSpecialAt = 0, c += 5; *c >= '0' && *c <= '9'; c++) s_dbgSpecialAt = s_dbgSpecialAt * 10 + (*c - '0');
+            c--;
+        }
+        if (strncmp(c, "prof=", 5) == 0) { /* 1[,tick] = sampling profiler (a Special Stage: 200 ticks from there), 2 = line counts, 3 = the same, printed at the end */
             g_srVsProf = c[5] - '0';
             if (c[6] == ',')
                 for (s_spProfAt = 0, c += 7; *c >= '0' && *c <= '9'; c++) s_spProfAt = s_spProfAt * 10 + (*c - '0');
@@ -1553,7 +1641,7 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
             startAfterCutscene();
             return true;
         }
-        if (s_dbgSpecial[0] >= 0) {
+        if (s_dbgSpecial[0] >= 0 && s_dbgSpecial[0] < 7) { /* 9: only the options, for one entered from an act */
             const int n = s_dbgSpecial[0];
             s_dbgSpecial[0] = -1;
             if (startSpecialInternal(n)) return true;
@@ -1618,7 +1706,7 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
  * ============================================================================ */
 namespace {
 static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, const char *returnBank, CsAfter after) {
-    loadingScene();
+    sceneBegin();
     uint32_t lba = 0, sz = 0;
     s_ready = s_inMenus = s_inCutscene = false;
     s_csAfter = after;
@@ -1671,8 +1759,9 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
         dcp_set_trig(trig, trig + 8192);
     }
     /* room() counts from the unaligned top: leave the 64-byte alignment slack */
-    const uint32_t heapBytes = (g_arena[kArPack].room() - 64u) & ~63u;
+    uint32_t heapBytes = (g_arena[kArPack].room() - 64u) & ~63u;
     uint8_t *heapBase = g_arena[kArPack].alloc(heapBytes, 64);
+    heapBytes = bankRoom(heapBase, heapBytes);
     CsStory st;
     memset(&st, 0, sizeof(st));
     st.character = character;
@@ -1702,7 +1791,7 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
 static uint32_t s_spTicks;
 static bool s_spLegend = true;   /* the controller card: once a session */
 static bool startSpecialInternal(int stage) {
-    loadingScene();
+    sceneBegin();
     uint32_t lba = 0, sz = 0;
     s_ready = s_inMenus = s_inCutscene = s_inSpecial = false;
 #if SR_AUDIO
@@ -1744,7 +1833,7 @@ static bool startSpecialInternal(int stage) {
 #else
     const int quota = 0;
 #endif
-    if (!heapBase || !g_ps1SpecialOps->start(heapBase, heapBytes, stage, gSaveData.unkF & 0x7f, s_menuLang, s_spLegend, quota)) {
+    if (!heapBase || !g_ps1SpecialOps->start(heapBase, heapBytes, stage, s_emeralds & 0x7f, s_menuLang, s_spLegend, quota)) {
         g_ps1SpecialOps = nullptr;
         return false;
     }
@@ -1755,6 +1844,42 @@ static bool startSpecialInternal(int stage) {
     s_inSpecial = s_ready = true;
     return true;
 }
+/* the act the Special Stage was entered from, as it was left (DC run_special_stage's end) */
+static void returnToStage() {
+    char pakName[16];
+    stagePakForRequest(s_ss.zone, s_ss.act, pakName);
+    if (startStageInternal(pakName, s_chara, s_menuMode, s_menuDiff, s_menuLang, false)) return;
+    s_ss.active = false;
+    teardownStage();
+    startMenusInternal(true, MENU_EXIT_QUIT, 0, s_ss.lives, s_emeralds, 0);
+}
+/* DC run_special_stage: Player_ExitToSpecialStage took the player */
+static void enterSpecialFromStage() {
+    s_ssPending = false;
+    s_ss.rings = s_player.rings;
+    s_ss.ringsTotal = s_player.rings_total;
+    s_ss.tension = s_player.tension;
+    s_ss.shield = s_player.pf & 0x30000000u;
+    s_ss.water = s_player.pf2 & 0x8000u;
+    s_ss.x = s_player.x >> 8;
+    s_ss.y = (s_player.y >> 8) + (s_player.grav_rot != 0 ? -0x118 : 0x118); /* Player_Destructor: unk5 = gravity flipped */
+    s_ss.frame = g_dcp_world.frame;
+    s_ss.score = g_ui_game.total;
+    s_ss.lives = g_dcp_world.lives;
+    s_ss.zone = g_dcp_world.zone;
+    s_ss.act = g_dcp_world.act;
+    chainWait();
+    s_ssRoom = 0;
+    objects_save_event_state(); /* into the primitive buffers: nothing is drawn until they are moved */
+    teardownStage();
+    s_ssBytes = s_ssRoom;
+    objects_event_state_move(s_ssBytes ? arenaKeepTop(s_ssBytes) : nullptr);
+    chainBegin();
+    s_ss.active = true;
+    printf("SRUSH special: from zone %d act %d at (%d,%d), rings %d, %u B kept\n", s_ss.zone, s_ss.act, s_ss.x,
+           s_ss.y, (int)s_ss.rings, (unsigned)s_ssBytes);
+    if (!startSpecialInternal(s_ss.zone)) returnToStage();
+}
 static void finishSpecial() {
     SpecialResult r;
     memset(&r, 0, sizeof(r));
@@ -1764,6 +1889,11 @@ static void finishSpecial() {
     s_inSpecial = false;
     printf("SRUSH special: stage %d %s, rings %d of %d / %d, %d frames\n", r.stage + 1, r.cleared ? "cleared" : "failed",
            r.rings, r.quota_1, r.quota_2, r.frames);
+    s_emeralds = r.emerald_flags;   /* SpecialStage_Shutdown: unk28 |= 1 << stage when cleared */
+    if (s_ss.active) {
+        returnToStage();
+        return;
+    }
     startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0);
 }
 
@@ -1801,18 +1931,18 @@ static void startAfterCutscene() {
     }
     if (s_csAfter == CsAfter::Menus && s_csNext == CS_NEXT_ZONEMAP) {
         /* DemoScript 4 (SceneChange_ToZoneMap_1_0, progress saved): the zone map */
-        startMenusInternal(true, MENU_EXIT_QUIT, 0, s_csLives, gSaveData.unkF, 0);
+        startMenusInternal(true, MENU_EXIT_QUIT, 0, s_csLives, s_emeralds, 0);
         return;
     }
     if (s_csAfter == CsAfter::Stage) {
         char pakName[16];
         stagePakForRequest(s_csReq.zone, s_csReq.act, pakName);
         if (startStageInternal(pakName, s_csReq.character, s_csReq.mode, s_menuDiff, s_menuLang, false)) return;
-        startMenusInternal(true, MENU_EXIT_QUIT, 0, 3, 0, 0);
+        startMenusInternal(true, MENU_EXIT_QUIT, 0, 3, s_emeralds, 0);
         return;
     }
     if (s_csAfter == CsAfter::MenusCleared) {
-        startMenusInternal(true, MENU_EXIT_CLEARED, s_csScore, s_csLives, gSaveData.unkF, s_csTime);
+        startMenusInternal(true, MENU_EXIT_CLEARED, s_csScore, s_csLives, s_emeralds, s_csTime);
         return;
     }
     startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0);
@@ -1826,7 +1956,7 @@ static void finishCutscene() {
         if (r->progress >= 0) {
             if (chara) SaveData_SetBlazeProgress((uint16_t)r->progress);
             else SaveData_SetSonicProgress((uint16_t)r->progress);
-            SaveData_StoreLives(chara, (uint8_t)g_dcp_world.lives, (uint16_t)gSaveData.unkF);
+            SaveData_StoreLives(chara, (uint8_t)g_dcp_world.lives, (uint16_t)s_emeralds);
         }
         if (r->set_save_flags) SaveData_SetProgressFlags(SaveData_GetProgressFlags() | r->set_save_flags);
         if (r->set_sonic_progress >= 0) SaveData_SetSonicProgress((uint16_t)r->set_sonic_progress);
@@ -2096,6 +2226,8 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
 #endif
         if (req.kind == MENU_REQ_STAGE || req.kind == MENU_REQ_DEMO) {
             s_lastReq = req;
+            s_ss.active = false;
+            s_emeralds = req.emeralds;
             s_menuMode = req.mode;
             s_menuDiff = (gSaveData.unk8 & 1u) ? 0 : 1;
             char pakName[16];
@@ -2136,7 +2268,7 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
             if (!startStageInternal(pakName, req.character, req.mode, s_menuDiff, s_menuLang,
                                     req.kind == MENU_REQ_DEMO)) {
                 /* Failed to load stage -> return cleanly to menus! */
-                startMenusInternal(true, MENU_EXIT_QUIT, 0, 3, 0, 0);
+                startMenusInternal(true, MENU_EXIT_QUIT, 0, 3, s_emeralds, 0);
             }
             return;
         }
@@ -2168,6 +2300,12 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
     keys = scriptedKeys(tick);
 #else
     keys = mapPs1Pad(padButtons);
+#if SR_DEBUG_OVERLAY || SR_TEST
+    if (s_dbgRingAt > 0 && s_player.gimmick) {
+        s_player.tension = 0x12c0;
+        keys |= DCP_KEY_Y;
+    }
+#endif
     if (keys != 0) s_userInputSeen = true;
 #endif
     uint16_t pressed = (uint16_t)(keys & (uint16_t)~s_prevButtons);
@@ -2309,6 +2447,38 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
         if (s_hasModel) pm1PlayerStep(&s_player, 1);
         if (ui_is_paused()) rumbleStop();
     }
+#if SR_DEBUG_OVERLAY || SR_TEST
+    if (s_dbgSpecialAt > 0 && !s_inDemoMode && s_hasUi && !ui_titlecard_active() && (int32_t)g_dcp_world.frame == s_dbgSpecialAt) {
+        s_dbgSpecialAt = -1;
+        s_ssPending = true;
+        s_player.y -= (s_player.grav_rot != 0 ? -0x118 : 0x118) << 8;   /* where a ring would have been */
+    }
+#endif
+#if SR_DEBUG_OVERLAY || SR_TEST
+    if (s_dbgRingAt > 0 && s_hasUi && !ui_titlecard_active() && (int32_t)g_dcp_world.frame >= s_dbgRingAt) {
+        if (!s_player.gimmick && !s_ssPending && g_dcp_world.frame < (uint32_t)s_dbgRingAt + 240u) { /* held there until it takes him */
+            const rlvl_object_t *o = reinterpret_cast<const rlvl_object_t *>(reinterpret_cast<const uint8_t *>(s_hdr) +
+                                                                             s_hdr->sec[RLVL_SEC_OBJECTS].offset);
+            for (uint32_t i = 0; i < s_hdr->num_objects; i++)
+                if (o[i].type == 0x9e) {
+                    s_player.x = ((int32_t)o[i].x - 4) << 8;
+                    s_player.y = (int32_t)o[i].y << 8;
+                    s_player.vel_y = 0;
+                    s_player.rings = 34;
+                    if (g_dcp_world.frame == (uint32_t)s_dbgRingAt + 60u) objects_respawn_view(); /* the camera is there */
+                    break;
+                }
+        }
+        if (s_ssPending) s_dbgRingAt = -1;
+    }
+#endif
+    if (s_ssPending) {
+        if (!s_inDemoMode && !s_isBoss && s_hasObj && s_hasMenusDisc && g_dcp_world.zone < 7) {
+            enterSpecialFromStage();
+            return;
+        }
+        s_ssPending = false;
+    }
     if (s_screenFlash > 0) s_screenFlash--;
     if (s_hasUi) {
         ui_post_update(&s_player);
@@ -2354,7 +2524,10 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
                                               CsAfter::MenusCleared))
                         return;
                 }
-                startMenusInternal(true, how, sc, lv, gSaveData.unkF, tm);
+                startMenusInternal(true, how, sc, lv, s_emeralds, tm);
+#if SR_DEBUG_OVERLAY || SR_TEST
+                printf("SRUSH core: emeralds %02x, in the save %02x, lives %d\n", (unsigned)s_emeralds, (unsigned)gSaveData.unkF, lv);
+#endif
                 return;
             }
         }

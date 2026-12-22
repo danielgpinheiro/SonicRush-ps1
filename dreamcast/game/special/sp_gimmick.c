@@ -211,7 +211,7 @@ void SpecialStageObjList_Update(SpObjList *g) {
     }
 }
 
-BOOL SpecialStageObjList_IsCulled(SpObj *p) {
+static inline BOOL is_culled(const SpObj *p, VecFx32 *view) {
     s32 sx, sy;
     VecFx32 out;
     if (p->pos.z < -0x258000)
@@ -219,6 +219,7 @@ BOOL SpecialStageObjList_IsCulled(SpObj *p) {
     if (p->pos.x > 0x64000 || p->pos.x < -0x64000)
         return TRUE;
     sp_mult_run(&p->pos, &g_sp_view, &out);
+    *view = out;
 #ifdef SRUSH_PS1
     (void)sx;
     (void)sy;
@@ -233,6 +234,10 @@ BOOL SpecialStageObjList_IsCulled(SpObj *p) {
     if (p->pos.y > 0xc8000 || p->pos.y < -0xc8000)
         return TRUE;
     return FALSE;
+}
+BOOL SpecialStageObjList_IsCulled(SpObj *p) {
+    VecFx32 v;
+    return is_culled(p, &v);
 }
 
 static void set_rot(MtxFx33 *rot, const SpObj *e) {
@@ -256,11 +261,12 @@ static void set_rot(MtxFx33 *rot, const SpObj *e) {
 void SpecialStageObjList_Draw(SpObjList *p) {
     SpObj *e;
     s32 idx;
+    VecFx32 view;
     sp_gte_run();
     for (e = p->head.next; e != &p->tail; e = e->next) {
         if (e->unk60 & 5)
             continue;
-        if (SpecialStageObjList_IsCulled(e) == 1)
+        if (is_culled(e, &view) == 1)
             continue;
         if (e->unkAC) {
             e->unkAC->scale[0] = e->scale.x;
@@ -280,6 +286,13 @@ void SpecialStageObjList_Draw(SpObjList *p) {
                 e->unkB0->cb[1] = 3;
                 e->unkB0->cb[2] = 0;
             }
+#ifdef SP_PS1
+            if (e->unkB0->type == 2 && !(e->unk60 & 0x40)) {
+                idx = (s32)(((e->unk64 & 0x2000) ? e->unk16 : e->unk14) & 0xffff) >> 4;
+                sp_draw_billboard(e->unkB0, &view, &e->scale, SIN_IDX(idx), COS_IDX(idx));
+                continue;
+            }
+#endif
             e->unkB0->scale[0] = e->scale.x;
             e->unkB0->scale[1] = e->scale.y;
             e->unkB0->scale[2] = e->scale.z;

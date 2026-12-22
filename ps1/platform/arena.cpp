@@ -11,6 +11,7 @@ struct alignas(8) ContigPools {
     uint8_t pool[kArenaBytes[kArPool]];
 };
 ContigPools s_pools;
+uint32_t s_keep;   /* arenaKeepTop: bytes at the end of the pool that no reset or merge gives out */
 }  // namespace
 
 /* the top-of-RAM overlay slot, placed by ps1/overlay.ld */
@@ -26,22 +27,28 @@ void arenaInit() {
 
 void arenaSetMergedPackPool(bool merged) {
     if (merged) {
-        g_arena[kArPack].setup(kArPack, s_pools.pack, sizeof(s_pools.pack) + sizeof(s_pools.pool));
+        g_arena[kArPack].setup(kArPack, s_pools.pack, sizeof(s_pools.pack) + sizeof(s_pools.pool) - s_keep);
         g_arena[kArPool].setup(kArPool, s_pools.pool + sizeof(s_pools.pool), 0);
     } else {
         g_arena[kArPack].setup(kArPack, s_pools.pack, sizeof(s_pools.pack));
-        g_arena[kArPool].setup(kArPool, s_pools.pool, sizeof(s_pools.pool));
+        g_arena[kArPool].setup(kArPool, s_pools.pool, sizeof(s_pools.pool) - s_keep);
     }
 }
 
+void *arenaKeepTop(uint32_t bytes) {
+    s_keep = (bytes + 15u) & ~15u;
+    arenaSetMergedPackPool(false);
+    return s_pools.pool + sizeof(s_pools.pool) - s_keep;
+}
+
 void arenaExtendPackIntoPool() {
-    g_arena[kArPack].extendTo(s_pools.pool + sizeof(s_pools.pool));
+    g_arena[kArPack].extendTo(s_pools.pool + sizeof(s_pools.pool) - s_keep);
     g_arena[kArPool].setup(kArPool, s_pools.pool + sizeof(s_pools.pool), 0);
 }
 
 void arenaRestorePackPoolSplit() {
     g_arena[kArPack].extendTo(s_pools.pack + sizeof(s_pools.pack));
-    g_arena[kArPool].setup(kArPool, s_pools.pool, sizeof(s_pools.pool));
+    g_arena[kArPool].setup(kArPool, s_pools.pool, sizeof(s_pools.pool) - s_keep);
 }
 
 bool arenaOwns(const void *p) {

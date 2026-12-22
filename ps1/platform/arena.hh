@@ -40,6 +40,9 @@ class Arena {
 extern Arena g_arena[kArCount];
 void arenaInit();
 void arenaSetMergedPackPool(bool merged);
+/* `bytes` at the end of the pool that outlive every reset and merge, until arenaKeepTop(0): what an act leaves for its
+ * return from a Special Stage. Both arenas start empty. */
+void *arenaKeepTop(uint32_t bytes);
 void arenaExtendPackIntoPool();
 void arenaRestorePackPoolSplit();
 /* `bytes` from the top end of an arena, keeping `keep` free below: safe beside a mark() / release() pair in progress.

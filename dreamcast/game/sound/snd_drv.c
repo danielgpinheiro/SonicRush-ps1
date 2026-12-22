@@ -104,6 +104,7 @@ typedef struct {
 typedef struct {
     int active; int type; int wave; int duty;
     uint64_t pos; int vol, shift, pan, timer;
+    uint64_t step; int stepTimer; /* step = 512 * 2^32 / stepTimer */
     const SndBank *bank;
 } HwChan;
 static ExChan ch[SND_CH_NUM]; static HwChan hw[SND_CH_NUM];
@@ -531,10 +532,10 @@ static void exchannel_main(void) {
         /* lfo */
         int lfo = 0;
         {
-            int64_t r = e->lfo.target == 1 ? 60 : 64;
+            const int64_t r = e->lfo.target == 1 ? 60 : 64;
             int val = 0;
             if (e->lfo.depth && e->lfoDelayCnt >= e->lfo.delay) val = sin_idx(e->lfoCounter >> 8) * e->lfo.depth * e->lfo.range;
-            lfo = (int)((r * val) >> 14);
+            if (val) lfo = (int)((r * val) >> 14);
             if (e->lfoDelayCnt < e->lfo.delay) e->lfoDelayCnt++;
             else {
                 uint32_t tmp = e->lfoCounter; tmp += e->lfo.speed << 6; tmp >>= 8;
@@ -584,7 +585,8 @@ static void hw_advance(void) {
         HwChan *h = &hw[i];
         if (h->active != 1) continue;
         const SrbWave *w = &h->bank->waves[h->wave];
-        uint64_t step = ((uint64_t)512 << 32) / (uint64_t)h->timer;
+        if (h->stepTimer != h->timer) { h->stepTimer = h->timer; h->step = ((uint64_t)512 << 32) / (uint64_t)h->timer; }
+        uint64_t step = h->step;
         if (h->type != 0) { h->pos += step * (uint64_t)n; continue; } /* PSG / noise: endless */
         uint64_t last = (h->pos + step * (uint64_t)(n - 1)) >> 32;
         if (last >= w->samples) {
@@ -610,6 +612,9 @@ void snd_drv_frame(void) {
     frameNo++;
     for (int i = 0; i < 16; i++) {
         regs[i].active = hw[i].active == 1;
+#if defined(SRUSH_PS1) && defined(__mips__)
+        if (hw[i].active != 1) continue; /* a silent channel's registers are not read */
+#endif
         regs[i].wave = hw[i].wave; regs[i].vol = hw[i].vol; regs[i].shift = hw[i].shift;
         regs[i].pan = hw[i].pan; regs[i].timer = hw[i].timer;
     }

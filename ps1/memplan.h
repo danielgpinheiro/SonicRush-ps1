@@ -32,7 +32,11 @@
  * ZONES.OVL (~110 KiB) + resident Z*SPR.PAK VFS0+STBL (66..82 KiB) + Z*GMK.PAK (0..25 KiB) + scratch,
  * leaving ~115 KiB free heap below OverlaySlot for objects + UI + audio. */
 #define SR_ARENA_PACK_BYTES (388u * 1024)
+#if SR_DEBUG_OVERLAY
+#define SR_ARENA_POOL_BYTES (352u * 1024) /* the debug build's own code */
+#else
 #define SR_ARENA_POOL_BYTES (360u * 1024)
+#endif
 #else
 #define SR_ARENA_PACK_BYTES (544u * 1024)
 #define SR_ARENA_POOL_BYTES (208u * 1024)

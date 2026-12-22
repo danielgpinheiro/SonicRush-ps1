@@ -30,6 +30,8 @@ void sp3d_model(void *mdl, const Sp3dAnim &jnt, const Sp3dAnim &vis, const Sp3dA
                 int light);
 /* a quad of w x h image pixels in the world; facing: parallel to the screen, sx / sy its scale */
 void sp3d_sprite(const Sp3dSprite &im, const int32_t world[12], bool facing, int32_t sx, int32_t sy, bool hflip);
+/* the same with its place in view space already: v[9..11], and its two sides' unit vectors v[0..2], v[3..5] (not facing) */
+void sp3d_sprite_view(const Sp3dSprite &im, const int32_t v[12], bool facing, int32_t sx, int32_t sy, bool hflip);
 
 void *sp_heap_alloc(uint32_t n);
 void *sp_heap_alloc_high(uint32_t n);
