@@ -76,7 +76,7 @@ own full-size lines do the same (7 to 17 of 28 finished on the host).
 
 ## 7. Open
 
-- RV-85 (dips under 30), RV-81 (backdrop seam in zones 2 and 7), RV-83 (after-image): P12b.
+- RV-85 (dips under 30), RV-81 (backdrop seam in zones 2 and 7), RV-83 (after-image): P17b.
 - Never tried on a console.
 
 ## 8. Test aids
