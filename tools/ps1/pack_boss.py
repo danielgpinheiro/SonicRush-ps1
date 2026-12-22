@@ -518,10 +518,14 @@ def split_assets(files: list[str]) -> tuple[list[str], list[str], list[str]]:
     return dcms, dcas, dcvs
 
 
-def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[str] | None = None) -> None:
-    """boss_key 'cs' with files: a cutscene scene pack (the same runtime sections, no BDAT)."""
+def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[str] | None = None,
+                   models_dir: Path | None = None, anim_opts: dict | None = None,
+                   extra: list[tuple[str, bytes]] | None = None, subdivide: bool = True) -> None:
+    """boss_key 'cs' with files: a cutscene scene pack (the same runtime sections, no BDAT). P13 (pack_special.py):
+    models_dir names another converted set, anim_opts are pack_dani's options, extra sections go before the VRAM tail
+    and subdivide=False keeps the skies' faces whole."""
     dcms, dcas, dcvs = parse_assets(boss_key) if files is None else split_assets(files)
-    models_dir = ROOT / "build/dreamcast/models"
+    models_dir = models_dir or ROOT / "build/dreamcast/models"
     parsed = []
     dcm_names: list[str] = []
     for fname in dcms:
@@ -625,7 +629,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
                     "default": default, "flags": 0, "first_vertex": len(raw_verts),
                     "verts": [], "first_face": len(raw_faces), "faces": [], "map": {}}
 
-        is_sky = "_sky" in fname
+        is_sky = "_sky" in fname and subdivide
         is_heavy_sky = is_sky and "bsf_sky" in fname
         is_floor_base = ("bs6_base" in fname)
         is_arena_or_sky = (
@@ -796,7 +800,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
             # Boss 7 shares M06.PAK / BLZ.PAK resident son.dca (ALL 81 anims at stride=2, zero RAM duplication!)
             continue
         else:
-            dani = pack_dani(p, set(range(na)), stride=eff_stride)
+            dani = pack_dani(p, set(range(na)), stride=eff_stride, **(anim_opts or {}))
         while len(anmb) & 3:
             anmb.append(0)
         off = len(anmb)
@@ -845,6 +849,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
     if mpls:
         sections.append(("MPLS", mpls))
 
+    sections += extra or []
     if boss_key == "cs":
         pass
     elif boss_key == "bex":

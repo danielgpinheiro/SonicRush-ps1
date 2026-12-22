@@ -160,6 +160,8 @@ def convert(src: Path, cap: int) -> bytes:
     def work(item):
         i, (samples, loop_start, timer, loop, fmt, digest) = item
         stored = stored_rates[i]
+        if samples == 0:                  # a wave nothing plays (sp_bank.py): the priming block and an end block
+            return i, bytes(16) + b"\0\1" + bytes(14)
         key = "%s_%d" % (digest[:12], stored)
         if (digest, stored) in cache:
             return i, cache[(digest, stored)]
