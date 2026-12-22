@@ -1450,6 +1450,7 @@ extern "C" int ps1_file_load(const char *path, u8 **out, u32 *size) {
  * "key=value" lines. autoclear=N clears the act (goal / boss defeated) at stage frame N after the title card. */
 static int32_t s_dbgAutoClear = -1;
 static int32_t s_dbgAutoPress = 0;   /* SRDEBUG autopress=N */
+static uint32_t s_dbgCrash;          /* SRDEBUG crash=N[h] */
 static int32_t s_dbgSpecialAt = -1;  /* SRDEBUG ssat=N */
 static int32_t s_dbgRingAt = -1;     /* SRDEBUG ssring=N */
 static bool s_dbgRumble = false;     /* SRDEBUG rumble=1: each change of the motor bytes on the TTY */
@@ -1558,6 +1559,11 @@ static void readDebugTxt() {
             for (c += 7; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
             g_srCdDropTest = v;
             printf("SRUSH debug: CD read %u from now loses its READN\n", (unsigned)v);
+        }
+        if (strncmp(c, "crash=", 6) == 0) { /* crash=N an exception at frame N, crash=Nh a hang: the crash box */
+            uint32_t v = 0;
+            for (c += 6; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
+            s_dbgCrash = *c == 'h' ? v | 0x80000000u : v;
         }
         while (*c && *c != '\n') c++;
         if (*c) c++;
@@ -2025,6 +2031,10 @@ static void vsTick(uint32_t pad1, uint32_t pad2) {
 void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
     if (!s_ready) return;
 #if SR_DEBUG_OVERLAY || SR_TEST
+    if (s_dbgCrash && ::g_srFrame > (s_dbgCrash & 0x7fffffffu)) {
+        if (!(s_dbgCrash >> 31)) *reinterpret_cast<volatile uint32_t *>(0x80000001u) = 0;
+        for (;;) asm volatile("");
+    }
     if (s_dbgAutoPress > 0 && ((g_srCoreTick ? g_srCoreTick : ::g_srFrame) % (uint32_t)s_dbgAutoPress) < 4u) padButtons |= 1u << 14;
     if (s_dbgRumble) {
         static uint32_t last;

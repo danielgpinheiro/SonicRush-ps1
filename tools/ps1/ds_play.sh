@@ -3,6 +3,7 @@
 #
 #   tools/ps1/ds_play.sh --kind playz11dbg [--frames 1800] [--every 60] [--no-build] [--out DIR]
 #                        [--input "F:Binding:V" ...] [--script FILE] [--card IMAGE] [--card2 IMAGE] [--analog]
+#                        [--cue DISC (instead of the kind's, no build)]
 #
 # --input / --script lines are "frame:Binding:value" for pad 1 or "frame:pad:Binding:value"
 # (Binding = Up Down Left Right Cross Circle Square Triangle L1 R1 L2 R2 Start Select; value 0 or 1).
@@ -15,7 +16,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 WS=$(cd ../.. && pwd)
 KIND=playz11dbg; FRAMES=1800; EVERY=60; NOBUILD=0; OUTDIR=""; INPUTS=()
-CARDSET2=(); CARDS=("" ""); PAD=DigitalController
+CUE=""; CARDSET2=(); CARDS=("" ""); PAD=DigitalController
 add_input() {
     local s=$1 n
     n=$(awk -F: '{print NF}' <<<"$s")
@@ -28,6 +29,7 @@ while [ $# -gt 0 ]; do
     --frames) FRAMES=${2:?}; shift 2 ;;
     --every) EVERY=${2:?}; shift 2 ;;
     --no-build) NOBUILD=1; shift ;;
+    --cue) CUE=$(cd "$(dirname "${2:?}")" && pwd)/$(basename "$2"); NOBUILD=1; shift 2 ;;
     --out) OUTDIR=${2:?}; shift 2 ;;
     --card) CARDS[0]=$(cd "$(dirname "${2:?}")" && pwd)/$(basename "$2"); shift 2 ;;
     --card2) CARDS[1]=$(cd "$(dirname "${2:?}")" && pwd)/$(basename "$2"); shift 2 ;;
@@ -59,10 +61,10 @@ done
     -setting GPU/UseThread=false -setting "BIOS/SearchDirectory=$BIOSDIR" -setting BIOS/PathNTSCU=SCPH101.BIN \
     -setting BIOS/PatchFastBoot=true -setting BIOS/TTYLogging=true "${CARDSET[@]}" \
     -setting "Pad1/Type=$PAD" -setting Display/CropMode=None ${CARDSET2[@]+"${CARDSET2[@]}"} ${INPUTS[@]+"${INPUTS[@]}"} \
-    ${DS_SETTINGS:-} "$ROOT/$BUILD/game.cue" >"$OUTDIR/run.log" 2>&1
+    ${DS_SETTINGS:-} "${CUE:-$ROOT/$BUILD/game.cue}" >"$OUTDIR/run.log" 2>&1
 ST=$?
 grep -a 'I/TTY: SRUSH' "$OUTDIR/run.log" | sed 's/.*I\/TTY: //' | sort | uniq -c | sort -rn | head -25
-mv "$OUTDIR"/game/*.png "$OUTDIR"/ 2>/dev/null
+mv "$OUTDIR"/*/*.png "$OUTDIR"/ 2>/dev/null
 echo "ds_play $KIND: exit $ST, $(ls "$OUTDIR"/*.png 2>/dev/null | wc -l | tr -d ' ') frames in $OUTDIR"
 [ "$ST" -eq 124 ] && { echo "ds_play.sh: watchdog" >&2; exit 3; }
 exit 0

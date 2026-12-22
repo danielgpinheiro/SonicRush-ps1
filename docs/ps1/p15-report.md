@@ -80,13 +80,13 @@ the boss pages' 192 columns unused).
 
 ## 6. Passed on
 
-- **Speed** (P12b / P18): the transform runs 30–40 fps, PD42 34–35 fps, PD22 about 15 fps; the boss at 30 / 60.
+- **Speed** (P12b / P20): the transform runs 30–40 fps, PD42 34–35 fps, PD22 about 15 fps; the boss at 30 / 60.
 - **Boss talks** (D15-2): the talks of Boss 7 / Boss F are deferred to P12b (they need the talk next to those
   overlays).
-- The ExtraEnding / Ending loads take 2 s (120 vblanks) and 14 s (854 vblanks) before the first picture (P18
+- The ExtraEnding / Ending loads take 2 s (120 vblanks) and 14 s (854 vblanks) before the first picture (P20
   load-time pass, RV-36).
 - The three full-story autopilot runs of the brief's WP3 (`AUTOMAP=s/b/x`) need the P16 save path and a route
-  driver; they move to P18's regression adapter (RV-14).
+  driver; they move to P20's regression adapter (RV-14).
 
 ## 7. Cleanup
 

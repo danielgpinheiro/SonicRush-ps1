@@ -336,8 +336,16 @@ static void TitleDemo_Compose(void) {
     mn_comp_reset(1);
     g_mn_comp.fill = 0xffffffff;
     g_mn_comp.split_bright = 1;
+#if defined(SRUSH_PS1)   /* pictures and logo pixel for pixel: at 0.94x the sliding pictures lost a row in 16, seen as lines (RV-90) */
+    /* each picture runs off one side of the DS screen: Blaze's to the left edge, Sonic's to the right one */
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(0), MNI(0), MN_PS1_PANEL, 0x7, 1);
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(128), MNI(0), MN_PS1_PANEL, 0xb, 1);
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(64), MNI(0), MN_PS1_PANEL, 0xe, 0);
+    mn_comp_add(1, MNI(8), MNI(24), MNI(248), MNI(128), MNI(80), MNI(272), MN_PS1_PANEL, (1 << 0) | (1 << 1) | (1 << 2), 0);
+#else
     mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(80), MNI(0), MNF(1.875f), 1 << 1, 0);
     mn_comp_add(1, MNI(8), MNI(24), MNI(248), MNI(128), MNF(320.0f - 120.0f * 1.15f), MNI(360), MNF(1.15f), (1 << 0) | (1 << 1) | (1 << 2), 0);
+#endif
 }
 
 void TitleDemo_Start(void) {

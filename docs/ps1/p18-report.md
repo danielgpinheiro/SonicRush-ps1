@@ -1,0 +1,22 @@
+# P18 Report — Problems the User Reports
+
+**Status:** OPEN, the list grows (first round 2026-12-22). In the emulators; not tried on a console.
+Brief: `docs/ports/sonic-rush/execution/p18-user-reports.md`. Ledger: RV-87 to RV-91 in `review-2026-12.md`.
+
+## Round 1 (2026-12-22)
+
+| Report | Fix | Check |
+|---|---|---|
+| R1 no music | static table in `sound/bgm.c`, failures printed | `SRUSH bgm: 121 streams, 0 refused` in every run; `test_bgm_table.py` |
+| R2 Special Stage stops on a blank screen | `sampleDani` (`ps1/render/boss_ps1.cpp`) reads the compact animation form | PCSX-Redux with Debug on: 0 bad reads and no pause (5,045 bad reads in one run before); Sonic runs, before he stood stiff; all 14 acts enter their stage; `test_dani_compact.py` fails on the old reader |
+| R3 lines in the slides before the title | `mn_project` clips with the whole picture's size; quads split at pages | 0 rows off a pure slide (22–45 before); `test_menu_quads.py` |
+| R4 unreadable text | PS1 layouts at one DS pixel a pixel | Options, Difficulty and the main menu seen in PCSX-Redux; the other screens as host pictures; menus 47 / 47, flow 75 / 75, vs 223 / 223 |
+| R5 green at the top of act 1 | `drawBg` in `ps1/render/stage.cpp` | looked at in the 14 acts of zones 1–7 |
+
+Why R2 was missed in P13: the host comparison covers the game's logic, not the pose, and the test runs had the debugger
+off, where the bad reads give a value and go on. The emulator's log had the lines; nothing looked for them.
+
+Test aids: a debug build that crashes, or finishes no frame for 45 s, shows a blue box of eight-digit words (cause or
+`FFFFFFFF` for a hang, address, bad address, return address, stack, v0, frame). `SRDEBUG="crash=N"` / `crash=Nh` try it.
+
+Open: Battle Play's character select is drawn at 0.625; the button legends of the menus show the DS letters.

@@ -24,6 +24,8 @@
 #include <psyqo/kernel.hh>
 #include <psyqo/xprintf.h>
 
+#include "common/kernel/events.h"
+
 #include "platform/arena.hh"
 #include "platform/cdread.hh"
 #include "debug_overlay.h"
@@ -134,6 +136,53 @@ uint32_t g_srBiosExc;
 uint32_t g_srCrashRegs[8];
 uint32_t g_srCrashStack[256];
 void srExcStub();
+/* the same words on the picture, for a player without the TTY: a blue box, one hexadecimal word a line, over whatever
+ * was last shown (a crash used to look like a frozen or blank screen; RV-88). Both buffers, polled GP0 rectangles. */
+static void crashBox(const uint32_t *w, int n) {
+    static const uint16_t kHex[16] = {0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249,
+                                      0x7bef, 0x7bcf, 0x7bed, 0x6bae, 0x7927, 0x6b6e, 0x79e7, 0x79e4};
+    volatile uint32_t &gp0 = *reinterpret_cast<volatile uint32_t *>(0xbf801810u);
+    volatile uint32_t &gp1 = *reinterpret_cast<volatile uint32_t *>(0xbf801814u);
+    *reinterpret_cast<volatile uint32_t *>(0xbf8010a8u) = 0; /* stop the GPU's DMA */
+    gp1 = 0x01000000u;
+    gp1 = 0x04000000u;
+    const auto put = [&](uint32_t v) {
+        for (int i = 0; i < 100000 && !(gp1 & (1u << 28)); i++) {
+        }
+        gp0 = v;
+    };
+    const auto rect = [&](uint32_t c, int x, int y, int rw, int rh) {
+        put(0x60000000u | c);
+        put((uint32_t)y << 16 | (uint32_t)x);
+        put((uint32_t)rh << 16 | (uint32_t)rw);
+    };
+    put(0xe3000000u);
+    put(0xe4000000u | 511u << 10 | 1023u);
+    put(0xe5000000u);
+    for (int fb = 0; fb < 512; fb += 256) {
+        rect(0xa00000u, 16, fb + 16, 84, 8 + n * 14);
+        for (int l = 0; l < n; l++)
+            for (int d = 0; d < 8; d++)
+                for (int b = 0; b < 15; b++)
+                    if (kHex[w[l] >> (28 - d * 4) & 15] >> (14 - b) & 1)
+                        rect(0xffffffu, 22 + d * 9 + b % 3 * 2, fb + 21 + l * 14 + b / 3 * 2, 2, 2);
+    }
+    gp1 = 0x03000000u; /* display on */
+}
+/* no frame finished for 45 s (no load is that long): the same box with where the program is, once; it goes on */
+static void hangWatch() {
+    static uint32_t frame, since;
+    if (g_srFrame != frame) {
+        frame = g_srFrame;
+        since = 0;
+    }
+    if (++since != 45u * 60u) return;
+    const uint32_t tcb = **reinterpret_cast<uint32_t *volatile *>(0x80000108u);
+    const uint32_t *r = reinterpret_cast<const uint32_t *>(tcb + 8);
+    const uint32_t shown[] = {0xffffffffu, r[32], 0, r[31], r[29], r[2], frame};
+    printf("SRUSH HANG epc %08x ra %08x sp %08x frame %u\n", (unsigned)r[32], (unsigned)r[31], (unsigned)r[29], (unsigned)frame);
+    crashBox(shown, 7);
+}
 [[noreturn]] void srCrashTty() {
     uint32_t epc, bad, cause;
     asm volatile("mfc0 %0, $14; nop" : "=r"(epc));
@@ -144,6 +193,8 @@ void srExcStub();
            (unsigned)bad, (unsigned)r[0], (unsigned)r[1]);
     printf("SRUSH CRASH a0 %08x a1 %08x v0 %08x v1 %08x s0 %08x s1 %08x\n", (unsigned)r[2], (unsigned)r[3],
            (unsigned)r[4], (unsigned)r[5], (unsigned)r[6], (unsigned)r[7]);
+    const uint32_t shown[] = {cause, epc, bad, r[0], r[1], r[4], g_srFrame};
+    crashBox(shown, 7);
     for (;;) {
     }
 }
@@ -202,6 +253,8 @@ static void srInstallCrashTty() {
     v[0] = 0x3c1a0000u | (uint32_t)(a >> 16);      /* lui k0, hi */
     v[1] = 0x375a0000u | (uint32_t)(a & 0xffffu);  /* ori k0, k0, lo */
     syscall_flushCache();
+    /* the vertical blank's BIOS event, as psyqo's own frame counter (the kernel is not taken over) */
+    syscall_enableEvent(psyqo::Kernel::openEvent(0xf2000003, 2, EVENT_MODE_CALLBACK, []() { hangWatch(); }));
 }
 #endif
 

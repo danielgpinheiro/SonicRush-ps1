@@ -64,7 +64,7 @@ All 12 verified discs booted cleanly (`pass 7f fail 00`, `dir seeks 1`, `vblanks
 | `playz92dbg` | Reuse Act (`z92`) | Sonic | **60/60** | 1658 / 2048 | 1007 / 1024 | 324 / 508 | 257 | 9 / 652 | **PASS** |
 | `audt` | P10 Audio Regression (`z11` + XA Ch0↔Ch1) | Sonic | **60/60** | 1807 / 2048 | 911 / 1024 | 323 / 508 | 245 | 37 / 624 | **PASS** |
 
-*Note on `RAM` and `P18` optimization backlog*: `DEBUG_OVERLAY=1` adds ~4.5 KiB overlay buffer + ~12–15 scanlines/frame of HUD text; release builds have additional headroom. Occasional frames in `z51` (`sim + stg = ~260` on heavy scroll bursts) and `z61` peak RAM (`1916/2048 KiB` with `DEBUG_OVERLAY=1` due to `z61.PAK` `386 KiB` + `48 KiB` heap) are noted for `P18` tuning.
+*Note on `RAM` and `P20` optimization backlog*: `DEBUG_OVERLAY=1` adds ~4.5 KiB overlay buffer + ~12–15 scanlines/frame of HUD text; release builds have additional headroom. Occasional frames in `z51` (`sim + stg = ~260` on heavy scroll bursts) and `z61` peak RAM (`1916/2048 KiB` with `DEBUG_OVERLAY=1` due to `z61.PAK` `386 KiB` + `48 KiB` heap) are noted for `P20` tuning.
 
 ### Visual Sign-Off Evidence (Retained Artifacts)
 

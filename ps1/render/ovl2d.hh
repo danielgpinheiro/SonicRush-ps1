@@ -120,8 +120,53 @@ void emitBrightnessOverlay(int ot, int x0, int y0, int x1, int y1, int bright) {
     p[3] = packXY(x1 - x0, y1 - y0);
 }
 
-/* Emit a textured quad spanning arbitrary texel coords (u0..u1, v0..v1) in Q8 on a VRAM rect (vx, vy),
- * automatically splitting at PS1 TPage boundaries (128px for 8bpp, 256px for 4bpp) so UV never wraps! */
+/* One axis of a textured quad cut into pieces a PS1 primitive can carry: a piece never crosses a texture page (1 << shift
+ * texels), and a piece that would end on texel 256 (its edge does not fit 8 bits) gives its last texel to a piece of
+ * its own (squeezing the span to 255 instead dropped a texel in the middle of it, RV-90). s, len: screen Q8; a0, a1: texels Q8 (a1 < a0 = flipped); base: texel of a = 0. */
+struct QuadSpan { int16_t p0, p1; uint8_t t0, t1; uint8_t page; };
+int splitQuadAxis(QuadSpan *out, int max, int32_t s, int32_t len, int32_t a0, int32_t a1, int base, int shift) {
+    const bool flip = a1 < a0;
+    const int32_t lo = flip ? a1 : a0, hi = flip ? a0 : a1, span = hi - lo;
+    const int size = 1 << shift;
+    int n = 0;
+    for (int32_t cur = lo; cur < hi && n < max;) {
+        const int page = (base + ((cur + 128) >> 8)) >> shift;
+        const int org = (page << shift) - base; /* texel of the page's first one */
+        int32_t end = (int32_t)(org + size) << 8;
+        if (end > hi) end = hi;
+        int t0 = ((cur + 128) >> 8) - org, t1 = ((end + 128) >> 8) - org;
+        if (t1 > 255 && t0 < 255) {
+            end = (int32_t)(org + 255) << 8;
+            t1 = 255;
+        }
+        if (flip && t0 == 0 && t1 > 1) { /* the same at the other end: a flipped piece's edge would be texel -1 */
+            end = (int32_t)(org + 1) << 8;
+            t1 = 1;
+        }
+        if (end <= cur) break;
+        const int32_t q0 = flip ? hi - end : cur - lo, q1 = flip ? hi - cur : end - lo;
+        const int32_t d0 = q0 ? (int32_t)(((int64_t)q0 * len) / span) : 0;
+        const int32_t d1 = q1 != span ? (int32_t)(((int64_t)q1 * len) / span) : len;
+        if (t1 > 255) t1 = 255;
+        if (flip) { /* the first pixel shows the last texel of the span, end - 1 */
+            const int f0 = t1 > t0 ? t1 - 1 : t0, f1 = t0 > 0 ? t0 - 1 : 0;
+            t0 = f0;
+            t1 = f1;
+        }
+        QuadSpan &o = out[n];
+        o.p0 = (int16_t)((s + d0 + 128) >> 8);
+        o.p1 = (int16_t)((s + d1 + 128) >> 8);
+        o.t0 = (uint8_t)t0;
+        o.t1 = (uint8_t)t1;
+        o.page = (uint8_t)page;
+        if (o.p1 > o.p0) n++;
+        cur = end;
+    }
+    return n;
+}
+
+/* A textured quad over any texels (u0..u1, v0..v1, Q8) of a VRAM rectangle at (vx, vy), cut at the texture pages
+ * (128 columns for 8bpp, 256 for 4bpp; 256 rows). */
 void emitTexturedQuad(int ot, int32_t sx0, int32_t sy0, int32_t sw, int32_t sh,
                       int32_t u0q, int32_t v0q, int32_t u1q, int32_t v1q,
                       uint16_t vx, uint16_t vy, bool is8bpp, uint32_t clutAttr, uint32_t argb,
@@ -129,67 +174,24 @@ void emitTexturedQuad(int ot, int32_t sx0, int32_t sy0, int32_t sw, int32_t sh,
     if (sw <= 0 || sh <= 0) return;
     const uint32_t a = (argb >> 24) & 0xFFu;
     if (a == 0) return;
-    const bool semi = (a < 248u);
-    const uint32_t cmd = (semi ? 0x2E000000u : 0x2C000000u) | (rgb & 0xFFFFFFu);
-    const int bppCode = is8bpp ? 1 : 0;
-    const int pagePx = is8bpp ? 128 : 256;
-    const int basePageX = vx & ~63;
-    const int uBasePx = (vx & 63) * (is8bpp ? 2 : 4);
-    const int vBasePx = vy & 255;
-
-    /* Handle HFLIP (u0 > u1) and VFLIP (v0 > v1) cleanly by tracking direction. */
-    const bool hflip = (u1q < u0q);
-    const int32_t uMinQ = hflip ? u1q : u0q;
-    const int32_t uMaxQ = hflip ? u0q : u1q;
-    const int32_t uSpanQ = uMaxQ - uMinQ;
-    if (uSpanQ <= 0) return;
-
-    int32_t curUQ = uMinQ;
-    while (curUQ < uMaxQ) {
-        const int absU = uBasePx + (curUQ >> 8);
-        const int col = absU / pagePx;
-        const int nextColPx = (col + 1) * pagePx;
-        const int32_t limitUQ = (nextColPx - uBasePx) << 8;
-        int32_t segEndUQ = uMaxQ < limitUQ ? uMaxQ : limitUQ;
-        if (segEndUQ <= curUQ) break;
-
-        /* Map [curUQ, segEndUQ] linearly to PS1 screen X [px0, px1] (Q8 -> integer px). */
-        int32_t px0, px1;
-        int locU0, locU1;
-        if (!hflip) {
-            px0 = (sx0 + (int32_t)(((int64_t)(curUQ - uMinQ) * sw) / uSpanQ) + 128) >> 8;
-            px1 = (sx0 + (int32_t)(((int64_t)(segEndUQ - uMinQ) * sw) / uSpanQ) + 128) >> 8;
-            locU0 = (uBasePx + ((curUQ + 128) >> 8)) - col * pagePx;
-            locU1 = (uBasePx + ((segEndUQ + 128) >> 8)) - col * pagePx;
-        } else {
-            px0 = (sx0 + (int32_t)(((int64_t)(uMaxQ - segEndUQ) * sw) / uSpanQ) + 128) >> 8;
-            px1 = (sx0 + (int32_t)(((int64_t)(uMaxQ - curUQ) * sw) / uSpanQ) + 128) >> 8;
-            locU0 = (uBasePx + ((segEndUQ + 128) >> 8)) - col * pagePx;
-            locU1 = (uBasePx + ((curUQ + 128) >> 8)) - col * pagePx;
-        }
-        const int py0 = (sy0 + 128) >> 8;
-        const int py1 = (sy0 + sh + 128) >> 8;
-        if (px1 > px0 && py1 > py0) {
-            int locV0 = vBasePx + ((v0q + 128) >> 8);
-            int locV1 = vBasePx + ((v1q + 128) >> 8);
-            /* Clamp upper edge of 256px span to 255 so u8 never wraps to 0! */
-            if (locU0 > 255) locU0 = 255; else if (locU0 < 0) locU0 = 0;
-            if (locU1 > 255) locU1 = 255; else if (locU1 < 0) locU1 = 0;
-            if (locV0 > 255) locV0 = 255; else if (locV0 < 0) locV0 = 0;
-            if (locV1 > 255) locV1 = 255; else if (locV1 < 0) locV1 = 0;
-            if (!hflip && locU1 > locU0 && locU1 == pagePx && pagePx == 256) locU1 = 255;
-            if (hflip && locU0 > locU1 && locU0 == pagePx && pagePx == 256) locU0 = 255;
-
-            const uint32_t tpage = makeTPage(basePageX + col * 64, vy, bppCode, 0);
+    const uint32_t cmd = (a < 248u ? 0x2E000000u : 0x2C000000u) | (rgb & 0xFFFFFFu);
+    QuadSpan us[8], vs[4];
+    const int nv = splitQuadAxis(vs, 4, sy0, sh, v0q, v1q, vy, 8);
+    const int nu = nv ? splitQuadAxis(us, 8, sx0, sw, u0q, u1q, (vx & 63) * (is8bpp ? 2 : 4), is8bpp ? 7 : 8) : 0;
+    for (int j = 0; j < nv; j++) {
+        const QuadSpan &v = vs[j];
+        const uint32_t v0 = (uint32_t)v.t0 << 8, v1 = (uint32_t)v.t1 << 8;
+        for (int i = 0; i < nu; i++) {
+            const QuadSpan &u = us[i];
+            const uint32_t tpage = makeTPage((vx & ~63) + u.page * 64, v.page << 8, is8bpp ? 1 : 0, 0);
             uint32_t *p = sr::chainPrim(9, ot);
             if (!p) return;
             p[0] = cmd;
-            p[1] = packXY(px0, py0); p[2] = (clutAttr << 16) | ((uint32_t)locV0 << 8) | (uint32_t)locU0;
-            p[3] = packXY(px1, py0); p[4] = (tpage << 16)    | ((uint32_t)locV0 << 8) | (uint32_t)locU1;
-            p[5] = packXY(px0, py1); p[6] = ((uint32_t)locV1 << 8) | (uint32_t)locU0;
-            p[7] = packXY(px1, py1); p[8] = ((uint32_t)locV1 << 8) | (uint32_t)locU1;
+            p[1] = packXY(u.p0, v.p0); p[2] = (clutAttr << 16) | v0 | u.t0;
+            p[3] = packXY(u.p1, v.p0); p[4] = (tpage << 16) | v0 | u.t1;
+            p[5] = packXY(u.p0, v.p1); p[6] = v1 | u.t0;
+            p[7] = packXY(u.p1, v.p1); p[8] = v1 | u.t1;
         }
-        curUQ = segEndUQ;
     }
 }
 

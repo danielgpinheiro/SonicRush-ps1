@@ -30,7 +30,7 @@
 >
 > ### Mandatory 1:1 Dreamcast Fidelity & First-Try PS1 Rules (Learned from P04–P09 Rework)
 >
-> **Do not repeat the P04–P09 rework.** Every upcoming phase (`P10`–`P18`) must follow these rules on the first try:
+> **Do not repeat the P04–P09 rework.** Every upcoming phase (`P10`–`P20`) must follow these rules on the first try:
 >
 > 1. **Link the real Dreamcast C99 modules — NEVER write placeholder engines or text HUDs**:
 >    - Gameplay, objects, camera, zonefx, UI, bosses, special stages, menus, cutscenes, and VS must compile the real

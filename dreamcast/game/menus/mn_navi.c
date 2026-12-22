@@ -940,6 +940,35 @@ void mn_navi_compose(void) { mn_navi_compose_ex(0); }
  * button (x 1.0, 168..344 x 394..480; its tail tip cut by 2 px, the VS BOSS row's lower border under
  * its top 11 px): at the top left (x 1.5) it hid zone tabs 1..4 while it was shown; no free place in
  * the act-select frame takes it larger. */
+#if defined(SRUSH_PS1)
+/* PS1: the counters and the balloon's text pixel for pixel. Act select: the strip under the rows is 35 lines high, so the
+ * two counter rows stand side by side with the emeralds (no text) at 0.62x after them; the balloon (3 seconds) covers the
+ * strip and the VS BOSS row. */
+void mn_navi_compose_ex(int actsel) {
+    NaviMsgWork *w = gNaviMsgTask ? NMW : NULL;
+    const int hide = (1 << 0) | (1 << 1) | (1 << 3);
+    if (gNaviMTask) {
+        if (actsel) {
+            mn_comp_add(1, MNI(16), MNI(72), MNI(70), MNI(100), MNI(16), MNI(416), MN_PS1_PANEL, hide, 0);
+            mn_comp_add(1, MNI(16), MNI(100), MNI(70), MNI(128), MNI(124), MNI(416), MN_PS1_PANEL, hide, 0);
+            mn_comp_add(1, MNI(70), MNI(72), MNI(128), MNI(128), MNI(232), MNI(402), MNF(1.25f), hide, 0);
+        } else {
+            mn_comp_add(1, MNI(16), MNI(72), MNI(128), MNI(128), MNI(400), MNI(16), MN_PS1_PANEL, hide, 0);
+        }
+    }
+    if (!w)
+        return;
+    if (g_mn_layer[1][1].visible) {   /* the face, without the frame behind it */
+        if (actsel)
+            mn_comp_add(1, MNI(128), MNI(48), MNI(256), MNI(176), MNI(640 - 128), MNI(196), MNF(1.0f), (1 << 0) | (1 << 2) | (1 << 3), 1);
+        else
+            mn_comp_add(1, MNI(128), MNI(48), MNI(256), MNI(176), MNF(640 - 128 * NV_SCALE), MNF(480 - 128 * NV_SCALE), MNF(NV_SCALE),
+                        (1 << 0) | (1 << 2) | (1 << 3), 1);
+    }
+    if (g_mn_layer[1][0].visible)   /* the balloon and the message panel */
+        mn_comp_add(1, MNI(0), MNI(0), MNI(176), MNI(88), MNI(8), MNI(actsel ? 300 : 8), MN_PS1_PANEL, (1 << 1) | (1 << 2), 1);
+}
+#else
 void mn_navi_compose_ex(int actsel) {
     NaviMsgWork *w = gNaviMsgTask ? NMW : NULL;
     if (gNaviMTask) {
@@ -965,6 +994,7 @@ void mn_navi_compose_ex(int actsel) {
             mn_comp_add(1, MNI(0), MNI(0), MNI(176), MNI(88), MNI(8), MNI(8), MNF(NV_SCALE), (1 << 1) | (1 << 2), 1);
     }
 }
+#endif
 
 /* test aids */
 int mn_navi_state(int *face, int *panel, int *alpha) {

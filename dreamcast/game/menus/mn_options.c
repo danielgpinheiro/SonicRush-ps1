@@ -798,7 +798,11 @@ static void Options_Compose(void) {
     mn_comp_reset(1);
     mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(0), MNI(0), MNF(2.5f), 1 << 2, 1);
     mn_comp_add(0, MNI(130), MNI(4), MNI(248), MNI(188), MNI(392), MNI(56), MNF(2.0f), 1 << 3, 1);
+#if defined(SRUSH_PS1)
+    mn_comp_add(1, MNI(0), MNI(0), MNI(256), MNI(192), MNI(0), MNI(48), MN_PS1_PANEL, 1 << 3, 0);
+#else
     mn_comp_add(1, MNI(0), MNI(0), MNI(256), MNI(192), MNI(4), MNI(96), MNF(1.5f), 1 << 3, 0);
+#endif
 }
 
 static OptionsWork *Options_Create(void);

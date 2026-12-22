@@ -1280,20 +1280,23 @@ int mn_project(const MnQuad *q, const MnRegion *r, MnOut *o) {
     mn_num u0 = q->u0, v0 = q->v0, u1 = q->u1, v1 = q->v1;
     const mn_num qw = q->w ? q->w : MNI(1);
     const mn_num qh = q->h ? q->h : MNI(1);
+    /* the whole quad's texels: both sides clip by the same slope. Taking what the first clip left for the second one
+     * squeezed every picture cut at both sides, a row lost every 48 on the intro's slides (RV-90) */
+    const int64_t du = u1 - u0, dv = v1 - v0;
     if (x0 < r->sx0) {
-        u0 += (mn_num)(((int64_t)(u1 - u0) * (r->sx0 - x0)) / qw);
+        u0 += (mn_num)((du * (r->sx0 - x0)) / qw);
         x0 = r->sx0;
     }
     if (x1 > r->sx1) {
-        u1 += (mn_num)(((int64_t)(u1 - u0) * (r->sx1 - x1)) / qw);
+        u1 += (mn_num)((du * (r->sx1 - x1)) / qw);
         x1 = r->sx1;
     }
     if (y0 < r->sy0) {
-        v0 += (mn_num)(((int64_t)(v1 - v0) * (r->sy0 - y0)) / qh);
+        v0 += (mn_num)((dv * (r->sy0 - y0)) / qh);
         y0 = r->sy0;
     }
     if (y1 > r->sy1) {
-        v1 += (mn_num)(((int64_t)(v1 - v0) * (r->sy1 - y1)) / qh);
+        v1 += (mn_num)((dv * (r->sy1 - y1)) / qh);
         y1 = r->sy1;
     }
     if (x1 <= x0 || y1 <= y0) return 0;

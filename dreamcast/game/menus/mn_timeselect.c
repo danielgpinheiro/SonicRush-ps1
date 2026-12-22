@@ -788,7 +788,11 @@ static void TimeSelectMenu_Compose(void) {
     mn_comp_reset(0);
     mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(0), MNI(0), MNF(2.5f), 1 << 0, 1);
     mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(64), MNI(0), MNF(2.0f), (1 << 1) | (1 << 2) | (1 << 3), 0);
+#if defined(SRUSH_PS1)
+    mn_comp_add(1, MNI(0), MNI(0x86), MNI(256), MNI(0xb8), MNI(64), MNI(380), MN_PS1_PANEL, 1 << 2, 0);
+#else
     mn_comp_add(1, MNI(0), MNI(0x86), MNI(256), MNI(0xb8), MNI(96), MNI(384), MNF(1.75f), 1 << 2, 0);
+#endif
     mn_comp_add(1, MNI(0x10), MNI(0x10), MNI(0xf0), MNI(0x80), MNI(180), MNI(214), MNF(1.25f), (1 << 1) | (1 << 2) | (1 << 3), 0);
 }
 

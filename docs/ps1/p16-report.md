@@ -75,7 +75,7 @@ host cannot change a card during a run.
 - **Blaze's z61 lost its objects** from this phase's 2 KiB of resident growth. Fixed by letting the heap spill use the
   free end of the overlay slot (RV-79).
 
-Both came from booting every act instead of one heavy stage: P18's suite needs that sweep.
+Both came from booting every act instead of one heavy stage: P20's suite needs that sweep.
 
 ## 6. Test aids
 

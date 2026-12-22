@@ -488,13 +488,24 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
         /* Group consecutive screen rows into vertical bands sharing (x, y, water-bank).
          * Wave zones (Water Palace underwater wave, Mirage Road heat haze) quantize to 8-px strips
          * aligned to tile rows so BG1 stays locked at 60 fps (~30 strips total, zero sub-tile splits). */
+        /* The view is 24 rows taller than the DS screen on each side and the backdrop's y starts at 0: rows above its top
+         * wrapped to the bottom of the map (RV-89: a dark green band over Leaf Storm). Zones 1 and 4 (y 0..48, a picture
+         * 512 rows tall) scroll half as far, which stays inside it; zone 6 (y 48, clouds end at row 240) sits at the
+         * top; elsewhere a row above the top repeats the first 8 rows (sky). */
+        const bool halfY = row0 < 0 && (pack.zone == 0 || pack.zone == 3 || (pack.zone == 8 && pack.act == 0));
+        const bool topY = row0 < 0 && pack.zone == 5;
+        const auto lineY = [&](int c) {
+            const int y = (int)zl[c].y;
+            return halfY ? (y >> 1) - row0 : topY ? -row0 : y;
+        };
+        const auto texRow = [&](int t) { return t < 0 ? t & 7 : t & (int)(bgH - 1u); };
         const bool hasWave = (pack.zone == 1 || pack.zone == 2 || (pack.zone == 7 && pack.act == 1));
         int sy = 0;
         while (sy < kScreenH) {
             const int d0 = sy + row0;
             const int c0 = d0 < 0 ? 0 : (d0 > 191 ? 191 : d0);
             const int x0 = (int)(zl[c0].x & (bgW - 1u));
-            const int y0 = (int)zl[c0].y;
+            const int y0 = lineY(c0);
             const bool w0 = (sy >= waterScreenY);
             int syEnd = sy + 1;
             bool isWaveBand = false;
@@ -503,7 +514,7 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
                 const int cn = dn < 0 ? 0 : (dn > 191 ? 191 : dn);
                 if ((syEnd >= waterScreenY) != w0) break;
                 const int xn = (int)(zl[cn].x & (bgW - 1u));
-                const int yn = (int)zl[cn].y;
+                const int yn = lineY(cn);
                 if (xn != x0 || yn != y0) {
                     if (hasWave && (syEnd - sy) < 8) { isWaveBand = true; syEnd++; continue; }
                     break;
@@ -513,14 +524,14 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
             const uint32_t clutBase = w0 ? kBgTintClut : kBgClut;
             if (isWaveBand) {
                 /* Single 8-px strip from nearest tile row (no vertical split inside wave). */
-                const int texY = (y0 + (sy + row0)) & (int)(bgH - 1u);
+                const int texY = texRow(y0 + sy + row0);
                 const int h = (syEnd - sy) > 8 ? 8 : (syEnd - sy);
                 emitBgTileStrip(bg, bgUsed, entries, bw, tiles, sy, h, texY >> 3, 0, x0, clutBase, occLo, occHi);
                 if (!bg.frag) return;
             } else {
                 int curY = sy;
                 while (curY < syEnd) {
-                    const int texY = (y0 + (curY + row0)) & (int)(bgH - 1u);
+                    const int texY = texRow(y0 + curY + row0);
                     const int ty = texY >> 3;
                     const int vSub = texY & 7;
                     int h = 8 - vSub;

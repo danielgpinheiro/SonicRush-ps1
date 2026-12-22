@@ -1201,7 +1201,11 @@ static void TitleMenu_LoadAssets(TitleMenuWork *p) {
 static void TitleMenu_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(0);
+#if defined(SRUSH_PS1)
+    mn_comp_add(1, MNI(8), MNI(0x18), MNI(0xc8), MNI(0xa8), MNI(240), MNI(80), MN_PS1_PANEL, 0xf, 0);
+#else
     mn_comp_add(1, MNI(8), MNI(0x18), MNI(0xc8), MNI(0xa8), MNI(336), MNI(110), MNF(1.5f), 0xf, 0);
+#endif
 }
 
 static void TitleMenu_InitDisplay(void) {

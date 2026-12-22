@@ -756,7 +756,11 @@ static void Records_InitBackgrounds(RecordsWork *p) {
 static void Records_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(1);
+#if defined(SRUSH_PS1)
+    mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(0), MNI(0), MN_PS1_PANEL, 1 << 3, 0);
+#else
     mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(8), MNI(8), MNF(1.5f), 1 << 3, 0);
+#endif
 }
 
 void Records_Start(void) {

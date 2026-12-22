@@ -42,6 +42,10 @@ typedef float mn_num;
 #define MN_NUM_DIV(a, b) ((b) != 0.0f ? (a) / (b) : 0.0f)
 #endif
 
+/* PS1: 640x480 composition units on a 320x240 screen, so 2.0 is one DS pixel per screen pixel. Panels with small text
+ * use it: at the Dreamcast's 1.5 every fourth row and column was dropped and the text could not be read (RV-91). */
+#define MN_PS1_PANEL MNF(2.0f)
+
 typedef int8_t s8;
 typedef uint8_t u8;
 typedef int16_t s16;

@@ -10,6 +10,8 @@
 
 bool PS1XaInit();
 /* Look up a track by slug ("z1s__SEQ_1sonic", "z2s__SEQ_2sonic", etc.); returns index or -1. */
+/* FNV-1a over the first 24 characters; "#<8 hex digits>" stands for a name of that hash (bgm.c keeps no names) */
+uint32_t PS1SlugHash(const char *s);
 int PS1XaFindTrack(const char *slug);
 void PS1XaPlay(int track, bool loop);
 /* the XA channel a track starts on (its MUSIC.TBL record) */

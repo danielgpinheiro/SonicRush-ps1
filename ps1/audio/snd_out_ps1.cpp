@@ -11,6 +11,7 @@
  *   0x7FFE0..0x7FFEF (  16 B ) : Silent looping ADPCM park block
  */
 #include "audio/snd_out_ps1.hh"
+#include "audio/xa_music.hh"
 #include "audio/spu.hh"
 #include "debug_overlay.h"
 #include "platform/arena.hh"
@@ -369,8 +370,9 @@ int ps1AudioBootPreload(void) {
 
 const Ps1JingleInfo *ps1AudioFindJingle(const char *name) {
     if (!name) return nullptr;
+    const uint32_t h = PS1SlugHash(name);
     for (uint32_t i = 0; i < s_jingleCount; ++i) {
-        if (!strcmp(s_jingles[i].name, name)) return &s_jingles[i];
+        if (PS1SlugHash(s_jingles[i].name) == h) return &s_jingles[i];
     }
     return nullptr;
 }

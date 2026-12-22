@@ -272,17 +272,36 @@ static void sampleDani(const uint8_t *dani, int animIdx, int frameInt, unsigned 
     const MdlHeader &mh = s_mdls[mi];
     const unsigned nj = mh.nj > 64 ? 64 : mh.nj;
     const unsigned lim = (aJoints < nj) ? aJoints : nj;
+    /* flags bit 0: the compact form (pack_player.py pack_dani), 8-byte channels with offsets in halfwords. The Special
+     * Stage packs use it; read as the 16-byte form it gave wild addresses (RV-88). */
+    const bool compact = (le16(dani + 2) & 1u) != 0;
+    const unsigned chSize = compact ? 8u : 16u;
     const uint8_t *chBase = ah + 8u;
-    const uint8_t *pool = chBase + aJoints * 16u;
+    const uint8_t *pool = chBase + aJoints * chSize;
 
     for (unsigned j = 0; j < lim; j++) {
-        const uint8_t *ch = chBase + j * 16u;
-        const unsigned tm = ch[0], rm = ch[1], sm = ch[2];
-        const unsigned tShift = (unsigned)(ch[3] & 0x0Fu) + 1u;
-        const unsigned sShift = (unsigned)((ch[3] >> 4) & 0x0Fu);
-        const uint32_t to = le32(ch + 4);
-        const uint32_t ro = le32(ch + 8);
-        const uint32_t so = le32(ch + 12);
+        const uint8_t *ch = chBase + j * chSize;
+        unsigned tm, rm, sm, shifts;
+        uint32_t to, ro, so;
+        if (compact) {
+            tm = ch[0] & 3u;
+            sm = (ch[0] >> 2) & 3u;
+            rm = ch[0] >> 4;
+            shifts = ch[1];
+            to = (uint32_t)le16(ch + 2) << 1;
+            ro = (uint32_t)le16(ch + 4) << 1;
+            so = (uint32_t)le16(ch + 6) << 1;
+        } else {
+            tm = ch[0];
+            rm = ch[1];
+            sm = ch[2];
+            shifts = ch[3];
+            to = le32(ch + 4);
+            ro = le32(ch + 8);
+            so = le32(ch + 12);
+        }
+        const unsigned tShift = (shifts & 0x0Fu) + 1u;
+        const unsigned sShift = (shifts >> 4) & 0x0Fu;
 
         /* Translation: adaptive Q(12-tShift) int16[3] -> Q12 int32[3] */
         if (tm == 1u) {

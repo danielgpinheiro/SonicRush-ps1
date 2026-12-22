@@ -50,5 +50,5 @@ the logo, menu, stage or cutscene screens. Seen on DuckStation and PCSX-Redux.
 ## 5. Open
 
 - The GIF's author is not known: a credit is wanted if the user knows it.
-- Automated checks of both go in the P18 regression suite (P18 brief, WP2).
+- Automated checks of both go in the P20 regression suite (P20 brief, WP2).
 

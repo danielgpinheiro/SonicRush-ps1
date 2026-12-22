@@ -465,7 +465,11 @@ static void test_navi(void) {
         int k, found = 0;
         for (k = 0; k < g_mn_comp.n; k++)
             if (g_mn_comp.r[k].engine == 1 && g_mn_comp.r[k].sx1 == 176 && g_mn_comp.r[k].sy1 == 88)
+#if defined(SRUSH_PS1)   /* pixel for pixel (scale 2.0), over the last row: still clear of the zone tabs */
+                found = g_mn_comp.r[k].dy >= 280 && g_mn_comp.r[k].scale == 2.0f;
+#else
                 found = g_mn_comp.r[k].dy >= 380 && g_mn_comp.r[k].scale == 1.0f;
+#endif
         CHECK(found);
     }
     dump("50_actselect_balloon");

@@ -372,7 +372,11 @@ static void TryAgain_InitBackgrounds(TryAgainWork *p) {
 static void TryAgain_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(0);
+#if defined(SRUSH_PS1)
+    mn_comp_add(1, MNI(8), MNI(10), MNI(252), MNI(182), MNI(8), MNI(12), MN_PS1_PANEL, 1 << 1, 0);
+#else
     mn_comp_add(1, MNI(8), MNI(10), MNI(252), MNI(182), MNI(10), MNI(70), MNF(1.4f), 1 << 1, 0);
+#endif
 }
 
 void TryAgain_Start(void) {

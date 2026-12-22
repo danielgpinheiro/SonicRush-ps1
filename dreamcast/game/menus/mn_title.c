@@ -46,8 +46,13 @@ s32 SegaLogo_Interpolate(s32 from, s32 to, s32 n, s32 i, fx32 ease) {
 static void SegaLogo_Compose(void) {
     mn_comp_reset(0);
     g_mn_comp.fill = 0xffffffff;
+#if defined(SRUSH_PS1)   /* one above the other, as on the two DS screens */
+    mn_comp_add(0, MNI(32), MNI(44), MNI(232), MNI(142), MNI(120), MNI(28), MN_PS1_PANEL, 0, 0);
+    mn_comp_add(1, MNI(40), MNI(44), MNI(232), MNI(134), MNI(128), MNI(250), MN_PS1_PANEL, 0, 0);
+#else
     mn_comp_add(0, MNI(32), MNI(44), MNI(232), MNI(142), MNI(16), MNI(166), MNF(1.5f), 0, 0);    /* PRESENTED BY SEGA */
     mn_comp_add(1, MNI(40), MNI(44), MNI(232), MNI(134), MNI(336), MNI(172), MNF(1.5f), 0, 0);   /* CREATED BY SONIC TEAM */
+#endif
 }
 
 static void SegaLogo_InitDisplay(void) {

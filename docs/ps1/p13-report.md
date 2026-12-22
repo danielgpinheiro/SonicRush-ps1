@@ -60,7 +60,7 @@ The brief's `z71 → ss_6` is wrong: the ring leads to the zone's own stage (z61
 |---|---|
 | 14 acts, 9 bosses, 7 Special Stages playable on 2 MiB | yes, in the emulators |
 | Console equal to the host | yes for the Special Stages, the acts (P08–P11) and Battle Play |
-| Target frame rate | Special Stages yes; bosses 20–38 fps, the ring's swirl in an act about 56 (P17b) |
+| Target frame rate | Special Stages yes; bosses 20–38 fps, the ring's swirl in an act about 56 (P19) |
 | Peak RAM under 1,843 KiB | **no**: acts and bosses reach about 1,990 KiB in the debug build |
 
 ## 7. Found and fixed on the way
@@ -71,7 +71,7 @@ The brief's `z71 → ss_6` is wrong: the ring leads to the zone's own stage (z61
 ## 8. Open
 
 - Listening to the stage's music and effects; a console run.
-- P17b: the ring's swirl in an act; resident memory (19 KiB of heap left in the release build).
+- P19: the ring's swirl in an act; resident memory (19 KiB of heap left in the release build).
 
 ## 9. Test aids
 

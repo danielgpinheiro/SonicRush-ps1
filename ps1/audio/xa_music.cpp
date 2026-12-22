@@ -63,20 +63,14 @@ struct MusicRec {
 };
 static_assert(sizeof(MusicRec) == 48, "MUSIC.TBL v2 record");
 
-/* what stays of a record: half its size (the slug's hash stands for its 24 characters: the 123 differ) */
+/* what stays of a record: a third of its size (the slug's hash stands for its 24 characters: the 123 differ) */
 struct Track {
     uint32_t hash;
     uint8_t file;
     uint8_t channel;
-    uint16_t flags;
-    uint32_t startRow, audioRows, loopStart, loopEnd;
+    uint16_t startRow, audioRows, loopStart, loopEnd; /* rows of 8 sectors: a file is under 65,535 (checked at load) */
 };
 Track s_tracks[XA_MAX_TRACKS];
-uint32_t slugHash(const char *s) {
-    uint32_t h = 0x811c9dc5u;
-    for (unsigned i = 0; i < 24u && s[i]; i++) h = (h ^ (uint8_t)s[i]) * 0x01000193u;
-    return h;
-}
 uint32_t s_trackCount = 0;
 uint32_t s_fileCount = 0;
 uint32_t s_fileLba[XA_MAX_FILES];
@@ -361,6 +355,17 @@ void startStreamAt(uint32_t rowOffset) {
 
 }  // namespace
 
+uint32_t PS1SlugHash(const char *s) {
+    if (s[0] == '#') {
+        uint32_t v = 0;
+        for (unsigned i = 1; i <= 8u && s[i]; i++) v = v << 4 | (uint32_t)(s[i] <= '9' ? s[i] - '0' : s[i] - 'a' + 10);
+        return v;
+    }
+    uint32_t h = 0x811c9dc5u;
+    for (unsigned i = 0; i < 24u && s[i]; i++) h = (h ^ (uint8_t)s[i]) * 0x01000193u;
+    return h;
+}
+
 bool PS1XaInit() {
     if (s_ready) return true;
     if (!g_ps1CDRom || !g_ps1GPU) return false;
@@ -402,7 +407,9 @@ bool PS1XaInit() {
     for (uint32_t i = 0; i < s_trackCount; ++i) {
         MusicRec r;
         memcpy(&r, raw + recOff + i * sizeof(MusicRec), sizeof(r));
-        s_tracks[i] = {slugHash(r.slug), r.file, r.channel, r.flags, r.startRow, r.audioRows, r.loopStart, r.loopEnd};
+        s_tracks[i] = {PS1SlugHash(r.slug), r.file, r.channel, (uint16_t)r.startRow, (uint16_t)r.audioRows, (uint16_t)r.loopStart,
+                       (uint16_t)r.loopEnd};
+        if (r.startRow > 0xFFFEu || r.audioRows > 0xFFFEu) printf("SRUSH xa: track %u out of range\n", (unsigned)i);
     }
     ps1AudioReleaseTemp(mark);
 
@@ -435,7 +442,7 @@ bool PS1XaInit() {
 
 int PS1XaFindTrack(const char *slug) {
     if (!s_ready || !slug || !slug[0]) return -1;
-    const uint32_t h = slugHash(slug);
+    const uint32_t h = PS1SlugHash(slug);
     for (uint32_t i = 0; i < s_trackCount; ++i)
         if (s_tracks[i].hash == h) return (int)i;
     return -1;
@@ -462,7 +469,7 @@ void PS1XaPlay(int track, bool loop) {
     s_xa.audioRows = r.audioRows;
     s_xa.loopStart = r.loopStart;
     s_xa.loopEnd = r.loopEnd;
-    s_xa.loop = loop && (r.loopStart != 0xFFFFFFFFu) && (r.loopEnd != 0xFFFFFFFFu) && (r.loopEnd > r.loopStart);
+    s_xa.loop = loop && (r.loopStart != 0xFFFFu) && (r.loopEnd != 0xFFFFu) && (r.loopEnd > r.loopStart);
     s_xa.ended = false;
     s_xa.paused = false;
     s_xa.resumeRow = 0;

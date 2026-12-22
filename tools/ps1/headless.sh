@@ -33,6 +33,7 @@
 #   --watch A,B:N     globals to print every 60 vertical blanks (default: the boot words); NAME:N prints N words
 #   --out DIR         run directory (default build/ps1/<kind>/hl/run-<pid>)
 #   --timeout S       wall-clock watchdog (default 90)
+#   --ram8            8 MB of RAM, the app's default (a check only: the target has 2 MB)
 #   --bios PATH       BIOS image (default emu/pcsx-redux-16mb/openbios.bin, the workspace's OpenBIOS)
 #   --cue PATH        disc to boot instead of build/ps1/<kind>/game.cue
 #   --no-build        run the disc as it is
@@ -79,6 +80,7 @@ while [ $# -gt 0 ]; do
     --cue) CUE_OVERRIDE=${2:?}; shift 2 ;;
     --no-build) NOBUILD=1; shift ;;
     --keep) KEEP=1; shift ;;
+    --ram8) RAM8=1; shift ;;
     --gui) echo "headless.sh: the GUI is forbidden; refusing" >&2; exit 4 ;;
     -h | --help) sed -n '2,41p' "$0"; exit 0 ;;
     *) echo "headless.sh: unknown option $1" >&2; exit 4 ;;
@@ -87,6 +89,7 @@ done
 
 case "$KIND" in release | test | perf | testperf | dbg | testdbg | perfdbg | pakt | bench | benchc | model | modeltest | boss1 | bossf | z11m | z11mlod | core | playz11 | playz11dbg | playmenu | playmenudbg | menusoak) ;; *) echo "headless.sh: unknown kind $KIND" >&2; exit 4 ;; esac
 RAM_ARGS=(-2mb)
+[ -z "${RAM8:-}" ] || RAM_ARGS=(-8mb) # the app's default setting is 8 MB: a player's PCSX-Redux may run so (RV-88)
 EMU=/Applications/PCSX-Redux.app/Contents/MacOS/PCSX-Redux
 EMUNAME=$(basename "$EMU")
 BIOS=${BIOS_OVERRIDE:-$WS/emu/pcsx-redux-16mb/openbios.bin}
@@ -96,6 +99,7 @@ BIOS=${BIOS_OVERRIDE:-$WS/emu/pcsx-redux-16mb/openbios.bin}
 
 BUILD=build/ps1/$KIND
 [ -n "$CAPTURE" ] || CAPTURE="$((FRAMES - 1))"
+case ",$CAPTURE," in *[!0-9,]* | *,,*) echo "headless.sh: bad --capture list $CAPTURE" >&2; exit 4 ;; esac
 [ -n "$OUT" ] || OUT="$BUILD/hl/run-$$"
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -125,7 +129,7 @@ print('0x%08x,{%s}' % (struct.unpack_from('<I', b, 0x18)[0], ','.join('0x%08x' %
 PY
 ) || { echo "headless.sh: cannot read the EXE header of $BUILD/srush.ps-exe" >&2; exit 4; }
 
-symbol_addr() { awk -v n="$1" -v q="sr::$1" '$NF == n || $NF == q { print $(NF-1); exit }' "$MAP" 2>/dev/null; }
+symbol_addr() { case "$1" in 0x*) echo "$1"; return ;; esac; awk -v n="$1" -v q="sr::$1" '$NF == n || $NF == q { print $(NF-1); exit }' "$MAP" 2>/dev/null; }
 lua_pairs() {
     local out="" name addr
     local count

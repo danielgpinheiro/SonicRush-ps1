@@ -28,19 +28,37 @@ void sound_player_sfx(DcPlayer *p, int ch, int id);   /* sound_hooks.c */
 const char *sound_bank_name(void);                    /* sound.c */
 
 /* ------------------------------------------------------------ stream table */
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* 12 bytes and a fixed table: the resident heap of the debug build holds 2.8 KiB at boot, the table this was (5.8 KiB,
+ * calloc) did not fit and the game had no music at all (RV-87). `key`: slugHash of the MUSIC.TBL slug "sdat__name", or
+ * of the jingle's name (ram); the loop points are MUSIC.TBL's own on the PS1. */
+#define PS1_BGM_MAX 128
+typedef struct {
+    uint32_t key;
+    uint16_t sdat, file;         /* the archive's name and the stream file's, hashes folded to 16 bits (the names of
+                                    each differ: tests/ps1/test_bgm_table.py). Two layers of a track share the file. */
+    uint8_t seq;
+    uint8_t layer : 1, player : 5, ram : 1;
+} BgmEntry;
+static BgmEntry s_tab[PS1_BGM_MAX];
+#define E_LS(e) 0u
+#define E_LE(e) 0u
+#define E_SILENT(e) 0
+#else
+#define E_LS(e) ((e)->ls)
+#define E_LE(e) ((e)->le)
+#define E_SILENT(e) ((e)->file < 0)
 typedef struct {
     char sdat[10];
     uint8_t seq, layer, player, ram;
     int16_t file;                /* index into s_files, -1 silent */
     uint32_t ls, le;
-#if defined(SRUSH_PS1) && defined(__mips__)
-    char name[20];               /* MUSIC.TBL / JINGLE.SRB slug tail (e.g. SEQ_1sonic, SEQ_1up) */
-#endif
 } BgmEntry;
 static BgmEntry *s_tab;
-static int s_n, s_loaded;
 static char (*s_files)[40];
 static int s_nfiles;
+#endif
+static int s_n, s_loaded;
 static uint8_t s_bgmtab[9][3][2];   /* data_02074850 / data_02074852 */
 static char s_dir[48] = "/cd/music";
 
@@ -70,86 +88,68 @@ static unsigned ps1_u32(const char *s)
     return v;
 }
 
+static uint32_t ps1_hash(const char *s, uint32_t h, int max)
+{
+    while(*s && max-- > 0) h = (h ^ (uint8_t)*s++) * 0x01000193u;
+    return h;
+}
+static uint16_t ps1_id(const char *s) { uint32_t h = ps1_hash(s, 0x811c9dc5u, 32); return (uint16_t)(h ^ (h >> 16)); }
+
 int bgm_init(void)
 {
     char path[64], *txt, *p;
     uint32_t sz = 0;
     void *mark = NULL;
-    int cap = 0;
+    int refused = 0;
     if(s_loaded) return s_n ? 0 : -1;
-    s_loaded = 1;
     snprintf(path, sizeof path, "%s/streams.txt", s_dir);
     txt = (char *)ps1AudioReadTemp(path, &sz, &mark);
-    if(!txt) { printf("bgm: %s missing\n", path); return -1; }
-    /* Pass 1: count only non-silent stream rows (~121 rows -> ~5 KiB instead of 841 -> 37 KiB). */
+    if(!txt) { printf("SRUSH bgm: %s not read: NO MUSIC\n", path); return -1; }   /* s_loaded stays 0: tried again */
+    s_loaded = 1;
     for(p = txt; p && *p; ) {
         char *nl = strchr(p, '\n');
-        char t0[24], t1[24], t2[40];
-        const char *q = ps1_tok(p, t0, sizeof t0);
-        if(q && t0[0] != '#' && strcmp(t0, "bgmtab")) {
-            if((q = ps1_tok(q, t1, sizeof t1)) && (q = ps1_tok(q, t2, sizeof t2)) && strcmp(t2, "-")) cap++;
-        }
-        p = nl ? nl + 1 : NULL;
-    }
-    s_tab = (BgmEntry *)calloc((size_t)cap + 1, sizeof *s_tab);
-    s_files = NULL;
-    if(!s_tab) { ps1AudioReleaseTemp(mark); return -1; }
-    /* Pass 2: parse bgmtab + non-silent entries directly. */
-    for(p = txt; p && *p; ) {
-        char *nl = strchr(p, '\n');
-        char t0[24], t1[24], t2[40], t3[16], t4[16], t5[8], t6[8], t7[8], t8[24];
-        const char *q;
+        char t[9][32];           /* sdat seq file loop_start loop_end layer player ram name */
+        const char *q = p;
+        int n = 0;
         if(nl) *nl = 0;
-        q = ps1_tok(p, t0, sizeof t0);
-        if(q && !strcmp(t0, "bgmtab")) {
-            q = ps1_tok(q, t1, sizeof t1);
-            if(q) q = ps1_tok(q, t2, sizeof t2);
-            if(q) q = ps1_tok(q, t3, sizeof t3);
-            if(q) q = ps1_tok(q, t4, sizeof t4);
-            if(q) {
-                unsigned z = ps1_u32(t1), a = ps1_u32(t2), s0 = ps1_u32(t3), s1 = ps1_u32(t4);
-                if(z < 9 && a < 3) { s_bgmtab[z][a][0] = (uint8_t)s0; s_bgmtab[z][a][1] = (uint8_t)s1; }
-            }
-        } else if(q && t0[0] != '#' && s_n < cap) {
-            if((q = ps1_tok(q, t1, sizeof t1)) && (q = ps1_tok(q, t2, sizeof t2)) && strcmp(t2, "-") &&
-               (q = ps1_tok(q, t3, sizeof t3)) && (q = ps1_tok(q, t4, sizeof t4)) &&
-               (q = ps1_tok(q, t5, sizeof t5)) && (q = ps1_tok(q, t6, sizeof t6)) &&
-               (q = ps1_tok(q, t7, sizeof t7))) {
-                t8[0] = 0;
-                ps1_tok(q, t8, sizeof t8);
-                {
-                    BgmEntry *e = &s_tab[s_n++];
-                    uint32_t h = 2166136261u;
-                    const char *s = t2;
-                    while(*s) h = (h ^ (uint8_t)*s++) * 16777619u;
-                    snprintf(e->sdat, sizeof e->sdat, "%s", t0);
-                    e->seq = (uint8_t)ps1_u32(t1);
-                    e->ls = ps1_u32(t3);
-                    e->le = ps1_u32(t4);
-                    e->layer = (uint8_t)ps1_u32(t5);
-                    e->player = (uint8_t)ps1_u32(t6);
-                    e->ram = (uint8_t)ps1_u32(t7);
-                    e->file = (int16_t)((h & 0x7FFEu) + 1u);
-                    snprintf(e->name, sizeof e->name, "%s", t8);
-                }
+        while(n < 9 && (q = ps1_tok(q, t[n], sizeof t[n]))) n++;
+        if(n >= 5 && !strcmp(t[0], "bgmtab")) {
+            unsigned z = ps1_u32(t[1]), a = ps1_u32(t[2]);
+            if(z < 9 && a < 3) { s_bgmtab[z][a][0] = (uint8_t)ps1_u32(t[3]); s_bgmtab[z][a][1] = (uint8_t)ps1_u32(t[4]); }
+        } else if(n == 9 && t[0][0] != '#' && strcmp(t[2], "-")) {
+            if(s_n == PS1_BGM_MAX) refused++;
+            else {
+                BgmEntry *e = &s_tab[s_n++];
+                char slug[48];
+                e->sdat = ps1_id(t[0]);
+                e->file = ps1_id(t[2]);
+                e->seq = (uint8_t)ps1_u32(t[1]);
+                e->layer = ps1_u32(t[5]) & 1;
+                e->player = ps1_u32(t[6]) & 31;
+                e->ram = ps1_u32(t[7]) & 1;
+                snprintf(slug, sizeof slug, "%s__%s", t[0], t[8]);
+                e->key = ps1_hash(e->ram ? t[8] : slug, 0x811c9dc5u, 24);
             }
         }
         p = nl ? nl + 1 : NULL;
     }
     ps1AudioReleaseTemp(mark);
-    printf("bgm: %d streams\n", s_n);
+    printf("SRUSH bgm: %d streams, %d refused\n", s_n, refused);
     return s_n ? 0 : -1;
 }
 
 static const BgmEntry *lookup(const char *sdat, int seq)
 {
     int i;
+    uint16_t id;
     if(bgm_init() || !sdat) return NULL;
-    for(i = 0; i < s_n; i++) if(s_tab[i].seq == seq && !strcmp(s_tab[i].sdat, sdat)) return &s_tab[i];
+    id = ps1_id(sdat);
+    for(i = 0; i < s_n; i++) if(s_tab[i].seq == seq && s_tab[i].sdat == id) return &s_tab[i];
     return NULL;
 }
-static void entry_path(const BgmEntry *e, char *out, size_t n) { snprintf(out, n, "%s__%s", e->sdat, e->name); }
-static const char *entry_label(const BgmEntry *e) { return e->name; }
+/* "#<key>": PS1XaFindTrack / ps1AudioFindJingle take the hash in place of the name */
+static void entry_path(const BgmEntry *e, char *out, size_t n) { snprintf(out, n, "#%08lx", (unsigned long)e->key); }
+static const char *entry_label(const BgmEntry *e) { static char l[12]; entry_path(e, l, sizeof l); return l; }
 #else
 static void *read_all(const char *path, long *size)
 {
@@ -270,19 +270,19 @@ static int bgm_handle_start(const char *sdat, int seq, int playerNo)
     char path[96];
     S.plays++;
     if(g_sound_trace) printf("bgm f%lu %s seq %d: %s\n", (unsigned long)g_sound_frame, sdat ? sdat : "-", seq,
-                             !e ? "NO ENTRY" : e->file < 0 ? "silent in this SDAT" : entry_label(e));
-    if(!e || e->file < 0) { S.misses++; return -1; }
+                             !e ? "NO ENTRY" : E_SILENT(e) ? "silent in this SDAT" : entry_label(e));
+    if(!e || E_SILENT(e)) { S.misses++; return -1; }
     entry_path(e, path, sizeof path);
     S.bgm_seq = seq;
     s_bgm_player = playerNo >= 0 ? playerNo : e->player;
     s_bgm_layer = e->layer;
     if(e->ram) {
-        if(audio_jingle_play(AUDIO_JINGLE_1, path, e->ls, e->le, s_gBGMVolume) != 0) return -1;
+        if(audio_jingle_play(AUDIO_JINGLE_1, path, E_LS(e), E_LE(e), s_gBGMVolume) != 0) return -1;
         s_bgm_slot = 1; s_bgm_gen = audio_slot_gen(2);
         if(S.frozen && s_bgm_player >= 3 && s_bgm_player <= 9) audio_jingle_pause(AUDIO_JINGLE_1, 1);
     } else {
         /* one disc stream: a track on gBGMSoundHandle replaces the stage BGM handles */
-        if(audio_music_play_layers(path, e->ls, e->le, e->layer == 0 ? s_gBGMVolume : 0, e->layer == 1 ? s_gBGMVolume : 0) != 0) return -1;
+        if(audio_music_play_layers(path, E_LS(e), E_LE(e), e->layer == 0 ? s_gBGMVolume : 0, e->layer == 1 ? s_gBGMVolume : 0) != 0) return -1;
         S.stage_active = 0;
         s_bgm_slot = 0; s_bgm_gen = audio_slot_gen(0);
     }
@@ -368,8 +368,8 @@ void Stage_PlayBGM(int a)
     S.layered = 0;
     s_layer_b = 0; s_layer_a = -1;
     if(g_sound_trace) printf("bgm f%lu Stage_PlayBGM %s B %d (%s) A %d (%s)\n", (unsigned long)g_sound_frame, sdat, S.seq_b,
-                             eb && eb->file >= 0 ? entry_label(eb) : "silent", S.seq_a, ea && ea->file >= 0 ? entry_label(ea) : "silent");
-    if(!eb || eb->file < 0) {
+                             eb && !E_SILENT(eb) ? entry_label(eb) : "silent", S.seq_a, ea && !E_SILENT(ea) ? entry_label(ea) : "silent");
+    if(!eb || E_SILENT(eb)) {
         audio_music_fade_stop(0);   /* NNS_SndPlayerStopSeq(B / A, 0): the previous music ends */
         S.misses++;
         return;
@@ -380,7 +380,7 @@ void Stage_PlayBGM(int a)
     {
         int vb = s_gBGMVolume, va = S.layered ? s_gBGMVolume : 0;   /* NNS_SndPlayerSetVolume(B / A, gBGMVolume) */
         int v0 = s_layer_b == 0 ? vb : va, v1 = s_layer_b == 1 ? vb : va;
-        if(audio_music_play_layers(path, eb->ls, eb->le, v0, v1) != 0) { S.misses++; return; }
+        if(audio_music_play_layers(path, E_LS(eb), E_LE(eb), v0, v1) != 0) { S.misses++; return; }
     }
     S.plays++;
     if(s_bgm_slot == 0) s_bgm_slot = -1;   /* the disc stream now belongs to the stage handles */
@@ -408,11 +408,11 @@ void StageJingle_Create(DcPlayer *pl, int state)
     Stage_FadeBGMLayer(0, 0, pl ? (pl->pf & 0x4000000) != 0 : 0);
     /* Sound_PlayBGMEx(w->spr, state, 100, -1): player from the sequence info */
     e = lookup(S.stage_sdat, state);
-    if(g_sound_trace) printf("bgm f%lu StageJingle %#x: %s\n", (unsigned long)g_sound_frame, state, e && e->file >= 0 ? entry_label(e) : "silent");
+    if(g_sound_trace) printf("bgm f%lu StageJingle %#x: %s\n", (unsigned long)g_sound_frame, state, e && !E_SILENT(e) ? entry_label(e) : "silent");
     s_jg.player = e ? e->player : 0;
-    if(e && e->file >= 0) {
+    if(e && !E_SILENT(e)) {
         entry_path(e, path, sizeof path);
-        audio_jingle_play(AUDIO_JINGLE_0, path, e->ls, e->le, s_gBGMVolume);
+        audio_jingle_play(AUDIO_JINGLE_0, path, E_LS(e), E_LE(e), s_gBGMVolume);
         if(S.frozen && s_jg.player >= 3 && s_jg.player <= 9) audio_jingle_pause(AUDIO_JINGLE_0, 1);
     } else {
         audio_jingle_stop(AUDIO_JINGLE_0, 0);
@@ -492,7 +492,7 @@ static void bgm_prefetch_clear(int zone, int act)
     char path[96];
     snprintf(path, sizeof path, "/cd/sound/sys_a%02d.srb", arc);
     pak_prefetch(path);
-    if(e && e->file >= 0 && !e->ram) { entry_path(e, path, sizeof path); audio_music_prefetch(path); }
+    if(e && !E_SILENT(e) && !e->ram) { entry_path(e, path, sizeof path); audio_music_prefetch(path); }
 #else
     (void)zone; (void)act;
 #endif
@@ -517,7 +517,7 @@ void bgm_stage_start(int zone, int act, int chara, DcPlayer *p)
     for(i = 0; i < 3; i++) {
         const BgmEntry *e = lookup(S.stage_sdat, pre[i]);
         char path[96];
-        if(e && e->file >= 0 && e->ram) { entry_path(e, path, sizeof path); audio_jingle_preload(path); }
+        if(e && !E_SILENT(e) && e->ram) { entry_path(e, path, sizeof path); audio_jingle_preload(path); }
     }
     test_triggers_load();
     Stage_PlayBGM(0);
