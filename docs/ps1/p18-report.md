@@ -19,4 +19,9 @@ off, where the bad reads give a value and go on. The emulator's log had the line
 Test aids: a debug build that crashes, or finishes no frame for 45 s, shows a blue box of eight-digit words (cause or
 `FFFFFFFF` for a hang, address, bad address, return address, stack, v0, frame). `SRDEBUG="crash=N"` / `crash=Nh` try it.
 
+Gates: unit tests 26 / 26; host suites 15 / 15, also as ps1sim; card test 19 / 19; menus soak 20 cycles, drift 0; COP2 hazards 0,
+soft-float 0, overlay graph PASS; `dist` built. Music: 45 s without a gap in z11 with Sonic standing (captured sound), title
+and menus too. Both boxes seen in PCSX-Redux (a crash and a hang). The licensed disc `d8b83459` boots on SCPH-101
+(PCSX-Redux) and plays z11 with 0 bad reads. Neither emulator traps a misaligned access by default: only a console would.
+
 Open: Battle Play's character select is drawn at 0.625; the button legends of the menus show the DS letters.
