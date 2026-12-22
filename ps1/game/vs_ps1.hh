@@ -32,7 +32,7 @@ void vsPs1Draw(const StagePack &stage, int fbY);
 void vsPs1End(VsRaceResult *out);
 
 extern uint32_t g_srVsRaces; /* races run since the boot (resident: the CPU's seed) */
-extern bool g_srVsProf; /* SRDEBUG prof=1 */
+extern int g_srVsProf; /* SRDEBUG prof=1 | 2 */
 extern uint32_t g_srVsLog, g_srVsItem; /* SRDEBUG vslog=N: the race's state every N ticks (tools/ps1/vs_parity.py) */
 
 }  // namespace sr

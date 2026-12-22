@@ -36,6 +36,13 @@ class PS1Pad {
         const uint8_t x = d.adc[2], y = d.adc[3];
         return (x < 0x40 ? 1u << 7 : x > 0xc0 ? 1u << 5 : 0u) | (y < 0x40 ? 1u << 4 : y > 0xc0 ? 1u << 6 : 0u);
     }
+    /* its x, -128..127 (0 inside the dead zone or without a stick): the Special Stage steers with it */
+    int stickX() const {
+        const PadData &d = m_padData[0];
+        if (d.connected != 0 || (d.padType != 0x73 && d.padType != 0x53)) return 0;
+        const int x = (int)d.adc[2] - 128;
+        return x > -24 && x < 24 ? 0 : x;
+    }
 
   private:
     void readPad();

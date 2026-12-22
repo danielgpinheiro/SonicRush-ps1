@@ -572,6 +572,26 @@ int main(int argc, char **argv) {
         special_show_legend(0);
     }
 
+    printf("[pipe places]\n");
+    {
+        int k, bad = 0;
+        u32 x = 12345;
+        for (k = 0; k < 200000; k++) {
+            MtxFx43 m;
+            VecFx32 v;
+            s32 mode, flag, force, y, z;
+            u32 ang;
+            x = x * 1664525u + 1013904223u; ang = x >> 16;
+            x = x * 1664525u + 1013904223u; y = (s32)(x >> 12) % 0x40000 - 0x20000;
+            x = x * 1664525u + 1013904223u; z = (s32)(x >> 10) % 0x260000 - 0x130000;
+            x = x * 1664525u + 1013904223u; mode = (x >> 20) % 7; flag = x >> 30 & 1; force = x >> 29 & 1;
+            SpecialStageGimmick_CalcPipeMatrix(&m, mode, flag, force, ang, y, z);
+            SpecialStageGimmick_CalcPipePlace(&v, mode, flag, force, ang, y, z);
+            bad += v.x != m.m[9] || v.y != m.m[10] || v.z != m.m[11];
+        }
+        CHECK(bad == 0, "the short form of the pipe matrix's translation: %d of 200000 places differ", bad);
+    }
+
     printf("[Trick Spring in the stages]\n");
     {
         int reward, gained, count, r, k, done = 0;

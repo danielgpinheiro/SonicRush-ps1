@@ -375,8 +375,8 @@ int vsPs1Tick(const InputState in[2], const uint16_t held[2], const uint16_t pre
     if ((uint16_t)(s_l0 - lt) > s_worstTick) s_worstTick = (uint16_t)(s_l0 - lt);
 #endif
 #if SR_DEBUG_OVERLAY || SR_TEST
-    if (g_srVsProf && s_ticks == 600) profStart();
-    if (g_srVsProf && s_ticks == 1800) profStop();
+    if (g_srVsProf == 1 && s_ticks == 600) profStart();
+    if (g_srVsProf == 1 && s_ticks == 1800) profStop();
     if (g_srVsLog && s_ticks % g_srVsLog == 0 && s_ticks % 600)
         printf("SRUSH vs %u: clock %u p1 %d,%d r%d p2 %d,%d r%d rnd %08x\n", (unsigned)s_ticks, (unsigned)g_dcp_world.frame,
                (int)(s_p[0]->x >> 8), (int)(s_p[0]->y >> 8), (int)s_p[0]->rings, (int)(s_p[1]->x >> 8),

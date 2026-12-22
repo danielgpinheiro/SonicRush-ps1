@@ -63,7 +63,20 @@ struct MusicRec {
 };
 static_assert(sizeof(MusicRec) == 48, "MUSIC.TBL v2 record");
 
-MusicRec *s_tracks = nullptr;
+/* what stays of a record: half its size (the slug's hash stands for its 24 characters: the 123 differ) */
+struct Track {
+    uint32_t hash;
+    uint8_t file;
+    uint8_t channel;
+    uint16_t flags;
+    uint32_t startRow, audioRows, loopStart, loopEnd;
+};
+Track *s_tracks = nullptr;
+uint32_t slugHash(const char *s) {
+    uint32_t h = 0x811c9dc5u;
+    for (unsigned i = 0; i < 24u && s[i]; i++) h = (h ^ (uint8_t)s[i]) * 0x01000193u;
+    return h;
+}
 uint32_t s_trackCount = 0;
 uint32_t s_fileCount = 0;
 uint32_t s_fileLba[XA_MAX_FILES];
@@ -357,16 +370,16 @@ bool PS1XaInit() {
         printf("SRUSH xa: MUSIC.TBL not on disc\n");
         return false;
     }
-    uint8_t *raw = static_cast<uint8_t *>(snd_out_read_file("MUSIC.TBL", 0, sz));
+    void *mark = nullptr;
+    uint8_t *raw = static_cast<uint8_t *>(ps1AudioReadTemp("MUSIC.TBL", &sz, &mark));
     if (!raw) return false;
-
     const uint16_t ver = le16(raw + 12);
     const uint16_t il = le16(raw + 14);
     const uint32_t nf = le32(raw + 16);
     const uint32_t recOff = 24u + nf * 4u;
     if (memcmp(raw, "MUSIC-TBL", 9) != 0 || ver != 2u || il != XA_INTERLEAVE || nf == 0 || nf > XA_MAX_FILES ||
         recOff > sz) {
-        free(raw);
+        ps1AudioReleaseTemp(mark);
         return false;
     }
 
@@ -386,13 +399,18 @@ bool PS1XaInit() {
 
     const uint32_t nRec = (sz - recOff) / sizeof(MusicRec);
     s_trackCount = nRec > XA_MAX_TRACKS ? XA_MAX_TRACKS : nRec;
-    s_tracks = static_cast<MusicRec *>(malloc(s_trackCount * sizeof(MusicRec)));
+    s_tracks = static_cast<Track *>(malloc(s_trackCount * sizeof(Track)));
     if (!s_tracks) {
-        free(raw);
+        printf("SRUSH xa: no memory for %u tracks: music off\n", (unsigned)s_trackCount);
+        ps1AudioReleaseTemp(mark);
         return false;
     }
-    memcpy(s_tracks, raw + recOff, s_trackCount * sizeof(MusicRec));
-    free(raw);
+    for (uint32_t i = 0; i < s_trackCount; ++i) {
+        MusicRec r;
+        memcpy(&r, raw + recOff + i * sizeof(MusicRec), sizeof(r));
+        s_tracks[i] = {slugHash(r.slug), r.file, r.channel, r.flags, r.startRow, r.audioRows, r.loopStart, r.loopEnd};
+    }
+    ps1AudioReleaseTemp(mark);
 
     /* Demute CD-XA audio output on the CD-ROM controller. */
     static volatile bool s_demuted = false;
@@ -423,22 +441,15 @@ bool PS1XaInit() {
 
 int PS1XaFindTrack(const char *slug) {
     if (!s_ready || !slug || !slug[0]) return -1;
-    char key[25];
-    size_t n = 0;
-    while (slug[n] && n < 24u) {
-        key[n] = slug[n];
-        ++n;
-    }
-    key[n] = 0;
-    for (uint32_t i = 0; i < s_trackCount; ++i) {
-        if (strncmp(s_tracks[i].slug, key, 24) == 0) return (int)i;
-    }
+    const uint32_t h = slugHash(slug);
+    for (uint32_t i = 0; i < s_trackCount; ++i)
+        if (s_tracks[i].hash == h) return (int)i;
     return -1;
 }
 
 void PS1XaPlay(int track, bool loop) {
     if (!s_ready || !g_ps1CDRom || track < 0 || (uint32_t)track >= s_trackCount) return;
-    const MusicRec &r = s_tracks[track];
+    const Track &r = s_tracks[track];
     if (r.file == 0 || r.file > s_fileCount || s_fileLba[r.file - 1] == 0) return;
 
     if (s_xa.running) {

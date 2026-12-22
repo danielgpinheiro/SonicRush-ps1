@@ -30,6 +30,7 @@ void special_set_path(const char *dir) {
 }
 void special_set_language(int lang) { g_sp_language = lang; }
 
+#ifndef SP_PS1   /* PS1: SP.PAK (ps1/render/sp_ps1.cpp) */
 void *sp_file_load(const char *rel, u32 *size) {
     char path[256];
     FILE *f;
@@ -66,6 +67,7 @@ void *sp_file_load(const char *rel, u32 *size) {
         *size = (u32)n;
     return b;
 }
+#endif
 
 int sp_data_load(void) {
     if (s_data)
@@ -94,6 +96,32 @@ void sp_data_free(void) {
     s_nblobs = 0;
 }
 
+#ifdef SP_PS1
+/* the three ranges by address; a miss is a bug of the converter: reported, and zeros instead of a crash */
+const void *sp_rom(u32 addr, u32 size) {
+    static const u8 *base[3];
+    static u32 lo[3], len[3];
+    static const u8 *from;
+    static u32 zero[4];
+    int k;
+    if (from != s_data) {
+        u32 i;
+        from = s_data;
+        k = 0;
+        for (i = 0; i < s_nblobs && k < 3; i++)
+            if (!strcmp(s_blobs[i].name, "ov1") || !strcmp(s_blobs[i].name, "arm9")) {
+                base[k] = s_data + s_blobs[i].ofs;
+                lo[k] = s_blobs[i].addr;
+                len[k++] = s_blobs[i].size;
+            }
+    }
+    for (k = 0; k < 3; k++)
+        if (addr - lo[k] < len[k] && addr - lo[k] + size <= len[k])
+            return base[k] + (addr - lo[k]);
+    printf("special: ROM table 0x%08x not in spdata.bin\n", (unsigned)addr);
+    return zero;
+}
+#else
 const void *sp_rom(u32 addr, u32 size) {
     u32 i;
     for (i = 0; i < s_nblobs; i++) {
@@ -106,6 +134,7 @@ const void *sp_rom(u32 addr, u32 size) {
     abort();
     return NULL;
 }
+#endif
 
 const void *sp_blob(const char *name, u32 *size) {
     u32 i;
@@ -143,6 +172,26 @@ const char *sp_func_name(u32 ds_addr) {
 SpFn sp_func(u32 ds_addr) {
     const char *nm;
     int i;
+#ifdef SP_PS1
+    /* the names resolve once per address */
+    static struct { u32 addr; SpFn fn; } seen[64];
+    int h = (int)(ds_addr >> 2 & 63);
+    if (ds_addr == 0)
+        return NULL;
+    while (seen[h].addr && seen[h].addr != ds_addr)
+        h = (h + 1) & 63;
+    if (seen[h].addr)
+        return seen[h].fn;
+    nm = sp_func_name(ds_addr);
+    for (i = 0; nm && g_sp_func_table[i].name; i++)
+        if (!strcmp(g_sp_func_table[i].name, nm)) {
+            seen[h].addr = ds_addr;
+            seen[h].fn = g_sp_func_table[i].fn;
+            return seen[h].fn;
+        }
+    printf("special: function 0x%08x not translated\n", (unsigned)ds_addr);
+    return NULL;
+#else
     if (ds_addr == 0)
         return NULL;
     nm = sp_func_name(ds_addr);
@@ -156,4 +205,5 @@ SpFn sp_func(u32 ds_addr) {
     fprintf(stderr, "special: function %s (0x%08x) not translated\n", nm, (unsigned)ds_addr);
     abort();
     return NULL;
+#endif
 }

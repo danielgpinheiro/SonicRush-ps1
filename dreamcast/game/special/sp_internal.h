@@ -30,6 +30,18 @@
 #include "special.h"
 #include "../model/model.h"
 
+/* the PlayStation's own drawing, files and heap (ps1/render/sp_ps1.cpp, SPECIAL.OVL); not the host twin (PS1SIM) */
+#if defined(SRUSH_PS1) && defined(__mips__)
+#define SP_PS1 1
+#include <stdlib.h>
+void *ps1_sp_malloc(size_t n);
+void *ps1_sp_calloc(size_t n, size_t sz);
+void ps1_sp_free(void *p);
+#define malloc ps1_sp_malloc
+#define calloc ps1_sp_calloc
+#define free ps1_sp_free
+#endif
+
 typedef int8_t s8;
 typedef uint8_t u8;
 typedef int16_t s16;
@@ -87,8 +99,16 @@ void MTX_MultVec43(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d);
 void Model_TransposeRot(const MtxFx43 *src, MtxFx33 *dst);
 /* G3i_LookAt_ (NitroSDK G3i_LookAt_: camPos, camUp, target) */
 void G3i_LookAt_(const VecFx32 *pos, const VecFx32 *up, const VecFx32 *target, MtxFx43 *out);
-/* _ffix: float -> s32 truncation (ARM soft-float) */
-static inline s32 _ffix(float f) { return (s32)f; }
+/* a HUD factor 0..1: float, on the PlayStation Q12 */
+#ifdef SRUSH_PS1
+typedef s32 sp_hudf;
+#define SP_HUDF(n, d) ((n) * 4096 / (d))
+#define SP_HUDF_F(v) ((v) / 4096.0f)
+#else
+typedef float sp_hudf;
+#define SP_HUDF(n, d) ((n) / (float)(d))
+#define SP_HUDF_F(v) (v)
+#endif
 
 /* ------------------------------------------------------------------ sp_data.c */
 /* ROM table access: the converted table bytes keyed by DS address (spdata.bin) */
@@ -244,7 +264,7 @@ typedef struct SpObj {
     s32 unk70;              /* @0x70 life (99999) */
     s32 unk74;              /* @0x74 invulnerability / hit timer */
     void *unk78;            /* @0x78 map segment (SpSeg*) */
-    MtxFx43 unk7C;          /* @0x7C pipe matrix */
+    /* @0x7C pipe matrix (MtxFx43): only its translation is used, pm_at */
     SpModel *unkAC;         /* @0xAC 3D model */
     SpModel *unkB0;         /* @0xB0 3D sprite */
     const SpCircle *unkB4;  /* @0xB4 hurts the player / player attack */
@@ -259,6 +279,10 @@ typedef struct SpObj {
     struct SpObj *unkD8;    /* @0xD8 root */
     struct SpObj *next;     /* @0xDC */
     struct SpObj *prev;     /* @0xE0 */
+    /* ---- not in the original: the pipe matrix's translation and the inputs it was made from (SpecialStage_UpdateObject) */
+    VecFx32 pm_at;
+    s32 pm_key, pm_y, pm_z;
+    u16 pm_ang, pm_pad;
     /* ---- player only (SpecialStagePlayer, 0x230) */
     VecFx32 unkE4;          /* @0xE4 camera focus point */
     MtxFx33 mtx;            /* @0xF0 */
@@ -448,7 +472,11 @@ typedef struct SpHud {
     s32 unkAE8;              /* @0xAE8 play sprites created */
     s32 unkAEC;              /* @0xAEC last trick point */
     s32 unkAF0;              /* @0xAF0 rating text timer */
+#ifdef SRUSH_PS1
+    s32 a[7];                /* emerald slide: steps done (sp_hfx_slide_x) */
+#else
     float a[7], b[7], c[7];  /* @0xAF4 emerald slide */
+#endif
     u16 pal0[16], pal1[16], pal2[16]; /* @0xB48 */
     s32 unkBA8;              /* @0xBA8 show big emerald */
     s32 unkBAC;              /* @0xBAC palette lerp timer */
@@ -551,6 +579,9 @@ void sp_input_reset(void);
 int sp_legend_pending(void);                          /* the controller legend shows at the intro prompt */
 /* screen position of a world point through the current camera (NNS_G3dWorldPosToScrPos) */
 BOOL NNS_G3dWorldPosToScrPos(const VecFx32 *v, s32 *x, s32 *y);
+#ifdef SRUSH_PS1
+int sp_view_on_screen(const VecFx32 *e);   /* NNS_G3dWorldPosToScrPos == 0 for a point already in view space */
+#endif
 
 /* audio */
 void Sound_PlaySeqArc_SS(int arc, int id);
@@ -636,6 +667,7 @@ SpObj *SpecialStageGimmick_FindAttackTarget(SpObj *a, SpObjList *list);
 void SpecialStageGimmick_SpawnTrickReward(SpObjList **a, s32 x, s32 y, s32 z);
 SpObj *SpecialStageGimmick_SpawnActObjAt(void *parent, s32 type, u16 ang, s32 y, s32 z);
 void SpecialStageGimmick_CalcPipeMatrix(MtxFx43 *m, s32 mode, s32 flag, s32 force, u32 ang, s32 y, s32 z);
+void SpecialStageGimmick_CalcPipePlace(VecFx32 *o, s32 mode, s32 flag, s32 force, u32 ang, s32 y, s32 z);
 BOOL SpecialStageGimmick_Unk_ov001_02310144(SpObj *p);
 void SpecialStageGimmick_Unk_ov001_02312dc8(SpObj *p, SpObj *v);
 SpObjList *SpecialStageObjList_Create(s32 n);
@@ -713,7 +745,7 @@ void sp_draw_reset(void);
 void sp_draw_model(const SpModel *m, int light_mode);     /* Model_Draw */
 void sp_draw_sprite(const SpSprite *s, s32 scale_x, s32 scale_y, int rotscale); /* AnimatorSprite_Draw(RotScale) */
 void sp_draw_fadequad(s32 alpha);                         /* SpecialStage_DrawFadeQuad */
-void sp_draw_ratingbar(float f, int color_idx, int blink);
+void sp_draw_ratingbar(sp_hudf f, int color_idx, int blink);
 void sp_draw_bg(int res, int engine, int layer, s16 sx, s16 sy, int alpha16);
 int sp_draw_count(void);
 extern int g_sp_light_mode;        /* SpecialStagePlayer_DrawModels light colour 0x6182 */

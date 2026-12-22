@@ -1027,6 +1027,14 @@ void SpecialStagePlayer_Update(SpObj *w) {
 }
 
 /* SpecialStagePlayer_RHandMtxCallback: world matrix of the "r_hand" node (fx32) */
+#ifdef SP_PS1
+int ps1_sp_joint_world(const SpModel *m, int joint, MtxFx43 *out);
+static void rhand_capture(SpObj *p) {
+    SpPlayerRes *R = gSpecialStagePlayerResources;
+    if (R->r_hand >= 0)
+        ps1_sp_joint_world(&R->model, R->r_hand, &p->unk1F8);
+}
+#else
 static void rhand_capture(SpObj *p) {
     SpPlayerRes *R = gSpecialStagePlayerResources;
     const SpModel *m = &R->model;
@@ -1052,6 +1060,7 @@ static void rhand_capture(SpObj *p) {
         for (c = 0; c < 3; c++)
             p->unk1F8.m[r * 3 + c] = (fx32)(hand.m[r][c] * 4096.0f);
 }
+#endif
 
 void SpecialStagePlayer_DrawModels(SpObj *p) {
     SpModel *m = p->unkAC;

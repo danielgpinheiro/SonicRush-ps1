@@ -11,6 +11,7 @@
 #include "gpu_chain.hh"
 #include "platform/arena.hh"
 #include "platform/cdread.hh"
+#include "render/gte_mtx.hh"
 #include "render/limb_hot.hh"
 #include "render/pm1.hh"
 
@@ -203,6 +204,7 @@ static inline void writeDcmMtxFx(dcm_mtx_t *m, const int32_t in[12]) {
 }
 
 /* Load bind locals for model mi from MJNT into dst[0..nj-1]. */
+__attribute__((optimize("O2")))
 static void loadBindLocals(unsigned mi, LocalJnt *dst) {
     const Section *jnt = findSec("MJNT");
     const MdlHeader &mh = s_mdls[mi];
@@ -378,6 +380,7 @@ static void blendLocalsQ12(LocalJnt *a, const LocalJnt *b, unsigned nj, fx32 ra,
 
 /* Build s_world[0..nj-1] (Si3d scaling rule) and optionally write palette matrices into outPal[0..np-1]. */
 __attribute__((optimize("O2")))
+__attribute__((optimize("O2")))
 static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
     const Section *jnt = findSec("MJNT");
     const Section *pal = findSec("MPAL");
@@ -399,16 +402,9 @@ static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
         if (parent >= 0 && (unsigned)parent < nj) {
             const int32_t *pw = s_world[parent];
             if (one[parent] && unit) {
-                for (int i = 0; i < 3; i++) {
-                    const int64_t r0 = r[i * 3 + 0], r1 = r[i * 3 + 1], r2 = r[i * 3 + 2];
-                    w[i * 3 + 0] = (int32_t)((r0 * pw[0] + r1 * pw[3] + r2 * pw[6]) >> 12);
-                    w[i * 3 + 1] = (int32_t)((r0 * pw[1] + r1 * pw[4] + r2 * pw[7]) >> 12);
-                    w[i * 3 + 2] = (int32_t)((r0 * pw[2] + r1 * pw[5] + r2 * pw[8]) >> 12);
-                }
-                const int64_t tx = t[0], ty = t[1], tz = t[2];
-                w[9]  = (int32_t)((tx * pw[0] + ty * pw[3] + tz * pw[6]) >> 12) + pw[9];
-                w[10] = (int32_t)((tx * pw[1] + ty * pw[4] + tz * pw[7]) >> 12) + pw[10];
-                w[11] = (int32_t)((tx * pw[2] + ty * pw[5] + tz * pw[8]) >> 12) + pw[11];
+                sr::mtx33Mul(w, r, pw);
+                sr::vecMul(w + 9, t, pw);
+                for (int k = 9; k < 12; k++) w[k] += pw[k];
                 acc[j][0] = acc[j][1] = acc[j][2] = 4096;
                 invAcc[j][0] = invAcc[j][1] = invAcc[j][2] = 4096;
                 one[j] = true;
@@ -434,15 +430,9 @@ static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
                     pwu[i * 3 + 1] = (int32_t)(((int64_t)pw[i * 3 + 1] * pi[i]) >> 12);
                     pwu[i * 3 + 2] = (int32_t)(((int64_t)pw[i * 3 + 2] * pi[i]) >> 12);
                 }
-                for (int i = 0; i < 3; i++) {
-                    const int64_t a0 = rs[i * 3 + 0], a1 = rs[i * 3 + 1], a2 = rs[i * 3 + 2];
-                    w[i * 3 + 0] = (int32_t)((a0 * pwu[0] + a1 * pwu[3] + a2 * pwu[6]) >> 12);
-                    w[i * 3 + 1] = (int32_t)((a0 * pwu[1] + a1 * pwu[4] + a2 * pwu[7]) >> 12);
-                    w[i * 3 + 2] = (int32_t)((a0 * pwu[2] + a1 * pwu[5] + a2 * pwu[8]) >> 12);
-                }
-                w[9]  = (int32_t)(((int64_t)ps[0] * pwu[0] + (int64_t)ps[1] * pwu[3] + (int64_t)ps[2] * pwu[6]) >> 12) + pw[9];
-                w[10] = (int32_t)(((int64_t)ps[0] * pwu[1] + (int64_t)ps[1] * pwu[4] + (int64_t)ps[2] * pwu[7]) >> 12) + pw[10];
-                w[11] = (int32_t)(((int64_t)ps[0] * pwu[2] + (int64_t)ps[1] * pwu[5] + (int64_t)ps[2] * pwu[8]) >> 12) + pw[11];
+                sr::mtx33Mul(w, rs, pwu);
+                sr::vecMul(w + 9, ps, pwu);
+                for (int k = 9; k < 12; k++) w[k] += pw[k];
                 for (int c = 0; c < 3; c++) {
                     acc[j][c] = (int32_t)(((int64_t)pa[c] * sc[c]) >> 12);
                     invAcc[j][c] = (acc[j][c] != 0) ? (int32_t)((16777216LL) / acc[j][c]) : 4096;

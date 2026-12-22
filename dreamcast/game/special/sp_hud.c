@@ -9,11 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sp_internal.h"
+#ifdef SRUSH_PS1
+#include "sp_hudfx.h"   /* the float formulas below in integers (no FPU) */
+#endif
 
 SpHud *gSpecialStageHud;
 SpRes *data_ov001_0231f5c4;
 SpDisplay gSpDisplayMain, gSpDisplaySub;
-float g_sp_hud_palf;       /* SpecialStageHud_Unk_ov001_02308b74 lerp factor (palette slot 8) */
+sp_hudf g_sp_hud_palf;       /* SpecialStageHud_Unk_ov001_02308b74 lerp factor (palette slot 8) */
 int g_sp_layer_main[4] = {-1, -1, -1, -1}, g_sp_layer_sub[4] = {-1, -1, -1, -1};
 
 /* ------------------------------------------------------------ assets */
@@ -129,8 +132,10 @@ void SpecialStageHud_Create(void) {
     SpHud *w;
     SpRes *r = data_ov001_0231f5c4;
     s32 i;
+#ifndef SRUSH_PS1
     float f1, f2;
     s32 n;
+#endif
     w = (SpHud *)calloc(1, sizeof(SpHud));
     gSpecialStageHud = w;
     w->unkBC8 = -1;
@@ -139,6 +144,7 @@ void SpecialStageHud_Create(void) {
     w->unkBD4 = -1;
     w->unkBBC = 1;
     w->unkBC4 = 0;   /* not set by the original Create: the memset leaves 0 (start sequence runs) */
+#ifndef SRUSH_PS1   /* PS1: a[i] counts the slide's steps from 0 (sp_hfx_slide_x) */
     f1 = 34.133335f;
     n = 512;
     f2 = (0.0f - n) / 225.0f;
@@ -147,6 +153,7 @@ void SpecialStageHud_Create(void) {
         w->b[i] = f2;
         w->c[i] = -256.0f + sp_rom_s16(0x02317098 + i * 2);
     }
+#endif
     for (i = 0; i < 4; i++)
         Background_Init(&w->bg[i], 3 + i, sp_rom_u32(0x023170a8 + i * 4), sp_rom_u8(0x0231708c + i));
     for (i = 0; i < 23; i++) {
@@ -189,7 +196,7 @@ void SpecialStageHud_Create(void) {
     w->spr[9].unk46 = 2;
     for (i = 0; i < 7; i++) {
         SpSprite *s = &w->spr[11 + i];
-        s->x = (s16)(-256.0f + sp_rom_s16(0x02317098 + i * 2));
+        s->x = (s16)(-256 + sp_rom_s16(0x02317098 + i * 2));
         s->y = 0x54;
     }
     w->spr[20].unk46 = 3;
@@ -247,20 +254,34 @@ u16 SpecialStageHud_Unk_ov001_02314368(void) {
 s32 SpecialStageHud_Unk_ov001_02314214(void) {
     SpData *g = gSpecialStageData;
     SpSst *t = (SpSst *)g->unk14;
+#ifdef SRUSH_PS1
+#define SP_V(n) ((n) * 4096)
+    s32 v;
+    s32 n, r;
+    v = g->unkC * 4096 + FX_Div(SpecialStageMap_GetScrollDistance(), 0x12c000);
+#else
+#define SP_V(n) ((float)(n))
     float v;
     s32 n, r;
     v = (float)g->unkC + (float)FX_Div(SpecialStageMap_GetScrollDistance(), 0x12c000) / 4096.0f;
-    if (v <= 2.0f)
+#endif
+    if (v <= SP_V(2))
         return 0;
     if (SpecialStageMap_GetCurrentSegment()->type == 5)
         return 0x800;
     if (SpecialStageMap_GetCurrentSegment()->type == 6)
         return 0x1000;
     n = t->unk14;
-    if (v <= (float)(n - 1))
+    if (v <= SP_V(n - 1))
+#ifdef SRUSH_PS1
+        return sp_hfx_progress1(v, n);
+    n = t->unk14;
+    r = sp_hfx_progress2(v, n, t->unk18);
+#else
         return (s32)(2048.0f * (v - 2.0f) / (float)(n - 5));
     n = t->unk14;
     r = (s32)(2048.0f * (v - (float)(n + 3)) / (float)(t->unk18 - n - 6)) + 0x800;
+#endif
     if (r > 0x1000)
         r = 0x1000;
     return r;
@@ -275,22 +296,33 @@ void SpecialStageHud_AnimateSprites(void) {
     AnimatorSprite_ProcessAnimation(&g->spr1, 0, 0);
 }
 
-void SpecialStageHud_CalcCirclePos(s32 i, float scale, s16 *px, s16 *py) {
+void SpecialStageHud_CalcCirclePos(s32 i, sp_hudf scale, s16 *px, s16 *py) {
     u16 a = (u16)((gSpecialStageHud->unkBD8[i] << 16) / 175 + 0xa000);
     s16 c = COS(a), s = SIN(a);
+#ifdef SRUSH_PS1
+    if (px != NULL)
+        *px = (s16)sp_hfx_circle_pos(128, scale, c);
+    if (py != NULL)
+        *py = (s16)sp_hfx_circle_pos(120, scale, -s);
+#else
     if (px != NULL)
         *px = (s16)(0.5f + (128.0f + scale * (c / 4096.0f)));
     if (py != NULL)
         *py = (s16)(0.5f + (120.0f - scale * (s / 4096.0f)));
+#endif
 }
 
 void SpecialStageHud_UpdateEmeraldCircle(s32 i, s32 t) {
     SpHud *g = gSpecialStageHud;
     SpSprite *o;
-    float f;
+    sp_hudf f;
     if (t < i * 0x19)
         return;
     o = &g->spr[i + 0xb];
+#ifdef SRUSH_PS1
+    f = sp_hfx_circle_radius(g->unkBD8[i]);
+    g->unkBD8[i]++;
+#else
     f = g->unkBD8[i] / 60.0f;
     g->unkBD8[i]++;
     if (f > 1.0f)
@@ -299,6 +331,7 @@ void SpecialStageHud_UpdateEmeraldCircle(s32 i, s32 t) {
     f = 120.0f - 70.0f * (1.0f - f * (f * f));
     if (f < 50.0f)
         f = 50.0f;
+#endif
     SpecialStageHud_CalcCirclePos(i, f, &o->x, &o->y);
 }
 
@@ -385,18 +418,18 @@ void SpecialStageGimmick_Unk_ov001_023099c4(void) {
 /* SpecialStageHud_Unk_ov001_02308b74: palette lerp of OBJ palette slot 8 */
 static void SpecialStageHud_Unk_ov001_02308b74(void) {
     SpHud *g = gSpecialStageHud;
-    float f;
+    sp_hudf f;
     if (g->unkBAC < 0x3c)
-        f = 0.0f;
+        f = 0;
     else if (g->unkBAC <= 0x46)
-        f = (g->unkBAC - 0x3c) / 10.0f;
+        f = SP_HUDF(g->unkBAC - 0x3c, 10);
     else if (g->unkBAC < 0x82)
-        f = 1.0f;
+        f = SP_HUDF(1, 1);
     else if (g->unkBAC <= 0x8c)
-        f = (0x8c - g->unkBAC) / 10.0f;
+        f = SP_HUDF(0x8c - g->unkBAC, 10);
     else {
         g->unkBAC = -1;
-        f = 0.0f;
+        f = 0;
     }
     g_sp_hud_palf = f;
     g->unkBAC++;
@@ -410,7 +443,11 @@ static void SpecialStageHud_Unk_ov001_02309228(void) {
     SpSprite *o;
     g->unkBC4++;
     if (g->unkBC4 < 0x118)
+#ifdef SRUSH_PS1
+        SpecialStageMap_SetScrollSpeed(sp_hfx_start_speed(g->unkBC4));
+#else
         SpecialStageMap_SetScrollSpeed((s32)(9216.0f * g->unkBC4 / 280.0f));
+#endif
     if (g->unkBC4 <= 0x10)
         gSpDisplaySub.bright = (s16)(0x10 - g->unkBC4);
     if (g->unkBC4 >= 0x96 && g->unkBC4 < 0x136) {
@@ -422,6 +459,10 @@ static void SpecialStageHud_Unk_ov001_02309228(void) {
             if (t > (6 - i) * 10) {
                 if (d <= 0)
                     o->x = tgt;
+#ifdef SRUSH_PS1
+                else   /* the target is passed at step 12, before the speed runs out (step 15) */
+                    o->x = (s16)sp_hfx_slide_x(tgt, g->a[i]++);
+#else
                 else if (g->a[i] <= 0.0f) {
                     g->a[i] = 0;
                     g->b[i] = 0;
@@ -431,6 +472,7 @@ static void SpecialStageHud_Unk_ov001_02309228(void) {
                     g->c[i] += g->a[i];
                     g->a[i] += g->b[i];
                 }
+#endif
             }
             if (g->unkBC4 == i + 0x10e)
                 AnimatorSprite_SetAnimation(o, (u8)(sp_rom_u16(0x02317114 + (i + 0xb) * 2) + 1));
@@ -478,7 +520,9 @@ static void SpecialStageHud_Unk_ov001_02309228(void) {
  * from 0x168 to 0x262 */
 static void SpecialStageHud_Unk_ov001_023095e0(void) {
     SpHud *g = gSpecialStageHud;
+#ifndef SRUSH_PS1
     float f;
+#endif
     if (g->unkAE0 > 0x262)
         gSpDisplayMain.bg_enable &= ~2u;
     else if (g->unkAE0 > 0x168)
@@ -487,16 +531,24 @@ static void SpecialStageHud_Unk_ov001_023095e0(void) {
     gSpDisplayMain.eva = 4;
     gSpDisplayMain.evb = 0xf - gSpDisplayMain.eva;
     if (g->unkAE0 >= 0x168 && g->unkAE0 < 0x172) {
+#ifdef SRUSH_PS1
+        gSpDisplayMain.eva = (u8)sp_hfx_blend(g->unkAE0 - 0x168);
+#else
         f = (g->unkAE0 - 0x168) / 10.0f;
         if (f > 1.0f)
             f = 1.0f;
         gSpDisplayMain.eva = (u8)((u32)(4.0f * f) & 0xf);
+#endif
         gSpDisplayMain.evb = (u8)((0xf - gSpDisplayMain.eva) & 0xf);
     } else if (g->unkAE0 >= 0x258) {
+#ifdef SRUSH_PS1
+        gSpDisplayMain.eva = (u8)sp_hfx_blend_out(g->unkAE0 - 0x258);
+#else
         f = 1.0f - (g->unkAE0 - 0x258) / 10.0f;
         if (f < 0.0f)
             f = 0.0f;
         gSpDisplayMain.eva = (u8)((u32)(4.0f * f) & 0xf);
+#endif
         gSpDisplayMain.evb = (u8)((0xf - gSpDisplayMain.eva) & 0xf);
     }
 }
@@ -632,7 +684,11 @@ static void SpecialStageHud_UpdateFail(void) {
         gSpDisplaySub.bright = b;
     }
     if (g->unkBD0 <= 0x3c)
+#ifdef SRUSH_PS1
+        SpecialStageMap_SetScrollSpeed(sp_hfx_fail_speed(g->unkBD0));
+#else
         SpecialStageMap_SetScrollSpeed((s32)(12288.0f * (1.0f - g->unkBD0 / 60.0f)));
+#endif
     switch (g->unkBD0) {
     case 1:
         SpecialStagePlayer_Action_Fail(SpecialStage_GetPlayer());
@@ -650,7 +706,7 @@ static void SpecialStageHud_UpdateClear(void) {
     SpSprite *s21 = &w->spr[21], *s22 = &w->spr[22], *sp;
     s32 k, i, t;
     s16 b;
-    float f;
+    sp_hudf f;
     k = SpecialStage_GetStageIndex() + 0xb;
     w->unkBD4++;
     sp = &w->spr[k];
@@ -687,10 +743,15 @@ static void SpecialStageHud_UpdateClear(void) {
         for (i = 0; i < 7; i++)
             SpecialStageHud_UpdateEmeraldCircle(i, t);
         if (w->unkBD4 >= 0x17c) {
+#ifdef SRUSH_PS1
+            f = sp_hfx_circle_radius_clear(w->unkBD4 - 0x17c);
+#else
             f = (float)(w->unkBD4 - 0x17c) / 60.0f;
             if (f > 1.0f)
                 f = 1.0f;
-            SpecialStageHud_CalcCirclePos(SpecialStage_GetStageIndex(), 50.0f * f, &w->unkBF8, &w->unkBFA);
+            f = 50.0f * f;
+#endif
+            SpecialStageHud_CalcCirclePos(SpecialStage_GetStageIndex(), f, &w->unkBF8, &w->unkBFA);
         }
     }
     if (w->unkBD4 == 0xfc) {
@@ -718,7 +779,9 @@ void SpecialStageHud_Update(void) {
     SpHud *w = gSpecialStageHud;
     SpObj *p;
     s32 i;
+#ifndef SRUSH_PS1
     float f;
+#endif
     p = SpecialStage_GetPlayer();
     w->unkAE0++;
     if (SpecialStageMap_GetCurrentSegment()->type == 5 || SpecialStageMap_GetCurrentSegment()->type == 6)
@@ -778,18 +841,26 @@ void SpecialStageHud_Update(void) {
     if (w->unkAF0 > 0) {
         w->unkAF0--;
         if (w->unkAF0 > 0x35) {
+#ifdef SRUSH_PS1
+            w->spr1.x = (s16)sp_hfx_rating_in(0x3c - w->unkAF0);
+#else
             f = (float)(0x3c - w->unkAF0) / 7.0f;
             if (f > 1.0f)
                 f = 1.0f;
             f = 1.0f - f;
             w->spr1.x = (s16)(148.0f + 256.0f * (f * (f * f)));
+#endif
             w->spr1.y = 0x22;
         } else if (w->unkAF0 < 5) {
+#ifdef SRUSH_PS1
+            w->spr1.x = (s16)sp_hfx_rating_out(w->unkAF0);
+#else
             f = (float)w->unkAF0 / 5.0f;
             if (f > 1.0f)
                 f = 1.0f;
             f = 1.0f - f;
             w->spr1.x = (s16)(138.0f - 256.0f * (f * (f * f)));
+#endif
             w->spr1.y = 0x22;
         } else {
             if (w->unkAF0 & 1)
@@ -841,16 +912,21 @@ static void SpecialStageHud_DrawRingCounter(void) {
         Draw(&g->spr[4]);
 }
 
+#ifdef SRUSH_PS1
+#define SP_POP(left) sp_hfx_pop(left)
+#else
+#define SP_POP(left) ((s32)(1228.8f * (left) / 20.0f))
+#endif
 static void SpecialStageHud_DrawRingCounterScaled(s32 t) {
     SpHud *g = gSpecialStageHud;
     s32 v = SpecialStage_GetPlayer()->unk148;
     s32 s = 0x1000;
     if (t >= 0 && t <= 0x14)
-        s += (s32)(1228.8f * (0x14 - t) / 20.0f);
+        s += SP_POP(0x14 - t);
     else if (t > 0x14 && t <= 0x28)
-        s += (s32)(1228.8f * (0x28 - t) / 20.0f);
+        s += SP_POP(0x28 - t);
     else if (t > 0x28 && t <= 0x3c)
-        s += (s32)(1228.8f * (0x3c - t) / 20.0f);
+        s += SP_POP(0x3c - t);
     if (v >= 100) {
         DrawRS(&g->spr[2], s, s);
         DrawRS(&g->spr[3], s, s);
@@ -873,11 +949,11 @@ static void SpecialStageHud_DrawPopDigits(s32 t) {
     SpHud *g = gSpecialStageHud;
     s32 sa = 0x1000, sb = 0x1000, sc = 0x1000;
     if (t >= 0 && t <= 0x14)
-        sa += (s32)(1228.8f * (0x14 - t) / 20.0f);
+        sa += SP_POP(0x14 - t);
     else if (t > 0x14 && t <= 0x28)
-        sb += (s32)(1228.8f * (0x28 - t) / 20.0f);
+        sb += SP_POP(0x28 - t);
     else if (t > 0x28 && t <= 0x3c)
-        sc += (s32)(1228.8f * (0x3c - t) / 20.0f);
+        sc += SP_POP(0x3c - t);
     DrawRS(&g->spr[5], sa, sa);
     DrawRS(&g->spr[6], sb, sb);
     DrawRS(&g->spr[7], sc, sc);
@@ -940,12 +1016,16 @@ static void SpecialStageHud_Unk_ov001_02308884(void) {
     SpObj *o;
     SpTrickSeq *d;
     s32 i, k;
-    float f;
+    sp_hudf f;
     if (SpecialStage_GetPlayer()->unk128 == 0)
         return;
     o = SpecialStage_GetPlayer();
     d = SpecialStageTrick_GetSequence(o->unk150);
+#ifdef SRUSH_PS1
+    f = 4096 - SP_HUDF((u16)o->unk14E, d->unk20 ? d->unk20 : 1);
+#else
     f = 1.0f - (float)(u32)(u16)o->unk14E / (float)(u32)d->unk20;
+#endif
     for (i = 0; i < d->count; i++)
         Draw(&g->spr2[i]);
     k = SpecialStageTrick_GetRating(o->unk150, (u16)o->unk14E);

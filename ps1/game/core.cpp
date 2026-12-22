@@ -3,7 +3,7 @@
 #include "game/core.hh"
 #include <stdlib.h>
 extern "C" char __bss_end;
-extern "C" char __sru_cutsceneovl_end[], __sru_overlay_slot[], __sru_vs_start[], __sru_zonesovl_end[];
+extern "C" char __sru_specialovl_end[], __sru_cutsceneovl_end[], __sru_overlay_slot[], __sru_vs_start[], __sru_zonesovl_end[];
 extern "C" void sr_heapSpill(int on);
 extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap runs from here to the overlay slot (ps1/heapcap.ld) */
 #include "srbuild.h"
@@ -31,6 +31,8 @@ extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap run
 #include "render/boss_ps1.hh"
 #include "render/mn_ps1.hh"
 #include "render/cs_ps1.hh"
+#include "render/sp_ps1.hh"
+#include "prof.hh"
 #include "platform/stack.hh"
 #include "game/vs_ps1.hh"
 #endif
@@ -84,14 +86,18 @@ namespace sr {
 volatile uint32_t g_srCoreOk, g_srCoreVcacheOk, g_srCoreTick, g_srCoreCrc;
 volatile int32_t g_srCoreX, g_srCoreY, g_srCoreVx, g_srCoreVy;
 volatile uint32_t g_srCoreSimLines, g_srCoreSimMax;
+uint32_t g_srPadDirect;
+int g_srStickX;
 #if SR_MODEL_BENCH
 uint32_t g_srVsRaces = 0;
-bool g_srVsProf = false;
+int g_srVsProf = 0;
 uint32_t g_srVsLog = 0, g_srVsItem = 0;
 const MenusPs1Ops *g_ps1MenusOps = nullptr;
 void ps1MenusRegister(const MenusPs1Ops *ops) { g_ps1MenusOps = ops; }
 const CutscenePs1Ops *g_ps1CutsceneOps = nullptr;
 void ps1CutsceneRegister(const CutscenePs1Ops *ops) { g_ps1CutsceneOps = ops; }
+const SpecialPs1Ops *g_ps1SpecialOps = nullptr;
+void ps1SpecialRegister(const SpecialPs1Ops *ops) { g_ps1SpecialOps = ops; }
 volatile uint32_t g_srMenusActive = 0, g_srSoakCycle = 0, g_srSoakDrift = 0;
 #if SR_DEBUG_OVERLAY
 extern "C" { volatile uint32_t g_srMenuUnlock = 0; }
@@ -254,6 +260,10 @@ static int s_storyStageNew = 1;     /* StoryProgress_IsStageNew() when the menus
 extern "C" int g_srMenusDbgStory[3];
 int g_srMenusDbgStory[3] = {-1, 0, 0};    /* read by MENUS.OVL's opsStart: the story stage set without the menus */
 static int s_dbgStory[3] = {-1, 0, 0};    /* SRDEBUG story=zone,act,character: a story stage at boot */
+static bool s_inSpecial = false;
+static bool startSpecialInternal(int stage);
+static int s_spProfAt = 1500;
+static int s_dbgSpecial[3] = {-1, 0, 0};  /* SRDEBUG special=stage 0..6,quota,player: a Special Stage at boot */
 static int s_dbgCutscene[3] = {-1, 0, 0}; /* SRDEBUG cutscene=kind,id,character: run once before the menus */
 static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, const char *returnBank, CsAfter after);
 /* P15 D15-2: the zone map's last frame, copied to (448,256) for the talk that runs as a full-screen cutscene */
@@ -1405,6 +1415,14 @@ static void readDebugTxt() {
             printf("SRUSH debug: cutscene %d/%d character %d at boot\n", v[0], v[1], v[2]);
             c--;
         }
+        if (strncmp(c, "special=", 8) == 0) {
+            /* stage 0..6[,1: the rings held at the quota: it is cleared without a player[,1: sp_debug.h plays]] */
+            s_dbgSpecial[0] = c[8] - '0';
+            s_dbgSpecial[1] = c[9] == ',' && c[10] == '1';
+            s_dbgSpecial[2] = s_dbgSpecial[1] >= 0 && c[9] == ',' && c[10] && c[11] == ',' && c[12] == '1';
+            printf("SRUSH debug: special stage %d quota %d at boot\n", s_dbgSpecial[0] + 1, s_dbgSpecial[1]);
+            c += 8;
+        }
         if (strncmp(c, "vs=", 3) == 0) {
             int k = 0;
             memset(s_dbgVs, 0, sizeof(s_dbgVs));
@@ -1421,7 +1439,11 @@ static void readDebugTxt() {
         }
         if (strncmp(c, "cardswap=1", 10) == 0) g_srCardSwap = 1;
         if (strncmp(c, "rumble=1", 8) == 0) s_dbgRumble = true;
-        if (strncmp(c, "prof=1", 6) == 0) g_srVsProf = true;
+        if (strncmp(c, "prof=", 5) == 0) { /* 1[,tick] = sampling profiler (a Special Stage: 400 ticks from there), 2 = line counts only */
+            g_srVsProf = c[5] - '0';
+            if (c[6] == ',')
+                for (s_spProfAt = 0, c += 7; *c >= '0' && *c <= '9'; c++) s_spProfAt = s_spProfAt * 10 + (*c - '0');
+        }
         if (strncmp(c, "vsitem=", 7) == 0) {
             for (c += 7; *c >= '0' && *c <= '9'; c++) g_srVsItem = g_srVsItem * 10 + (uint32_t)(*c - '0');
             c--;
@@ -1530,6 +1552,11 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
             s_csAfter = CsAfter::Stage;
             startAfterCutscene();
             return true;
+        }
+        if (s_dbgSpecial[0] >= 0) {
+            const int n = s_dbgSpecial[0];
+            s_dbgSpecial[0] = -1;
+            if (startSpecialInternal(n)) return true;
         }
         if (s_dbgCutscene[0] > 0) {
             s_csReq = MenuRequest{};
@@ -1666,6 +1693,78 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
     s_inCutscene = true;
     s_ready = true;
     return true;
+}
+
+/* ============================================================================
+ * P13: one Special Stage (SPECIAL.OVL), alone in memory as a cutscene: the act it was entered from is loaded again
+ * afterwards. stage 0..6: the zone's emerald. false: not started (nothing is running).
+ * ============================================================================ */
+static uint32_t s_spTicks;
+static bool s_spLegend = true;   /* the controller card: once a session */
+static bool startSpecialInternal(int stage) {
+    loadingScene();
+    uint32_t lba = 0, sz = 0;
+    s_ready = s_inMenus = s_inCutscene = s_inSpecial = false;
+#if SR_AUDIO
+    if (s_audioInited) {
+        bgm_stop_sound_all();
+        sound_stop_all();
+        PS1XaStop();
+    }
+#endif
+    chainSetExternalArena(nullptr, nullptr, 0);
+    arenaSetMergedPackPool(true);
+    g_arena[kArPack].reset();
+    g_arena[kArOverlay].reset();
+    SR_DBG(sr_dbgVramReset());
+    ensureSaveBackend();
+    ensureAudioInit();
+    if (!sr_ftbFind("SPECIAL.OVL", &lba, &sz) || sz == 0 || sz > SR_ARENA_OVERLAY_BYTES) {
+        printf("SRUSH special: SPECIAL.OVL missing\n");
+        return false;
+    }
+    const uint32_t ovlAligned = (sz + 2047u) & ~2047u;
+    uint8_t *end = reinterpret_cast<uint8_t *>(__sru_specialovl_end);
+    uint8_t *ovlDst = g_arena[kArOverlay].alloc(ovlAligned, 64);
+    if (!ovlDst || !sr_cdReadBlocking(lba, ovlAligned >> 11, ovlDst)) return false;
+    if (end > ovlDst + sz) memset(ovlDst + sz, 0, (size_t)(end - (ovlDst + sz)));
+    if (end > ovlDst + ovlAligned) g_arena[kArOverlay].alloc((uint32_t)(end - (ovlDst + ovlAligned)), 4); /* its .bss */
+    syscall_flushCache();
+    g_ps1SpecialOps = nullptr;
+    special_ovl_register();
+    if (!g_ps1SpecialOps) return false;
+    uint32_t heapBytes = (g_arena[kArPack].room() - 64u) & ~63u;
+#if SR_DEBUG_OVERLAY
+    if (g_srVsProf == 1) heapBytes -= 66u * 1024u; /* the sampling profiler's table */
+#endif
+    uint8_t *heapBase = g_arena[kArPack].alloc(heapBytes, 64);
+    const uint32_t t0 = g_srCdVblanks;
+#if SR_DEBUG_OVERLAY || SR_TEST
+    const int quota = s_dbgSpecial[1] | s_dbgSpecial[2] << 1;
+#else
+    const int quota = 0;
+#endif
+    if (!heapBase || !g_ps1SpecialOps->start(heapBase, heapBytes, stage, gSaveData.unkF & 0x7f, s_menuLang, s_spLegend, quota)) {
+        g_ps1SpecialOps = nullptr;
+        return false;
+    }
+    printf("SRUSH special: stage %d ready, ovl %uK heap %uK, load %u vblanks\n", stage + 1, (unsigned)(ovlAligned >> 10),
+           (unsigned)(heapBytes >> 10), (unsigned)(g_srCdVblanks - t0));
+    s_spLegend = false;
+    s_spTicks = 0;
+    s_inSpecial = s_ready = true;
+    return true;
+}
+static void finishSpecial() {
+    SpecialResult r;
+    memset(&r, 0, sizeof(r));
+    g_ps1SpecialOps->result(&r);
+    g_ps1SpecialOps->shutdown();
+    g_ps1SpecialOps = nullptr;
+    s_inSpecial = false;
+    printf("SRUSH special: stage %d %s, rings %d of %d / %d, %d frames\n", r.stage + 1, r.cleared ? "cleared" : "failed",
+           r.rings, r.quota_1, r.quota_2, r.frames);
+    startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0);
 }
 
 /* the frame on screen (the last one the menus drew) into (448,256) with GP0 80h, once the GPU is idle: CUTSCENE.OVL
@@ -1829,6 +1928,30 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
 #endif
 
 #if SR_MODEL_BENCH
+    if (s_inSpecial && g_ps1SpecialOps) {
+        InputState in{};
+        in.dpad = mapPs1ToInputState(g_srPadDirect) & (IN_LEFT | IN_RIGHT | IN_UP | IN_DOWN);
+        in.held = mapPs1ToInputState(padButtons);
+        in.pressed = in.held & ~s_prevInButtons;
+        in.released = s_prevInButtons & ~in.held;
+        s_prevInButtons = in.held;
+        in.ax = g_srStickX;
+        in.lt = in.held & IN_L ? 255 : 0;
+        in.rt = in.held & IN_R ? 255 : 0;
+#if SR_DEBUG_OVERLAY
+        if (g_srVsProf == 1 && ++s_spTicks == s_spProfAt) profStart();
+        if (g_srVsProf == 1 && s_spTicks == s_spProfAt + 400) profStop();
+#endif
+        const int done = g_ps1SpecialOps->runFrame(&in);
+#if SR_AUDIO
+        sound_update();
+        audio_update();
+#endif
+        g_srCoreTick = tick + 1;
+        g_srCoreSimLines = (uint16_t)(lines() - l0);
+        if (done) finishSpecial();
+        return;
+    }
     if (s_inMenus && g_ps1MenusOps) {
         InputState in{};
         in.held = mapPs1ToInputState(padButtons);
@@ -2373,6 +2496,10 @@ bool coreDraw() {
     }
     if (s_inCutscene && g_ps1CutsceneOps) {
         g_ps1CutsceneOps->draw();
+        return true;
+    }
+    if (s_inSpecial && g_ps1SpecialOps) {
+        g_ps1SpecialOps->draw();
         return true;
     }
     if (s_isExtraBoss) {

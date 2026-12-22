@@ -159,5 +159,39 @@ SECTIONS {
             . = ALIGN(4);
             __sru_cutsceneovl_end = .;
         }
+        .specialovl {
+            __sru_specialovl_start = .;
+            *sp_ps1.o(.text* .rodata* .data* .sdata*)
+            *sp3d_ps1.o(.text* .rodata* .data* .sdata*)
+            *sp_limb.o(.text*)
+            *sp_math.o(.text* .rodata* .data* .sdata*)
+            *sp_data.o(.text* .rodata* .data* .sdata*)
+            *sp_sprite.o(.text* .rodata* .data* .sdata*)
+            *sp_model.o(.text* .rodata* .data* .sdata*)
+            *sp_map.o(.text* .rodata* .data* .sdata*)
+            *sp_gimmick.o(.text* .rodata* .data* .sdata*)
+            *sp_player.o(.text* .rodata* .data* .sdata*)
+            *sp_camera.o(.text* .rodata* .data* .sdata*)
+            *sp_hud.o(.text* .rodata* .data* .sdata*)
+            *sp_core.o(.text* .rodata* .data* .sdata*)
+            *sp_input.o(.text* .rodata* .data* .sdata*)
+            *sp_audio.o(.text* .rodata* .data* .sdata*)
+            *sp_ps1.o(.bss* .sbss* COMMON)
+            *sp3d_ps1.o(.bss* .sbss* COMMON)
+            *sp_math.o(.bss* .sbss* COMMON)
+            *sp_data.o(.bss* .sbss* COMMON)
+            *sp_sprite.o(.bss* .sbss* COMMON)
+            *sp_model.o(.bss* .sbss* COMMON)
+            *sp_map.o(.bss* .sbss* COMMON)
+            *sp_gimmick.o(.bss* .sbss* COMMON)
+            *sp_player.o(.bss* .sbss* COMMON)
+            *sp_camera.o(.bss* .sbss* COMMON)
+            *sp_hud.o(.bss* .sbss* COMMON)
+            *sp_core.o(.bss* .sbss* COMMON)
+            *sp_input.o(.bss* .sbss* COMMON)
+            *sp_audio.o(.bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_specialovl_end = .;
+        }
     }
 }

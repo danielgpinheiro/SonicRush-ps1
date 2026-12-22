@@ -28,7 +28,7 @@
 int g_sp_light_mode;
 u8 *g_sp_host_fb;
 extern int g_sp_fog;
-extern float g_sp_hud_palf;
+extern sp_hudf g_sp_hud_palf;
 extern int g_sp_layer_main[4], g_sp_layer_sub[4];
 extern int g_sp_upload_textures;
 
@@ -174,7 +174,7 @@ void sp_draw_sprite(const SpSprite *s, s32 scale_x, s32 scale_y, int rotscale) {
     c->sx = rotscale ? scale_x / 4096.0f : 1.0f;
     c->sy = rotscale ? scale_y / 4096.0f : 1.0f;
     if (gSpecialStageHud && s == &gSpecialStageHud->spr[18])
-        c->f = g_sp_hud_palf;   /* OBJ palette slot 8 lerp -> stage-colour emerald */
+        c->f = SP_HUDF_F(g_sp_hud_palf);   /* OBJ palette slot 8 lerp -> stage-colour emerald */
     c->bar_frame = gSpecialStageHud && s == &gSpecialStageHud->spr[8];
 }
 
@@ -184,11 +184,11 @@ void sp_draw_fadequad(s32 alpha) {
         c->a = alpha;
 }
 
-void sp_draw_ratingbar(float f, int color_idx, int blink) {
+void sp_draw_ratingbar(sp_hudf f, int color_idx, int blink) {
     SpCmd *c = newcmd(SPD_RATINGBAR);
     if (!c)
         return;
-    c->f = f;
+    c->f = SP_HUDF_F(f);
     c->a = color_idx;
     c->b = blink;
 }

@@ -212,8 +212,15 @@ BOOL SpecialStageObjList_IsCulled(SpObj *p) {
     if (p->pos.x > 0x64000 || p->pos.x < -0x64000)
         return TRUE;
     MTX_MultVec43(&p->pos, &g_sp_view, &out);
+#ifdef SRUSH_PS1
+    (void)sx;
+    (void)sy;
+    if (out.z != 0 && sp_view_on_screen(&out))
+        return FALSE;
+#else
     if (out.z != 0 && !NNS_G3dWorldPosToScrPos(&p->pos, &sx, &sy))
         return FALSE;
+#endif
     if (p->pos.z > 0x19000)
         return TRUE;
     if (p->pos.y > 0xc8000 || p->pos.y < -0xc8000)
@@ -351,6 +358,7 @@ BOOL SpecialStageGimmick_Unk_ov001_02310144(SpObj *p) {
     return FALSE;
 }
 
+#ifndef SP_PS1   /* only its translation is ever used: SpecialStageGimmick_CalcPipePlace (compared in test_special.c) */
 void SpecialStageGimmick_CalcPipeMatrix(MtxFx43 *m, s32 mode, s32 flag, s32 force, u32 ang, s32 y, s32 z) {
     MtxFx43 t, t2;
     s32 idx;
@@ -396,6 +404,42 @@ void SpecialStageGimmick_CalcPipeMatrix(MtxFx43 *m, s32 mode, s32 flag, s32 forc
         break;
     }
 }
+#endif
+
+#define Q12(v) ((s32)((v) >> 12))
+/* SpecialStageGimmick_CalcPipeMatrix's translation, the products with zeros and ones left out */
+void SpecialStageGimmick_CalcPipePlace(VecFx32 *o, s32 mode, s32 flag, s32 force, u32 ang, s32 y, s32 z) {
+    s32 idx = (s32)(ang & 0xffff) >> 4, sn = SIN_IDX(idx), c = COS_IDX(idx), d, tx, ty;
+    if (force == 1 || (flag != 0 && (ang < 0x38e3 || ang > 0xc71c))) {
+        d = y - 0x1e000;
+        y = 0;
+    } else
+        d = -0x1e000;
+    tx = Q12((s64)d * -sn);
+    ty = Q12((s64)d * c) + y;
+    o->x = tx;
+    o->y = ty;
+    o->z = 0;
+    if (mode == 0 || mode == 5 || mode == 6) {
+        o->z = -z;
+        return;
+    }
+    if (mode < 1 || mode > 4)
+        return;
+    ang = SpecialStage_ArcLengthToAngle(0xbf000, z);
+    if (mode == 2 || mode == 4)
+        ang = (u16)-(s32)ang;
+    d = mode == 1 || mode == 4 ? -0xbf000 : 0xbf000;
+    sn = SIN((u16)ang);
+    c = COS((u16)ang);
+    if (mode <= 2) {   /* about y */
+        o->x = Q12((s64)tx * c) + Q12((s64)-d * c) + d;
+        o->z = Q12((s64)tx * -sn) + Q12((s64)-d * -sn);
+    } else {           /* about x */
+        o->y = Q12((s64)ty * c) + Q12((s64)-d * c) + d;
+        o->z = Q12((s64)ty * sn) + Q12((s64)-d * sn);
+    }
+}
 
 SpObj *SpecialStageGimmick_Spawn(SpObjList **g, void *parent, s32 type, s32 arg, SpObj *link, u16 ang, s32 y, s32 z) {
     SpObj *n = SpecialStageObjList_Alloc(*g);
@@ -429,8 +473,8 @@ SpObj *SpecialStageGimmick_Spawn(SpObjList **g, void *parent, s32 type, s32 arg,
     n->unk64 = (u16)sp_rom_u32(d + 0x10);
     if (n->unk78 != NULL) {
         flag = (n->unk64 & 0x2000) ? 1 : 0;
-        SpecialStageGimmick_CalcPipeMatrix(&n->unk7C, ((SpSeg *)n->unk78)->type, flag,
-                                           SpecialStageGimmick_Unk_ov001_02310144(n), n->unk16, n->unk18, n->unk1C);
+        SpecialStageGimmick_CalcPipePlace(&n->pm_at, ((SpSeg *)n->unk78)->type, flag,
+                                          SpecialStageGimmick_Unk_ov001_02310144(n), n->unk16, n->unk18, n->unk1C);
     } else
         n->unk60 |= 0x20;
     n->unkB4 = circle(sp_rom_u32(d + 0x1c));
@@ -476,8 +520,8 @@ SpObj *SpecialStageGimmick_SpawnActObjAt(void *parent, s32 type, u16 ang, s32 y,
     }
     if (parent != NULL) {
         flag = (n->unk64 & 0x2000) ? 1 : 0;
-        SpecialStageGimmick_CalcPipeMatrix(&n->unk7C, ((SpSeg *)n->unk78)->type, flag,
-                                           SpecialStageGimmick_Unk_ov001_02310144(n), n->unk16, n->unk18, n->unk1C);
+        SpecialStageGimmick_CalcPipePlace(&n->pm_at, ((SpSeg *)n->unk78)->type, flag,
+                                          SpecialStageGimmick_Unk_ov001_02310144(n), n->unk16, n->unk18, n->unk1C);
     }
     return n;
 }
@@ -1028,18 +1072,23 @@ void SpecialStage_UpdateObject(SpObjList *c, SpObj *w) {
     if (w->unk60 & 0x20)
         return;
     if (w->unk78 != NULL) {
-        VecFx32 v = {0, 0, 0};
-        MtxFx43 m;
-        s32 flag = 0;
+        s32 flag = 0, key;
         if (!(w->unk64 & 0x1000)) {
             if (w->unk64 & 0x2000)
                 flag = 1;
-            SpecialStageGimmick_CalcPipeMatrix(&w->unk7C, ((SpSeg *)w->unk78)->type, flag,
-                                               SpecialStageGimmick_Unk_ov001_02310144(w), w->unk16, w->unk18, w->unk1C);
+            /* most gimmicks stand still on the pipe: their matrix is kept while its inputs are the same */
+            key = 0x10000 | ((SpSeg *)w->unk78)->type << 2 | flag << 1 | SpecialStageGimmick_Unk_ov001_02310144(w);
+            if (w->pm_key != key || w->pm_ang != w->unk16 || w->pm_y != w->unk18 || w->pm_z != w->unk1C) {
+                SpecialStageGimmick_CalcPipePlace(&w->pm_at, ((SpSeg *)w->unk78)->type, flag, key & 1, w->unk16, w->unk18,
+                                                  w->unk1C);
+                w->pm_key = key;
+                w->pm_ang = w->unk16;
+                w->pm_y = w->unk18;
+                w->pm_z = w->unk1C;
+            }
         }
-        MTX_Concat43(&w->unk7C, &((SpSeg *)w->unk78)->mtx, &m);
-        MTX_MultVec43(&v, &m, &v);
-        w->pos = v;
+        /* the origin through (the pipe matrix * the segment's) = the pipe matrix's translation through the segment's */
+        MTX_MultVec43(&w->pm_at, &((SpSeg *)w->unk78)->mtx, &w->pos);
     } else {
         u16 a = (u16)(w->unk16 - 0x4000);
         w->pos.x = FX_Mul(COS(a), 0x1e000);
@@ -1053,6 +1102,10 @@ BOOL SpecialStage_TestCollision(const SpCircle *a, const VecFx32 *pa, u16 angA, 
                                 u16 angB) {
     VecFx32 va = *pa, vb = *pb;
     s32 idx, c, s;
+    /* apart along z alone by more than both radii: the distance is at least that */
+    c = (pa->z + a->z) - (pb->z + b->z);
+    if ((c < 0 ? -c : c) > a->r + b->r)
+        return FALSE;
     idx = (s32)(angA & 0xffff) >> 4;
     c = COS_IDX(idx);
     s = SIN_IDX(idx);

@@ -11,7 +11,7 @@ SAN ?=
 OUT ?= $(ROOT)/build/dreamcast/special
 SRCS = sp_math.c sp_data.c sp_sprite.c sp_model.c sp_map.c sp_gimmick.c sp_player.c sp_camera.c sp_hud.c \
        sp_core.c sp_input.c sp_draw.c sp_audio.c
-HDRS = special.h sp_internal.h
+HDRS = special.h sp_internal.h sp_hudfx.h sp_isqrt.h
 CFLAGS_HOST = -std=c99 -O2 -Wall -Wextra -Werror -fwrapv -g -Wno-tautological-bitwise-compare   $(SAN)  # clang: the DS's intentional always-true bitwise tests (obj_water.c:547)
 MODEL = ../model/model.c
 
@@ -24,7 +24,18 @@ $(OUT)/host/test_special: $(SRCS) $(HDRS) $(MODEL) test/test_special.c
 	mkdir -p $(OUT)/host
 	gcc $(CFLAGS_HOST) -I. -Wl,-undefined,dynamic_lookup $(SRCS) $(MODEL) test/test_special.c -o $@ -lm  # model.c/zonefx.c/bgm.c guard weak symbols that are absent here: bind them to null (macOS)
 
-host-test: $(OUT)/host/test_special
+$(OUT)/host/test_hudfx: test/test_hudfx.c sp_hudfx.h sp_isqrt.h
+	mkdir -p $(OUT)/host
+	gcc $(CFLAGS_HOST) -ffp-contract=off test/test_hudfx.c -o $@ -lm
+
+# the console's code on the host, for the comparison with SRDEBUG special=stage,quota,1
+$(OUT)/host/sp_replay: $(SRCS) $(HDRS) sp_debug.h $(MODEL) test/sp_replay.c
+	mkdir -p $(OUT)/host
+	gcc $(CFLAGS_HOST) -DSRUSH_PS1 -DPS1SIM=1 -I. -Wl,-undefined,dynamic_lookup $(SRCS) $(MODEL) test/sp_replay.c -o $@ -lm
+replay: $(OUT)/host/sp_replay
+
+host-test: $(OUT)/host/test_special $(OUT)/host/test_hudfx
+	$(OUT)/host/test_hudfx
 	$(OUT)/host/test_special $(abspath $(OUT))
 
 dc: $(SRCS) $(HDRS)
@@ -44,4 +55,4 @@ test-disc: test-elf
 clean:
 	rm -rf $(OUT)/host $(OUT)/dc $(OUT)/disc
 
-.PHONY: all data host-test dc test-elf test-disc clean
+.PHONY: all data replay host-test dc test-elf test-disc clean

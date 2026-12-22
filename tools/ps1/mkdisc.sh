@@ -495,6 +495,16 @@ if [ "$IS_MENU" = 1 ]; then
         CS_LINE="$CS_LINE
 <file name=\"SYS_$B.SRB\" type=\"data\" source=\"$ROOT/$ISO/SYS_$B.SRB\" date=\"$DATE\"/>"
     done
+    # P13 Special Stages: SPECIAL.OVL, SP.PAK (tools/ps1/pack_special.py), their sound bank
+    [ -f "$BIN_OUT/Overlay.specialovl" ] || { echo "mkdisc.sh: Overlay.specialovl missing" >&2; exit 1; }
+    [ -f build/ps1/special/SP.PAK ] || python3 -I tools/ps1/pack_special.py build/ps1/special >/dev/null
+    [ -f build/ps1/audio/srb/SYS_SS.SRB ] || python3 -I tools/ps1/sp_bank.py build/ps1/audio/srb/SYS_SS.SRB >/dev/null
+    cp "$BIN_OUT/Overlay.specialovl" "$ISO/SPECIAL.OVL"
+    cp build/ps1/special/SP.PAK "$ISO/SP.PAK"
+    for F in SPECIAL.OVL SP.PAK; do
+        CS_LINE="$CS_LINE
+<file name=\"$F\" type=\"data\" source=\"$ROOT/$ISO/$F\" date=\"$DATE\"/>"
+    done
     case "$PAK_LINE" in
     "<dir name=\"DATA\">"*) PAK_LINE="${PAK_LINE%</dir>}$CS_LINE
 </dir>" ;;

@@ -16,6 +16,8 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd);
 
 /* Step 1 tick (60 Hz) of real Sonic Rush player physics + collision + stage objects + camera. */
 void coreTick(uint32_t padButtons, uint32_t pad2Buttons = 0);
+extern uint32_t g_srPadDirect; /* pad 1 without the stick as d-pad, and the stick's x (the Special Stage) */
+extern int g_srStickX;
 
 /* Draw the live z11/z12 stage + rings/springs/objects + 3D Sonic + HUD bars. */
 bool coreDraw();

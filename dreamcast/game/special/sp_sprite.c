@@ -13,6 +13,7 @@
 #include "../engine/render.h"
 #endif
 
+#ifndef SP_PS1   /* PS1: the language pack's tables (ps1/render/sp_ps1.cpp) */
 int sp_sprres_load(SpSprRes *r, const char *id) {
     char rel[128];
     u32 n;
@@ -73,6 +74,7 @@ void sp_sprres_free(SpSprRes *r) {
     free(r->pixels);
     memset(r, 0, sizeof(*r));
 }
+#endif
 
 void AnimatorSprite_Init(SpSprite *s, const SpSprRes *res, u16 anim, u32 flags, int engine) {
     memset(s, 0, sizeof(*s));

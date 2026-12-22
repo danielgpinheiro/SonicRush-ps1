@@ -67,7 +67,8 @@ SRCS += game/vs_ps1.cpp vs/vs.c vs/vs_cpu.c render/ps1_spr.cpp game/dc_stubs.c g
         menus/mn_timeattack.c menus/mn_tryagain.c menus/mn_records.c menus/mn_navi.c \
         menus/mn_msgbox.c menus/mn_titledemo.c menus/mn_vs.c menus/mn_timeselect.c menus/mn_results.c \
         render/cs_ps1.cpp platform/vfs.cpp \
-        cutscene/cs_core.c cutscene/cs_main.c cutscene/cs_script.c cutscene/cs_talk.c cutscene/cs_sound.c cutscene/cs_player.c cutscene/cs_trans.c cutscene/cs_ending.c render/cs3d_ps1.cpp
+        cutscene/cs_core.c cutscene/cs_main.c cutscene/cs_script.c cutscene/cs_talk.c cutscene/cs_sound.c cutscene/cs_player.c cutscene/cs_trans.c cutscene/cs_ending.c render/cs3d_ps1.cpp \
+        render/sp_ps1.cpp render/sp3d_ps1.cpp render/sp_limb.S special/sp_math.c special/sp_data.c special/sp_sprite.c special/sp_model.c special/sp_map.c special/sp_gimmick.c special/sp_player.c special/sp_camera.c special/sp_hud.c special/sp_core.c special/sp_input.c special/sp_audio.c
 endif
 CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/ps1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../SonicRush_nugget/common/psxlibc
 LDFLAGS += -lgcc
@@ -78,7 +79,7 @@ OVERLAYSCRIPT := $(ROOT)/ps1/overlay.ld
 EXTRA_LDSCRIPT := $(ROOT)/ps1/heapcap.ld
 ifeq ($(CORE),1)
 ifeq ($(MODEL_BENCH),1)
-OVERLAYSECTION := .testovl .zonesovl .boss1ovl .boss2ovl .boss3ovl .boss4ovl .boss6ovl .boss7ovl .bossfovl .bossexovl .menusovl .cutsceneovl
+OVERLAYSECTION := .testovl .zonesovl .boss1ovl .boss2ovl .boss3ovl .boss4ovl .boss6ovl .boss7ovl .bossfovl .bossexovl .menusovl .cutsceneovl .specialovl
 else
 OVERLAYSECTION := .testovl
 endif
@@ -111,5 +112,5 @@ endif
 include $(ROOT)/../SonicRush_nugget/psyqo/psyqo.mk
 
 # Tiny hot inner-loop units compiled at -O2 (placed AFTER psyqo.mk so -O2 overrides -Os without bloating .text)
-render/pm1.o render/stage.o objects/obj_colmap.o ui/ui_data.o player/dcp_probe.o player/dcp_object.o player/dcp_math.o objects/obj_manager.o ui/ui_draw.o objects/obj_rect.o objects/obj_ring.o render/ps1_spr.o gpu_chain.o: CPPFLAGS += -O2
+render/pm1.o render/stage.o objects/obj_colmap.o ui/ui_data.o player/dcp_probe.o player/dcp_object.o player/dcp_math.o objects/obj_manager.o ui/ui_draw.o objects/obj_rect.o objects/obj_ring.o render/ps1_spr.o gpu_chain.o render/sp3d_ps1.o render/sp_ps1.o special/sp_math.o special/sp_map.o: CPPFLAGS += -O2
 

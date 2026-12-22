@@ -18,6 +18,7 @@
 MtxFx43 g_sp_mtx_slot[32];
 int g_sp_upload_textures;
 
+#ifndef SP_PS1   /* PS1: the stage's pack and the boss model runtime (ps1/render/sp_ps1.cpp) */
 int sp_mdl_load(SpMdlRes *r, const char *file) {
     char rel[160];
     u32 n;
@@ -56,7 +57,9 @@ void sp_mdl_unlit(SpMdlRes *r) {
         mat[i].emission = 0xffffff;
     }
 }
+#endif
 
+#ifndef SP_PS1
 int sp_anm_load(SpAnmRes *r, const char *file, int kind) {
     char rel[160];
     u32 n;
@@ -74,6 +77,7 @@ int sp_anm_load(SpAnmRes *r, const char *file, int kind) {
     r->loaded = 1;
     return 0;
 }
+#endif
 
 void sp_anm_free(SpAnmRes *r) {
     free(r->bytes);
@@ -88,6 +92,10 @@ void sp_anm_timing(SpAnmRes *r, int kind, u16 nframes) {
     r->loaded = 1;
 }
 
+#ifdef SP_PS1
+u16 ps1_sp_anim_frames(const SpAnmRes *res, u32 idx, int *ok);
+#define anim_frames ps1_sp_anim_frames
+#else
 static u16 anim_frames(const SpAnmRes *res, u32 idx, int *ok) {
     *ok = 0;
     if (res == NULL || !res->loaded)
@@ -102,6 +110,7 @@ static u16 anim_frames(const SpAnmRes *res, u32 idx, int *ok) {
     *ok = 1;
     return res->nframes_fixed;
 }
+#endif
 
 void Model_Init(SpModel *s, u32 a) {
     int i;

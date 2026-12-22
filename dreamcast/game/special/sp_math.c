@@ -20,6 +20,12 @@ fx32 FX_Div(fx32 n, fx32 d) {
     return (fx32)((q + (1 << 19)) >> 20);
 }
 
+#ifdef SRUSH_PS1
+/* the same floor(sqrt(v)), for a CPU with 32-bit registers: a 16-bit root of the leading bits, one Newton step, then
+ * the exact last units (test/test_hudfx.c compares it with the bit loop below) */
+#include "sp_isqrt.h"
+static u32 isqrt64(u64 v) { return sp_isqrt64(v); }
+#else
 static u32 isqrt64(u64 v) {
     u64 r = 0, bit = (u64)1 << 62;
     while (bit > v)
@@ -34,6 +40,7 @@ static u32 isqrt64(u64 v) {
     }
     return (u32)r;
 }
+#endif
 
 u32 FX_Sqrt(s32 v) {
     if (v > 0)
@@ -162,6 +169,7 @@ void MTX_RotZ43_(MtxFx43 *m, fx32 s, fx32 c) {
 
 #define MM(x, y, z, b0, b1, b2) (fx32)(((s64)(x) * (b0) + (s64)(y) * (b1) + (s64)(z) * (b2)) >> 12)
 
+#ifndef SP_PS1   /* PS1: on the GTE, equal to the bit (ps1/render/sp3d_ps1.cpp) */
 void MTX_Concat33(const MtxFx33 *a, const MtxFx33 *b, MtxFx33 *ab) {
     MtxFx33 t;
     int r;
@@ -192,11 +200,6 @@ void MTX_Concat43(const MtxFx43 *a, const MtxFx43 *b, MtxFx43 *ab) {
     *ab = t;
 }
 
-void MTX_Copy33To43_(const MtxFx33 *a, MtxFx43 *b) {
-    memcpy(b->m, a->m, 36);
-    b->m[9] = b->m[10] = b->m[11] = 0;
-}
-
 void MTX_TransApply43(const MtxFx43 *s, MtxFx43 *d, fx32 x, fx32 y, fx32 z) {
     MtxFx43 t = *s;
     t.m[9] = MM(x, y, z, s->m[0], s->m[3], s->m[6]) + s->m[9];
@@ -212,6 +215,12 @@ void MTX_MultVec43(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d) {
     r.y = MM(x, y, z, m->m[1], m->m[4], m->m[7]) + m->m[10];
     r.z = MM(x, y, z, m->m[2], m->m[5], m->m[8]) + m->m[11];
     *d = r;
+}
+
+#endif
+void MTX_Copy33To43_(const MtxFx33 *a, MtxFx43 *b) {
+    memcpy(b->m, a->m, 36);
+    b->m[9] = b->m[10] = b->m[11] = 0;
 }
 
 void Model_TransposeRot(const MtxFx43 *src, MtxFx33 *dst) {

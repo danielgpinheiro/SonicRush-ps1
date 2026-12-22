@@ -14,4 +14,5 @@ ASSERT(__sru_bossexovl_end <= __sru_overlay_slot + 256K, "bossex overlay exceeds
 ASSERT(__sru_menusovl_end <= __sru_overlay_slot + 256K, "menus overlay exceeds the 256 KiB slot");
 ASSERT(__sru_cutsceneovl_end <= __sru_overlay_slot + 256K, "cutscene overlay exceeds the 256 KiB slot");
 /* the slot past CUTSCENE.OVL (whole sectors) holds the 3D scenes' boss work block (BossPs1Work, 30,072 B) */
+ASSERT(__sru_specialovl_end + 2K + 32K <= __sru_overlay_slot + 256K, "special overlay leaves no room for the boss work block");
 ASSERT(__sru_cutsceneovl_end + 2K + 32K <= __sru_overlay_slot + 256K, "cutscene overlay leaves no room for the boss work block");

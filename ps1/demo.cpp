@@ -198,6 +198,10 @@ void DemoScene::frame() {
             if (m_pad->isButtonPressed(PS1Pad::Pad::Pad1a, (PS1Pad::Button)b)) padWord |= 1u << b;
             if (m_pad->isButtonPressed(PS1Pad::Pad::Pad2a, (PS1Pad::Button)b)) pad2Word |= 1u << b;
         }
+#if SR_CORE
+        sr::g_srPadDirect = padWord;
+        sr::g_srStickX = m_pad->stickX();
+#endif
         padWord |= m_pad->stickButtons();
         g_srPad = padWord | (m_pad->isPadConnected(PS1Pad::Pad::Pad1a) ? 0x80000000u : 0u);
         g_srPad2 = pad2Word | (m_pad->isPadConnected(PS1Pad::Pad::Pad2a) ? 0x80000000u : 0u);

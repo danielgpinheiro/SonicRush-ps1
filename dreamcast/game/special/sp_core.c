@@ -82,7 +82,10 @@ s32 SpecialStage_TouchToPipeAngle(s32 x, s32 y) {
 
 u16 SpecialStage_ArcLengthToAngle(s32 a, s32 b) {
     s32 t = (s32)(((s64)a * 0x3244 + 0x800) >> 12);
-    s32 d = FX_Div(0x8000000, t);
+    static s32 lt, ld;   /* nearly always the same arc */
+    s32 d = lt == t && t ? ld : FX_Div(0x8000000, t);
+    lt = t;
+    ld = d;
     return (u16)((s32)(((s64)d * b + 0x800) >> 12) >> 12);
 }
 
@@ -487,6 +490,7 @@ int special_init(int stage_index, int character) {
     {
         /* test builds: <special dir>/../debug/spquota.txt keeps the rings at the goal quota
          * (special_debug_force_quota): the stage is cleared without a player */
+#ifndef SP_PS1
         extern char g_sp_path[128];
         char p[160];
         const char *slash = strrchr(g_sp_path, '/');
@@ -498,6 +502,7 @@ int special_init(int stage_index, int character) {
             fclose(f);
             printf("special: debug quota on\n");
         }
+#endif
     }
     s_paused = 0;
     s_result = 0;
