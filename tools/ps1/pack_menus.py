@@ -343,7 +343,8 @@ def build_mn3d(out_path: Path) -> None:
                         u0 = (pp._wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
                         v0 = (pp._wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
                         struct.pack_into("<H", raw_verts[vi], 14, (v0 << 8) | u0)
-            vs = [bytes(raw_verts[vi]) for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
+            vs = [bytes(raw_verts[vi][:8]) + bytes(6) + bytes(raw_verts[vi][14:16]) + bytes(4)
+                  for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
             fs = [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
             mixed = (l_fl & 1) != 0
             key = (l_mat, l_vis, l_visdef, l_fl, -1 if mixed else l_pi, l_pad)

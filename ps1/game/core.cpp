@@ -215,6 +215,7 @@ static bool s_isBoss, s_isExtraBoss, s_bossStarted;
 static bool s_hasMenusDisc = false, s_inMenus = false, s_inDemoMode = false;
 static DemoInfo s_demoInfo; /* the running attract demo (demo_start) */
 #if SR_DEBUG_OVERLAY || SR_TEST
+static int32_t s_dbgCrc = 0; /* SRDEBUG crc=N: the draw list's checksum every N stage ticks (A/B of the renderer) */
 static bool s_dbgAutoClearArmed = true; /* SRDEBUG autoclear: once per stage (re-armed by startStageInternal) */
 #endif
 static bool s_audioInited = false, s_saveBackendInited = false;
@@ -709,6 +710,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     s_demoTicks = 0;
 #if SR_DEBUG_OVERLAY || SR_TEST
     s_dbgAutoClearArmed = true;
+    if (s_dbgCrc) g_srCoreTick = 0; /* the same ticks whatever the loads took */
 #endif
     g_srMenusActive = 0;
     s_goalHeld = -1;
@@ -1354,6 +1356,11 @@ static void readDebugTxt() {
         }
         if (strncmp(c, "cardswap=1", 10) == 0) g_srCardSwap = 1;
         if (strncmp(c, "rumble=1", 8) == 0) s_dbgRumble = true;
+        if (strncmp(c, "crc=", 4) == 0) {
+            int32_t v = 0;
+            for (c += 4; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
+            s_dbgCrc = v;
+        }
         if (strncmp(c, "cardfail=", 9) == 0) {
             int32_t v = 0;
             for (c += 9; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
@@ -2255,5 +2262,12 @@ bool coreDraw() {
 }
 
 void corePrintHud(psyqo::GPU &, psyqo::FontBase &) {}
+
+#if SR_DEBUG_OVERLAY || SR_TEST
+void coreDebugCrc() {
+    if (s_dbgCrc && s_ready && s_hasStage && !s_inMenus && g_srCoreTick % (uint32_t)s_dbgCrc == 0)
+        printf("SRUSH crc %u %08x\n", (unsigned)g_srCoreTick, (unsigned)chainCrcDraw());
+}
+#endif
 
 }  // namespace sr

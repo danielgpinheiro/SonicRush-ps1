@@ -13,7 +13,7 @@ Sections emitted (all resident geometry/anim/data FIRST; VRAM MTPG/MTPL at TAIL 
     MMAT  28 B per material
     MTEX  12 B per texture (page, flags, pal, x, y, w, h)
     MLIM  16 B per limb (losslessly coalesced <=64 verts, vpi-sorted mixed limbs)
-    MVTX  20 B per vertex (pre-baked 8-bit atlas u,v at +14)
+    MVTX  12 B per vertex (x, y, z, palette index, page u, v; pack_player.vtx12)
     MFAC   8 B per face (PS1 POLY_FT4 Z-order / POLY_FT3)
     ANMT  72 B per .dca animation file: char name[64], u32 off, u32 size (in ANMB)
     ANMB  concatenated compact DANI blobs (Q11 T, Q14 quat R, Q12 S)
@@ -321,7 +321,8 @@ def _coalesce_limbs(raw_limbs, raw_verts, raw_faces):
         l_pi, l_fv, l_nv, l_ff, l_nf, l_mat, l_vis, l_visdef, l_fl, l_pad = struct.unpack_from(rcm.LIMB_FMT, lb, 0)
         if l_nv == 0 or l_nf == 0:
             continue
-        vs = [bytes(raw_verts[vi]) for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
+        vs = [bytes(raw_verts[vi][:8]) + bytes(6) + bytes(raw_verts[vi][14:16]) + bytes(4)
+              for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
         fs = [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
         mixed = (l_fl & 1) != 0
         key = (l_mat, l_vis, l_visdef, l_fl, -1 if mixed else l_pi, l_pad)

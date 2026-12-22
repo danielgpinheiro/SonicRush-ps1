@@ -196,6 +196,31 @@ uint32_t sr::chainCrc() {
     return ~crc;
 }
 
+#if SR_DEBUG_OVERLAY || SR_TEST
+uint32_t sr::chainCrcDraw() {
+    static uint32_t tab[16];
+    if (!tab[1])
+        for (uint32_t i = 0; i < 16; i++) {
+            uint32_t c = i;
+            for (int b = 0; b < 4; b++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+            tab[i] = c;
+        }
+    uint32_t crc = 0xffffffffu, a = (uintptr_t)&curOt()[kOtBuckets] & 0xffffffu;
+    for (unsigned n = 0; n < 100000u && a != 0xffffffu; n++) {
+        const uint32_t *pk = reinterpret_cast<const uint32_t *>(0x80000000u | a);
+        const unsigned len = pk[0] >> 24;
+        if (len && (pk[1] >> 24) != 0x02u)   /* not the screen fill: its y is the frame buffer's */
+            for (unsigned i = 1; i <= len; i++) {
+                uint32_t v = pk[i] ^ crc;
+                for (int k = 0; k < 8; k++) v = (v >> 4) ^ tab[v & 15u];
+                crc = v;
+            }
+        a = pk[0] & 0xffffffu;
+    }
+    return ~crc;
+}
+#endif
+
 bool sr::chainBusy() { return dmaBusy() || !gpuReady(); }
 
 

@@ -717,7 +717,7 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
         if (page < 0 || cl < 0) continue;
         const uint32_t pageHi = texpageAttr((unsigned)page) << 16;
         const uint32_t clutHi = clutAttr((unsigned)cl) << 16;
-        const uint8_t *baseV = vtx->data + (s_h.fv + fv) * 20;
+        const uint8_t *baseV = vtx->data + (s_h.fv + fv) * kVtxBytes;
         const unsigned countV = nv > 64 ? 64 : nv;
         const bool cullBack = (mflags & kMfCullBack) != 0;
         const bool cullFront = (mflags & kMfCullFront) != 0;
@@ -753,7 +753,7 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
         }
 #if !SR_LIMB_ASM
         for (unsigned k = 0; k < countV; k++) {
-            const uint8_t *vk = baseV + k * 20;
+            const uint8_t *vk = baseV + k * kVtxBytes;
             if (mixedPal) {
                 const unsigned vpi = *(const uint16_t *)(vk + 6);
                 if (vpi != lastPi && vpi < np) {
@@ -767,7 +767,7 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
             Kernels::rtps();
             s_rec[k].sxy = (int32_t)readRaw<Register::SXY2>();
             s_rec[k].sz = (int32_t)(uint16_t)readRaw<Register::SZ3>();
-            s_uv[k] = le16(vk + 14);
+            s_uv[k] = le16(vk + 8);
         }
         for (unsigned fi = 0; fi < nf; fi++) {
             const uint8_t *fe = fac->data + (s_h.ff + ff + fi) * 8;
@@ -1751,12 +1751,12 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
         if (page < 0 || cl < 0) continue;
         const uint32_t pageHi = texpageAttr((unsigned)page) << 16;
         const uint32_t clutHi = clutAttr((unsigned)cl) << 16;
-        const uint8_t *baseV = vtx->data + (s_h.fv + fv) * 20u;
+        const uint8_t *baseV = vtx->data + (s_h.fv + fv) * kVtxBytes;
         const unsigned countV = nv > 64 ? 64 : nv;
         const int32_t *mCur = pmvs[pi < np ? pi : 0];
 
         for (unsigned k = 0; k < countV; k++) {
-            const uint8_t *vk = baseV + k * 20u;
+            const uint8_t *vk = baseV + k * kVtxBytes;
             if (mixedPal) {
                 const unsigned vpi = *(const uint16_t *)(vk + 6);
                 mCur = pmvs[vpi < np ? vpi : 0];
@@ -1769,7 +1769,7 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
             const int32_t sz = (((vx * mCur[2] + vy * mCur[5] + vz * mCur[8]) >> vShift) + mCur[11]) >> 8;
             s_rec[k].sxy = ((uint32_t)(uint16_t)(int16_t)sx) | ((uint32_t)(uint16_t)(int16_t)sy << 16);
             s_rec[k].sz = sz;
-            s_uv[k] = le16(vk + 14);
+            s_uv[k] = le16(vk + 8);
         }
 
         for (unsigned fi = 0; fi < nf; fi++) {
@@ -1979,21 +1979,21 @@ static void emitGmkModel(unsigned mIdx, int screenX, int screenY, int hFocal, in
             flatBgr = (b << 16) | (g << 8) | r;
         }
 
-        const uint8_t *baseV = vtx->data + (mh.fv + fv) * 20u;
+        const uint8_t *baseV = vtx->data + (mh.fv + fv) * kVtxBytes;
         const unsigned countV = nv > 64 ? 64 : nv;
         const bool cullBack = (mflags & kMfCullBack) != 0;
         const bool cullFront = (mflags & kMfCullFront) != 0;
         const unsigned cullMode = (cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u);
 
         for (unsigned k = 0; k < countV; k++) {
-            const uint8_t *vk = baseV + k * 20u;
+            const uint8_t *vk = baseV + k * kVtxBytes;
             write<Register::VXY0>((uint32_t)le16(vk) | ((uint32_t)le16(vk + 2) << 16));
             write<Register::VZ0>(le16(vk + 4));
             asm volatile("nop\nnop" ::: "memory");
             Kernels::rtps();
             s_rec[k].sxy = (int32_t)readRaw<Register::SXY2>();
             s_rec[k].sz = (int32_t)(uint16_t)readRaw<Register::SZ3>();
-            s_uv[k] = le16(vk + 14);
+            s_uv[k] = le16(vk + 8);
         }
 
         for (unsigned fi = 0; fi < nf; fi++) {
@@ -2116,7 +2116,7 @@ static void emitEffectModel(int screenX, int screenY, int hFocal, int zShift, in
             flatBgr = (b << 16) | (g << 8) | r;
         }
 
-        const uint8_t *baseV = vtx->data + (s_h.fv + fv) * 20;
+        const uint8_t *baseV = vtx->data + (s_h.fv + fv) * kVtxBytes;
         const unsigned countV = nv > 64 ? 64 : nv;
         const bool cullBack = (mflags & kMfCullBack) != 0;
         const bool cullFront = (mflags & kMfCullFront) != 0;
@@ -2124,14 +2124,14 @@ static void emitEffectModel(int screenX, int screenY, int hFocal, int zShift, in
         const unsigned cullMode = !hasTex ? 0u : ((cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u));
 
         for (unsigned k = 0; k < countV; k++) {
-            const uint8_t *vk = baseV + k * 20;
+            const uint8_t *vk = baseV + k * kVtxBytes;
             write<Register::VXY0>((uint32_t)le16(vk) | ((uint32_t)le16(vk + 2) << 16));
             write<Register::VZ0>(le16(vk + 4));
             asm volatile("nop\nnop" ::: "memory");
             Kernels::rtps();
             s_rec[k].sxy = (int32_t)readRaw<Register::SXY2>();
             s_rec[k].sz = (int32_t)(uint16_t)readRaw<Register::SZ3>();
-            s_uv[k] = le16(vk + 14);
+            s_uv[k] = le16(vk + 8);
         }
 
         for (unsigned fi = 0; fi < nf; fi++) {

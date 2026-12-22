@@ -14,6 +14,9 @@ import struct, sys
 from pathlib import Path
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pack_player import vtx12  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 
 MODEL_FMT = "<I16sBx7H7I"
@@ -45,6 +48,7 @@ def read_pak(path):
 
 
 def write_pak(items):
+    items = [(t, vtx12(d) if t == "MVTX" else d) for t, d in items]
     hdr = 32 + len(items) * 16
     off = (hdr + 2047) & ~2047
     ents = []

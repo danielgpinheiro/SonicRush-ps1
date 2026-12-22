@@ -4,6 +4,7 @@
  * - srLimbDraw: transforms nv vertices with RTPT/RTPS into Scratchpad (0x1F800000,
  *   8 B/vert: {sxy, uint16 sz, uint16 uv}), runs hardware GTE NCLIP, computes OT
  *   bucket, and emits POLY_FT4 (Z-order) / POLY_FT3 directly into the DMA arena & OT.
+ * A vertex is 12 bytes: int16 x, y, z, uint16 palette index, uint8 u, v, 2 bytes unused (pm1.hh kVtxBytes).
  */
 #define RTPT  cop2 0x0280030
 #define RTPS  cop2 0x0180001
@@ -28,10 +29,10 @@ srLimbTransform:
 1:
     lwc2 $0, 0($s1)
     lwc2 $1, 4($s1)
-    lwc2 $2, 20($s1)
-    lwc2 $3, 24($s1)
-    lwc2 $4, 40($s1)
-    lwc2 $5, 44($s1)
+    lwc2 $2, 12($s1)
+    lwc2 $3, 16($s1)
+    lwc2 $4, 24($s1)
+    lwc2 $5, 28($s1)
     nop
     nop
     RTPT
@@ -47,7 +48,7 @@ srLimbTransform:
     sw $t4, 12($s0)
     sw $t2, 16($s0)
     sw $t5, 20($s0)
-    addiu $s1, $s1, 60
+    addiu $s1, $s1, 36
     addiu $s0, $s0, 24
     addiu $s2, $s2, -3
     li $t9, 3
@@ -64,7 +65,7 @@ srLimbTransform:
     mfc2 $t1, $19
     sw $t0, 0($s0)
     sw $t1, 4($s0)
-    addiu $s1, $s1, 20
+    addiu $s1, $s1, 12
     addiu $s0, $s0, 8
     addiu $s2, $s2, -1
     bgtz $s2, 3b
@@ -115,13 +116,13 @@ srLimbDraw:
 .Lvloop3:
     lwc2 $0, 0($s1)
     lwc2 $1, 4($s1)
-    lwc2 $2, 20($s1)
-    lwc2 $3, 24($s1)
-    lwc2 $4, 40($s1)
-    lwc2 $5, 44($s1)
-    lhu $t6, 14($s1)            /* uv0 (hides COP2 load latency) */
-    lhu $t7, 34($s1)            /* uv1 */
-    lhu $t8, 54($s1)            /* uv2 */
+    lwc2 $2, 12($s1)
+    lwc2 $3, 16($s1)
+    lwc2 $4, 24($s1)
+    lwc2 $5, 28($s1)
+    lhu $t6, 8($s1)            /* uv0 (hides COP2 load latency) */
+    lhu $t7, 20($s1)            /* uv1 */
+    lhu $t8, 32($s1)            /* uv2 */
     RTPT
     mfc2 $t0, $12               /* SXY0 */
     mfc2 $t1, $13               /* SXY1 */
@@ -138,7 +139,7 @@ srLimbDraw:
     sw $t2, 16($s2)
     sh $t5, 20($s2)
     sh $t8, 22($s2)
-    addiu $s1, $s1, 60
+    addiu $s1, $s1, 36
     addiu $s2, $s2, 24
     addiu $s3, $s3, -3
     bge $s3, $t9, .Lvloop3
@@ -148,7 +149,7 @@ srLimbDraw:
 .Lvtail:
     lwc2 $0, 0($s1)
     lwc2 $1, 4($s1)
-    lhu $t6, 14($s1)            /* uv0 */
+    lhu $t6, 8($s1)            /* uv0 */
     addiu $s3, $s3, -1
     RTPS
     mfc2 $t0, $14               /* SXY2 */
@@ -156,7 +157,7 @@ srLimbDraw:
     sw $t0, 0($s2)
     sh $t3, 4($s2)
     sh $t6, 6($s2)
-    addiu $s1, $s1, 20
+    addiu $s1, $s1, 12
     addiu $s2, $s2, 8
     bgtz $s3, .Lvtail
 
@@ -630,21 +631,21 @@ srLimbDrawMixed:
 .Lmx_loaded:
     li $t9, 3
     blt $s3, $t9, .Lmx_one
-    lhu $t1, 26($s1)            /* vpi of vert 1 */
+    lhu $t1, 18($s1)            /* vpi of vert 1 */
     bne $t1, $s6, .Lmx_one
-    lhu $t2, 46($s1)            /* vpi of vert 2 */
+    lhu $t2, 30($s1)            /* vpi of vert 2 */
     bne $t2, $s6, .Lmx_one
 
     /* 3 consecutive verts share bone $s6: transform via RTPT! */
     lwc2 $0, 0($s1)
     lwc2 $1, 4($s1)
-    lwc2 $2, 20($s1)
-    lwc2 $3, 24($s1)
-    lwc2 $4, 40($s1)
-    lwc2 $5, 44($s1)
-    lhu $t6, 14($s1)
-    lhu $t7, 34($s1)
-    lhu $t8, 54($s1)
+    lwc2 $2, 12($s1)
+    lwc2 $3, 16($s1)
+    lwc2 $4, 24($s1)
+    lwc2 $5, 28($s1)
+    lhu $t6, 8($s1)
+    lhu $t7, 20($s1)
+    lhu $t8, 32($s1)
     RTPT
     mfc2 $t0, $12
     mfc2 $t1, $13
@@ -661,7 +662,7 @@ srLimbDrawMixed:
     sw $t2, 16($s2)
     sh $t5, 20($s2)
     sh $t8, 22($s2)
-    addiu $s1, $s1, 60
+    addiu $s1, $s1, 36
     addiu $s2, $s2, 24
     addiu $s3, $s3, -3
     bgtz $s3, .Lmx_loop
@@ -670,7 +671,7 @@ srLimbDrawMixed:
 .Lmx_one:
     lwc2 $0, 0($s1)
     lwc2 $1, 4($s1)
-    lhu $t6, 14($s1)
+    lhu $t6, 8($s1)
     addiu $s3, $s3, -1
     RTPS
     mfc2 $t0, $14
@@ -678,7 +679,7 @@ srLimbDrawMixed:
     sw $t0, 0($s2)
     sh $t3, 4($s2)
     sh $t6, 6($s2)
-    addiu $s1, $s1, 20
+    addiu $s1, $s1, 12
     addiu $s2, $s2, 8
     bgtz $s3, .Lmx_loop
 

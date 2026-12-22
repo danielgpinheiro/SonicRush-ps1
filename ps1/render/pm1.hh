@@ -10,6 +10,8 @@ namespace psyqo { class CDRomDevice; class GPU; }
 
 namespace sr {
 
+constexpr unsigned kVtxBytes = 12; /* MVTX: int16 x, y, z, uint16 palette index, uint8 u, v, 2 unused (limb_hot.S) */
+
 /* Generic P06 model API (used by model, z11m, boss1, bossf benchmarks). */
 bool pm1Load(const uint8_t *image, uint32_t size);
 bool pm1LoadResident(const uint8_t *resImage, uint32_t resSize, uint32_t totalFileSize);

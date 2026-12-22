@@ -63,6 +63,7 @@ uint32_t *chainSubOtBegin(unsigned n);
 void chainSubOtEnd(uint32_t *sub, unsigned n, int z);
 
 uint32_t chainCrc();                   /* CRC-32 of the words queued since chainBegin (CHAINCRC builds) */
+uint32_t chainCrcDraw();               /* debug builds: CRC-32 of the packets' words in drawing order, no link addresses */
 void chainSubmit();                    /* DMA it and poll until the GPU took it */
 void chainKickPending();               /* P11: kick previous frame's double-buffered OT onto DMA2 (non-blocking) */
 void chainDefer();                     /* P11: mark current OT pending for next frame, swap, and wait for current DMA2 */

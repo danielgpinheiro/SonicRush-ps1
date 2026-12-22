@@ -20,6 +20,8 @@ void coreTick(uint32_t padButtons);
 /* Draw the live z11/z12 stage + rings/springs/objects + 3D Sonic + HUD bars. */
 bool coreDraw();
 
+void coreDebugCrc(); /* debug builds, SRDEBUG crc=N: the finished list's checksum on the TTY */
+
 /* True when a 3D boss fight is actively rendering and should lock to 30 fps draw / 60 Hz logic (Gate G2). */
 bool coreIsBoss30Hz();
 

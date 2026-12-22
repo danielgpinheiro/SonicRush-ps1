@@ -2,7 +2,9 @@
 """P04/P06: Pack a complete 1:1 PS1 player RPAK (body + spin-ball + animtab + .dcv + all character .dca anims).
 
 Usage:
-    pack_player.py MODELS.PAK OUT.PAK --chara son|blz [--stride 2]
+    pack_player.py MODELS.PAK OUT.PAK --chara son|blz|vs [--stride 2]
+    (vs: Battle Play, both characters: 0 son_easy, 1 son_ball, 2 eff_barrier, 3 eff_magnet, 4 blz_easy, 5 blz_spin, one DANI in
+    the compact form, DANI flags bit 0: 8-byte channels, equal channel data stored once an animation)
 
 Sections emitted:
     MDLH, MJNT, MPAL, MMAT, MTEX, MLIM, MVTX, MFAC, MTPG, MTPL  (2 models: 0=body, 1=ball)
@@ -41,7 +43,14 @@ def read_pak(path: Path) -> dict[str, bytes]:
     return out
 
 
+def vtx12(data: bytes) -> bytes:
+    """MVTX as the console reads it (P17): x, y, z, palette index, page u, v, 2 bytes 0 = 12 B of the converter's 20
+    (the normal and the normalised uv only serve the packers)."""
+    return b"".join(data[i:i + 8] + data[i + 14:i + 16] + b"\0\0" for i in range(0, len(data), 20))
+
+
 def write_pak(items: list[tuple[str, bytes]]) -> bytes:
+    items = [(t, vtx12(d) if t == "MVTX" else d) for t, d in items]
     hdr = 32 + len(items) * 16
     off = (hdr + 2047) & ~2047
     ents = []
@@ -178,7 +187,17 @@ def _mat_to_quat_q14(m_q14: tuple[int, ...]) -> tuple[int, int, int, int] | None
             _clamp16(int(round(y * inv))), _clamp16(int(round(z * inv))))
 
 
-def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: int = 0) -> bytes:
+def share(pool: bytearray, seen: dict[bytes, int], off: int) -> int:
+    """The channel data just appended at `off`: keep it, or drop it for an equal earlier block."""
+    key = bytes(pool[off:])
+    if key in seen:
+        del pool[off:]
+        return seen[key]
+    seen[key] = off
+    return off
+
+
+def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: int = 0, compact: bool = False) -> bytes:
     """Pack selected animations from son.dca into compact Q11/Q14/Q12 DANI blob."""
     dca = dca_path.read_bytes()
     magic, ver, kind, fsz, na, maxj, ofs_a = struct.unpack_from("<4sHHIHHI", dca, 0)
@@ -211,6 +230,7 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: 
 
         chan_hdr = bytearray()
         pool = bytearray()
+        seen: dict[bytes, int] = {}
         for j in range(nj):
             tm, rm, sm, fl, to, ro, so = struct.unpack_from("<BBBBIII", dca, och + j * 16)
             new_to = new_ro = new_so = 0
@@ -234,6 +254,8 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: 
                                         _clamp16(int(round(ty * t_mul))),
                                         _clamp16(int(round(tz * t_mul))))
 
+            if compact and tm in (2, 3):
+                new_to = share(pool, seen, new_to)
             if rm in (2, 3):
                 while len(pool) & 1:
                     pool.append(0)
@@ -261,6 +283,8 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: 
                         q = struct.unpack_from("<4h", dca, oda + ro + f * 8)
                         pool += struct.pack("<4h", *q)
 
+            if compact and rm in (2, 3):
+                new_ro = share(pool, seen, new_ro)
             if sm in (2, 3):
                 while len(pool) & 1:
                     pool.append(0)
@@ -277,15 +301,23 @@ def pack_dani(dca_path: Path, keep_indices: set[int], stride: int, long_stride: 
                                         _clamp16(int(round(sy * s_mul))),
                                         _clamp16(int(round(sz * s_mul))))
 
+            if compact and sm in (2, 3):
+                new_so = share(pool, seen, new_so)
             shift_byte = ((s_shift & 0xF) << 4) | ((t_shift - 1) & 0xF)
-            chan_hdr += struct.pack("<BBBBIII", tm, out_rm, sm, shift_byte, new_to, new_ro, new_so)
+            if compact:
+                if max(new_to, new_ro, new_so) > 0x1FFFE:
+                    raise SystemExit(f"animation {idx}: channel data past 128 KiB")
+                chan_hdr += struct.pack("<BBHHH", tm | (sm << 2) | (out_rm << 4), shift_byte,
+                                        new_to >> 1, new_ro >> 1, new_so >> 1)
+            else:
+                chan_hdr += struct.pack("<BBBBIII", tm, out_rm, sm, shift_byte, new_to, new_ro, new_so)
 
         body += struct.pack("<HHHH", nf, nj, st, ns)
         body += chan_hdr
         body += pool
 
     out = bytearray(hdr_size)
-    struct.pack_into("<HH", out, 0, na, 0)
+    struct.pack_into("<HH", out, 0, na, 1 if compact else 0)
     for i, off in enumerate(offsets):
         struct.pack_into("<I", out, 4 + i * 4, off)
     out += body
@@ -327,6 +359,9 @@ def main():
     elif chara == "blz":
         models = ["blz", "blz_spin", "eff_barrier", "eff_magnet"]
         keep = set(range(81)) if all_anims else (set(tab_jnt[:0x30] + tab_jnt[0x4B:0x66]) | {0x48, 0x49})
+    elif chara == "vs":
+        models = ["son_easy", "son_ball", "eff_barrier", "eff_magnet", "blz_easy", "blz_spin"]
+        keep = set(tab_jnt[:0x66]) | {0x26, 0x27, 0x48, 0x49}
     else:
         raise SystemExit(f"bad --chara {chara}")
 
@@ -397,7 +432,8 @@ def main():
                         u0 = (_wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
                         v0 = (_wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
                         struct.pack_into("<H", raw_verts[vi], 14, (v0 << 8) | u0)
-            vs = [bytes(raw_verts[vi]) for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
+            vs = [bytes(raw_verts[vi][:8]) + bytes(6) + bytes(raw_verts[vi][14:16]) + bytes(4)
+                  for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
             fs = [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
             mixed = (l_fl & 1) != 0
             key = (l_mat, l_vis, l_visdef, l_fl, -1 if mixed else l_pi, l_pad)
@@ -468,7 +504,7 @@ def main():
         h[10:17] = firsts
         headers.append(struct.pack(MODEL_FMT, *h))
 
-    dani = pack_dani(dca_path, keep, stride, long_stride=6 if all_anims else 0)
+    dani = pack_dani(dca_path, keep, stride, long_stride=6 if all_anims else 0, compact=chara == "vs")
     # Put MTPG/MTPL at tail so runtime can upload to VRAM and reclaim tail RAM if desired!
     items = [
         ("MDLH", b"".join(headers)),

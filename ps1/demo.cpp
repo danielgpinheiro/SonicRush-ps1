@@ -280,6 +280,9 @@ void DemoScene::frame() {
              fail ? 0x30 : pass ? 0x40 : 0x60);
     }
 #endif
+#if SR_CORE && SR_DEBUG_OVERLAY
+    sr::coreDebugCrc();
+#endif
     loadingEnd(); /* a load inside this frame: the screen as it was, before this frame's list or the next flip */
 #if SR_CORE && SR_MODEL_BENCH
     if (chainIsSingleBuf()) chainSubmit();

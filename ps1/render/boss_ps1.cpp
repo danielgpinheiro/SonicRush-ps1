@@ -606,10 +606,10 @@ static int skyTri(const SkyV &a, const SkyV &b, const SkyV &c, int depth, uint32
            skyTri(ab, bc, ca, depth - 1, cmd, untextured, pageHi, clutHi);
 }
 static SkyV skyVert(const uint8_t *verts, unsigned i) {
-    const uint8_t *v = verts + i * 20;
+    const uint8_t *v = verts + i * kVtxBytes;
     SkyV r;
     r.x = (int16_t)le16(v + 0); r.y = (int16_t)le16(v + 2); r.z = (int16_t)le16(v + 4);
-    r.u = v[14]; r.v = v[15];
+    r.u = v[8]; r.v = v[9];
     skyProject(r);
     return r;
 }
@@ -755,11 +755,11 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
                 drawn += 1;
             }
         } else {
-            const uint32_t uv0 = le16(verts + i0 * 20 + 14);
-            const uint32_t uv1 = le16(verts + i1 * 20 + 14);
-            const uint32_t uv2 = le16(verts + i2 * 20 + 14);
+            const uint32_t uv0 = le16(verts + i0 * kVtxBytes + 8);
+            const uint32_t uv1 = le16(verts + i1 * kVtxBytes + 8);
+            const uint32_t uv2 = le16(verts + i2 * kVtxBytes + 8);
             if (n == 4) {
-                const uint32_t uv3 = le16(verts + i3 * 20 + 14);
+                const uint32_t uv3 = le16(verts + i3 * kVtxBytes + 8);
                 uint32_t *p = chainPrim(9, otz);
                 if (!p) break;
                 p[0] = colWordQ;
@@ -1771,7 +1771,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
         const bool cullBack  = (mflags & kMfCullBack) != 0;
         const bool cullFront = (mflags & kMfCullFront) != 0;
         const unsigned cullMode = (cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u);
-        const uint8_t *baseV = vtxS->data + (mh.fv + fv) * 20u;
+        const uint8_t *baseV = vtxS->data + (mh.fv + fv) * kVtxBytes;
         const uint8_t *baseF = facS->data + (mh.ff + ff) * 8u;
         const bool mixedPal = (lflags & 1u) != 0;
 
@@ -1805,7 +1805,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
                 /* Per-vertex palette transform for mixed translucent/sky limbs */
                 const unsigned nvC = countV > 64 ? 64 : countV;
                 for (unsigned vi = 0; vi < nvC; vi++) {
-                    const uint8_t *vp = baseV + vi * 20u;
+                    const uint8_t *vp = baseV + vi * kVtxBytes;
                     const unsigned vpi = le16(vp + 6);
                     if (vpi != lastPi && vpi < np) {
                         gteLoadFast(s_gtePal[vpi]);
