@@ -42,7 +42,7 @@ def make_copy():
     for d in ("ps1", "dreamcast", "oracle"):
         if (ROOT / "build" / d).exists() and not (COPY / "build" / d).exists():
             sh("cp", "-cRp", ROOT / "build" / d, COPY / "build" / d)
-    for d in ("extract",):
+    for d in ("extract/eur",):
         if (ROOT / d).exists() and not (COPY / d).exists():
             (COPY / d).symlink_to(ROOT / d)
 

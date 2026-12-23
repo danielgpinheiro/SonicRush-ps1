@@ -271,7 +271,10 @@ class RealRepositoryTest(unittest.TestCase):
     def snapshot(self) -> tuple[str, bytes]:
         status = subprocess.run(["git", "status", "--porcelain=v1", "-z"], cwd=REPO,
                                 capture_output=True, check=True).stdout
-        index = (REPO / ".git" / "index").read_bytes()
+        # `.git` is a file in a worktree and in the workspace runner's copy: Git knows where the index is.
+        where = subprocess.run(["git", "rev-parse", "--git-path", "index"], cwd=REPO, capture_output=True, text=True,
+                               check=True).stdout.strip()
+        index = (REPO / where).read_bytes()
         return status, index
 
     def test_index_unchanged_by_a_guard_cycle(self):
