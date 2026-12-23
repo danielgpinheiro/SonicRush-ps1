@@ -24,6 +24,7 @@ void *ps1_mn_malloc(size_t n);
 void *ps1_mn_calloc(size_t n, size_t sz);
 void ps1_mn_free(void *p);
 int ps1_mn_load_file(const char *path, uint8_t **out, uint32_t *size);
+int ps1_mn_file_fits(const char *path, uint32_t spare);
 struct MnBgImg;
 struct MnRes;
 void ps1_mn_bg_on_load(struct MnBgImg *b);

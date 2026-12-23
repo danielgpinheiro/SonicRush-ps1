@@ -88,6 +88,13 @@ static int navi_load_faces(s32 idx) {
     u32 size;
     snprintf(p, sizeof(p), "%s/navi/faces_%c.bin", g_mn_dir, idx ? 'c' : 't');
     u32 hdr = 20 + 14 * sizeof(NvSeq);
+#if defined(SRUSH_PS1) && defined(__mips__)
+    /* the picture (16 KiB), the counter panel and the act select over the map are loaded after it (REG-137) */
+    if (!ps1_mn_file_fits(p, 64u * 1024u)) {
+        printf("menus: no room for %s: the navigator has no face\n", p);
+        return -1;
+    }
+#endif
     if (mn_load_file(p, &b, &size) != 0) {
         fprintf(stderr, "menus: missing %s\n", p);
         return -1;
@@ -184,7 +191,7 @@ static void NaviMsg_LoadFaceFrame(NaviMsgWork *w, s32 f) {
     const u8 *e, *src, *end, *pal;
     u32 sz = (u32)s_faces.w * s_faces.h, o = 0, off, len;
     int i;
-    if (!s_faces.blob || f < 0 || f >= s_faces.n)
+    if (!s_faces.blob || !w->face.idx || f < 0 || f >= s_faces.n)
         return;
     e = s_faces.index + 12u * (u32)f;
     off = rd32(e + 4);
@@ -571,13 +578,21 @@ void NaviMsg_Create(void) {
     w->mode = data_0207b894;
     w->idx = data_0207b8a4 < 0 ? 0 : data_0207b8a4;
     /* the face buffer (bg1 at (16,6) tiles = (128,48) px; BG1 plane 256x256) */
+    if (s_faces.blob && !(w->face.idx = (u8 *)calloc((size_t)s_faces.w * s_faces.h, 1))) {
+        /* the frames are in memory but not the picture they are expanded into: without a face, as when the file is
+         * missing (REG-137) */
+        fprintf(stderr, "menus: no memory for the navigator's face\n");
+        free(s_faces.blob);
+        memset(&s_faces, 0, sizeof(s_faces));
+    }
     w->face.w = s_faces.w ? s_faces.w : 8;
     w->face.h = s_faces.h ? s_faces.h : 8;
     for (w->face.tw = 8; w->face.tw < w->face.w; w->face.tw *= 2) {
     }
     for (w->face.th = 8; w->face.th < w->face.h; w->face.th *= 2) {
     }
-    w->face.idx = (u8 *)calloc((size_t)w->face.w * w->face.h, 1);
+    if (!w->face.idx)
+        w->face.idx = (u8 *)calloc((size_t)w->face.w * w->face.h, 1);
     w->face.dirty = 1;
     snprintf(w->face.name, sizeof(w->face.name), "navi_face");
     w->face_req = w->face_shown = -1;

@@ -1117,6 +1117,14 @@ void *ps1_mn_calloc(size_t n, size_t sz) {
 }
 void ps1_mn_free(void *p) { mnHeapFree(p); }
 
+/* is there room for the whole file and `spare` bytes more? */
+int ps1_mn_file_fits(const char *path, uint32_t spare) {
+    char norm[160];
+    uint32_t secOff = 0, byteSz = 0;
+    return normalizeMenuPath(path, norm) && tocFind(fnv1aLower(norm), &secOff, &byteSz) &&
+           mnHeapLargest() >= ((byteSz + 2047u) & ~2047u) + spare;
+}
+
 int ps1_mn_load_file(const char *path, uint8_t **out, uint32_t *size) {
     char norm[160];
     *out = nullptr;
