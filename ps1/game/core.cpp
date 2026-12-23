@@ -256,6 +256,7 @@ static int s_csLives = 3;
 static bool s_inCutscene = false;
 static CsAfter s_csAfter = CsAfter::Menus;
 static MenuRequest s_csReq;         /* CsAfter::Stage: the stage request the menus made */
+static int s_restartLives = -1;     /* pause menu, Restart: the lives the act goes on with (-1: the save's) */
 static int s_storyStageNew = 1;     /* StoryProgress_IsStageNew() when the menus asked for the stage */
 extern "C" int g_srMenusDbgStory[3];
 int g_srMenusDbgStory[3] = {-1, 0, 0};    /* read by MENUS.OVL's opsStart: the story stage set without the menus */
@@ -1317,6 +1318,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             g_ui_game.save_flags = gSaveData.unk8;
             g_ui_game.save_lives[0] = gSaveData.unkE ? gSaveData.unkE : 3;
             g_ui_game.save_lives[1] = gSaveData.unk66 ? gSaveData.unk66 : 3;
+            if (s_restartLives >= 0) g_ui_game.save_lives[s_chara ? 1 : 0] = (u8)s_restartLives;
             g_ui_game.save_progress[0] = s_hasMenusDisc ? gSaveData.unkC : 0xffff;
             g_ui_game.save_progress[1] = s_hasMenusDisc ? gSaveData.unk64 : 0xffff;
 #if SR_AUDIO
@@ -1875,6 +1877,19 @@ static void returnToStage() {
     s_ss.active = false;
     teardownStage();
     startMenusInternal(true, MENU_EXIT_QUIT, 0, s_ss.lives, s_emeralds, 0);
+}
+/* pause menu, Restart (DC main.c, UI_EXIT_RESTART): the same act loaded again from its start, the lives as they are */
+static void restartStage() {
+    char pakName[16];
+    stagePakForRequest(g_dcp_world.zone, g_dcp_world.act, pakName);
+    const int lives = g_dcp_world.lives;
+    teardownStage();
+    s_restartLives = lives;
+    const bool ok = startStageInternal(pakName, s_chara, s_menuMode, s_menuDiff, s_menuLang, false);
+    s_restartLives = -1;
+    if (ok) return;
+    teardownStage();
+    startMenusInternal(true, MENU_EXIT_QUIT, 0, lives, s_emeralds, 0);
 }
 /* DC run_special_stage: Player_ExitToSpecialStage took the player */
 static void enterSpecialFromStage() {
@@ -2527,7 +2542,8 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
         if (s_hasMenusDisc && ui_state() == UI_EXIT) {
             const int ek = ui_exit_kind();
             if (ek == UI_EXIT_RESTART) {
-                ui_stage_restart();
+                restartStage();
+                return;
             } else {
                 MenuExit how = MENU_EXIT_QUIT;
                 if (ek == UI_EXIT_NEXT_ACT) how = MENU_EXIT_CLEARED;
