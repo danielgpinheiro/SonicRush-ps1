@@ -7,6 +7,10 @@
  *   the task list order of Task_Create (sorted by id, FIFO within an id)
  * plus the public API (objects.h).
  */
+/* PS1: runs once a load, in a file built for speed: this one for size (ps1/build.mk) */
+#ifndef SR_COLD
+#define SR_COLD
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -861,7 +865,7 @@ void objects_respawn_view(void) {
 void objects_set_view_count(int n) { g_obj.n_views = n < 1 ? 1 : (n > OBJ_MAX_VIEWS ? OBJ_MAX_VIEWS : n); }
 
 /* objdata.bin "ROBJ" v2 (tools/objdata.py) */
-static int load_objdata(int stage) {
+SR_COLD static int load_objdata(int stage) {
     char path[160];
     u8 *b;
     u32 size, off = 12, nslots, nstages, idlen, i, n, dsz, pos;
@@ -1000,7 +1004,7 @@ int obj_region_ok(const rlvl_header_t *h, int x, int y) {
     return 0;
 }
 
-static void preload_resources(const rlvl_header_t *h) {
+SR_COLD static void preload_resources(const rlvl_header_t *h) {
     static const u8 always[] = { OBJ_BAC_RING, OBJ_BAC_ZAKO_BOMB, OBJ_BAC_HAHEN, OBJ_BAC_PLAYER, OBJ_BAC_EFF_FOUND };
     u8 seen[0x100], sl[8];
     u32 i;
@@ -1073,7 +1077,7 @@ void objects_event_state_move(void *room) {
     s_ev.prm = p;
 }
 #endif
-void objects_save_event_state(void) {
+SR_COLD void objects_save_event_state(void) {
     const rlvl_header_t *h = g_obj.hdr;
     void *p;
     if (h == NULL || g_obj.prm == NULL)
@@ -1214,7 +1218,7 @@ static void fill_lists(const rlvl_header_t *h) {
  * and collected rings come back. data_022c4590 (g_obj_stage: checkpoint, score
  * tally) is not part of the stage and is kept. The loaded resources, the players
  * and the hooks stay (same stage). */
-void objects_stage_restart(void) {
+SR_COLD void objects_stage_restart(void) {
     const rlvl_header_t *h = g_obj.hdr;
     if (h == NULL || g_obj.prm == NULL)
         return;
@@ -1239,7 +1243,7 @@ void objects_stage_restart(void) {
     obj_log("stage_restart", (s32)h->num_objects, (s32)h->num_rings);
 }
 
-int objects_init(const rlvl_map_t *map, const uint8_t *level_data) {
+SR_COLD int objects_init(const rlvl_map_t *map, const uint8_t *level_data) {
     const rlvl_header_t *h = (const rlvl_header_t *)level_data;
     char od[64], sd[64];
     int s, loaded = 0;

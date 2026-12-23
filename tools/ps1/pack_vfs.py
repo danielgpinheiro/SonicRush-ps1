@@ -211,6 +211,88 @@ def repack_tall(sid, fb, pages):
     return fb, [(k, w, h, pack(k, w, h, c, px)) for k, w, h, c, px in new_pages]
 
 
+# TalkDemo's own tables (csdata.bin) and languages (cs_talk.c cs_lang_suffix, td_msg's order)
+TALK_LANGS = ("jpn", "eng", "fra", "deu", "ita", "spa")
+
+
+def csdata_sections(b: bytes) -> dict:
+    out = {}
+    for i in range(struct.unpack_from("<H", b, 6)[0]):
+        e = 8 + 20 * i
+        off, size = struct.unpack_from("<II", b, e + 12)
+        out[b[e:e + 12].split(b"\0")[0].decode()] = b[off:off + size]
+    return out
+
+
+def csp_entries(b: bytes) -> list:
+    n = struct.unpack_from("<I", b, 0)[0]
+    ofs = list(struct.unpack_from(f"<{n}I", b, 4)) + [len(b)]
+    return [b[a:z] if a else b"" for a, z in zip(ofs, ofs[1:])]
+
+
+def talk_bundle(script: bytes, first_msg: int, sec: dict, img: list, msg: list) -> bytes:
+    """One conversation as one file, so the disc is read once, before it starts, and the music never stops between its
+    pages (P18 R9; cs_talk.c talk_bundle_load). "CTK1", then u32: script offset, script size, images, messages, the
+    first message's index in its language's file, bits a message pixel (1, 2 or 4); u8 colours[16]; images x {u32
+    index in img.csp, offset, size}; then the script, the CSI1 images the pages name, and the messages' 128 x 56
+    pixels (left pixel in the low bits, indices into colours[])."""
+    def s32(name):
+        return struct.unpack(f"<{len(sec[name]) // 4}i", sec[name])
+    port, frame = s32("td_port"), s32("td_frame")
+    pages = struct.unpack_from("<i", script, 16)[0]
+    ids, nmsg = [], 0
+    for p in range(pages):
+        q = struct.unpack_from("<13i", script, 0x1C + 52 * p)
+        want = []
+        if q[2] and q[3] and q[2] < 13 and q[3] < 24:
+            want.append(port[24 * q[2] + q[3]])
+        if q[7] and q[7] < 16:
+            want.append(frame[q[7]] if frame[q[7]] < 0 else frame[q[7]] & 0xFFFF)
+        ids += [v for v in want if 0 <= v < len(img) and img[v] and v not in ids]
+        nmsg += 1
+    msgs = [] if first_msg < 0 else msg[first_msg:first_msg + nmsg]
+    if any(m[4:8] != struct.pack("<HH", 128, 56) or m[12:14] != b"\0\0" for m in msgs):
+        raise SystemExit("pack_vfs: a message is not 128 x 56 without a palette")
+    cols = sorted(set(b"".join(m[16:] for m in msgs)))
+    bpp = 1 if len(cols) <= 2 else 2 if len(cols) <= 4 else 4
+    if len(cols) > 16:
+        raise SystemExit("pack_vfs: a conversation's messages use more than 16 colours")
+    head = 4 + 24 + 16 + 12 * len(ids)
+    body, table = bytearray(script), []
+    body += b"\0" * (-len(body) % 4)
+    for v in ids:
+        pic = bytearray(img[v])
+        fix_csi(pic, 0)
+        table.append((v, head + len(body), len(pic)))
+        body += pic + b"\0" * (-len(pic) % 4)
+    per = 8 // bpp
+    rank = bytes(cols.index(c) if c in cols else 0 for c in range(256))
+    for m in msgs:
+        px = m[16:16 + 128 * 56].translate(rank)
+        body += bytes(sum(px[i + k] << (k * bpp) for k in range(per)) for i in range(0, len(px), per))
+    out = b"CTK1" + struct.pack("<6I", head, len(script), len(ids), len(msgs), max(first_msg, 0), bpp)
+    out += bytes(cols).ljust(16, b"\0")
+    for t in table:
+        out += struct.pack("<3I", *t)
+    return out + bytes(body)
+
+
+def talk_bundles(src: Path, prefix: str) -> list:
+    sec = csdata_sections((src / "csdata.bin").read_bytes())
+    img = csp_entries((src / "talk/img.csp").read_bytes())
+    first = struct.unpack(f"<{len(sec['td_msg']) // 4}i", sec["td_msg"])
+    out = []
+    for li, lang in enumerate(TALK_LANGS):
+        msg = csp_entries((src / f"talk/msg_{lang}.csp").read_bytes())
+        for i in range(1, 0x3A):
+            name = sec["td_name"][32 * i:32 * i + 32].split(b"\0")[0].decode()
+            f = src / f"talk/{name}_{lang}.btk"
+            if name and f.exists():
+                out.append((f"{prefix}/talk/{name}_{lang}.ctk",
+                            talk_bundle(f.read_bytes(), first[0x3A * li + i], sec, img, msg)))
+    return out
+
+
 def music_map(streams):
     """music/xa.txt for the PS1 cutscene player: '<wav base> <XA slug>' per line. The cutscenes name their music as
     the DC files (<music>/sNN.wav = SDAT sys sequence NN, <music>/<name>.wav for the endings); the PS1 plays the
@@ -264,6 +346,8 @@ def main():
             continue
         files.append((f"{prefix}/{rel.as_posix()}", p))
     files += extra
+    if (src / "csdata.bin").exists() and (src / "talk/img.csp").exists():
+        files += talk_bundles(src, prefix)
     toc = []
     seen = {}
     for key, p in files:

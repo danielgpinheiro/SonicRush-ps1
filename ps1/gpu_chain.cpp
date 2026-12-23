@@ -9,6 +9,7 @@
 #include <psyqo/gpu.hh>
 #include <psyqo/kernel.hh>
 
+#include "platform/cdread.hh"
 #include "platform/perf.hh"
 
 namespace sr {
@@ -141,7 +142,7 @@ uint32_t sr::chainUsed() { return s_used; }
 
 /* A model seen in both halves: its projection offset is a whole number of pixels, so its packets differ only by that
  * offset. The bucket of a packet is where view 0's table holds it; order inside a bucket is kept. */
-bool sr::chainReplay(uint32_t from, uint32_t to, int lo, int hi, int dx, int dy) {
+__attribute__((optimize("Os"))) bool sr::chainReplay(uint32_t from, uint32_t to, int lo, int hi, int dx, int dy) {
     if (to <= from) return true;
     if (s_used + (to - from) > s_curCap) return false;
     uint32_t *const base = curArena();
@@ -299,7 +300,7 @@ uint32_t sr::chainCrc() {
 }
 
 #if SR_DEBUG_OVERLAY || SR_TEST
-uint32_t sr::chainCrcDraw() {
+__attribute__((optimize("Os"))) uint32_t sr::chainCrcDraw() {
     static uint32_t tab[16];
     if (!tab[1])
         for (uint32_t i = 0; i < 16; i++) {
@@ -352,7 +353,7 @@ static unsigned gp0Words(const uint32_t *w, unsigned avail) {
     if (c == 0x02) return 3;
     return 1;
 }
-void sr::chainValidate(const void *head) {
+__attribute__((optimize("Os"))) void sr::chainValidate(const void *head) {
     uint32_t a = (uintptr_t)head & 0xFFFFFFu;
     for (unsigned n = 0; n < 200000u; n++) {
         if (a == 0xFFFFFFu) {
@@ -388,6 +389,26 @@ void sr::gpuUploadVram(const uint16_t *data, psyqo::Rect rect) {
     if (!g_ps1GPU) return;
     chainWait();
     g_ps1GPU->uploadToVRAM(data, rect);
+}
+
+/* 32 KiB texture pages from the disc in one CD command (sr_cdStream): half pages through the 32 KiB scratch */
+namespace {
+struct PageDst {
+    const uint16_t *x, *y;
+};
+bool pageSink(void *user, uint8_t *data, uint32_t first, uint32_t sectors) {
+    const PageDst &d = *static_cast<PageDst *>(user);
+    const uint32_t page = first / 16u;
+    if (d.x[page] == 0xFFFFu) return true;
+    sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(data),
+                      {.pos = {{.x = (int16_t)d.x[page], .y = (int16_t)(d.y[page] + (first % 16u) * 16u)}},
+                       .size = {{.w = 64, .h = (int16_t)(sectors * 16u)}}});
+    return true;
+}
+}  // namespace
+bool sr::cdPagesToVram(uint32_t lba, uint32_t pages, uint8_t *scratch32k, const uint16_t *x, const uint16_t *y) {
+    PageDst d = {x, y};
+    return !pages || sr_cdStream(lba, pages * 16u, scratch32k, 16, pageSink, &d);
 }
 
 void sr::chainWait() {

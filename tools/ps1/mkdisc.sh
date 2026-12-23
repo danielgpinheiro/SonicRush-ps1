@@ -55,7 +55,7 @@ BIN_OUT=build/ps1/$BIN_KIND
 ISO=$OUT/iso
 mkdir -p "$ISO"
 
-if ! make -s --no-print-directory -C ps1 $FLAGS LIMB_ASM="${LIMB_ASM:-1}" >"$OUT/make.log" 2>&1; then
+if ! make -s -j8 --no-print-directory -C ps1 $FLAGS LIMB_ASM="${LIMB_ASM:-1}" >"$OUT/make.log" 2>&1; then
     echo "mkdisc.sh: build failed:" >&2
     grep -E 'error|Error' -A4 "$OUT/make.log" | head -40 >&2
     exit 1
@@ -474,7 +474,7 @@ fi
 # P15 story cutscenes: CUTSCENE.OVL + CS.PAK (tools/ps1/pack_vfs.py: cutscene data + the cutscene sprites as PS1 pages)
 if [ "$IS_MENU" = 1 ]; then
     [ -f "$BIN_OUT/Overlay.cutsceneovl" ] || { echo "mkdisc.sh: Overlay.cutsceneovl missing" >&2; exit 1; }
-    [ -f build/ps1/packs/CS.PAK ] || python3 -I tools/ps1/pack_vfs.py build/ps1/packs/CS.PAK \
+    [ build/ps1/packs/CS.PAK -nt tools/ps1/pack_vfs.py ] || python3 -I tools/ps1/pack_vfs.py build/ps1/packs/CS.PAK \
         --dir build/dreamcast/cutscene cutscene --exclude preview \
         --sprites build/dreamcast/cutscene/sprites.txt build/dreamcast/sprites/bac cssp \
         --music build/dreamcast/audio/disc_music/streams.txt >/dev/null

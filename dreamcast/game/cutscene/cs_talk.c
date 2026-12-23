@@ -192,17 +192,121 @@ static void TalkDemo_CreateDeferredCall(void (*f)(void)) {
 }
 
 /* ----------------------------------------------------------- script / images */
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* PS1: a conversation's script, pictures and messages in one file (tools/ps1/pack_vfs.py talk_bundle), read once before
+ * it starts: a page then needs no CD read, and the music, which plays from the same drive, never stops between pages.
+ * Not on the disc, or no room for it: each page reads its own, as before. */
+static struct {
+    u8 *b;           /* the file */
+    CsRes *prompt;   /* the button prompt's sprites, until TalkDemo_LoadCommonSprites takes them */
+    s16 id;
+    s8 lang;
+} s_tb;
+static u32 tb32(int i) { u32 v; memcpy(&v, s_tb.b + 4 + 4 * i, 4); return v; }
+void TalkDemo_FreeBundle(void) {
+    free(s_tb.b);
+    cs_res_free(s_tb.prompt);
+    memset(&s_tb, 0, sizeof(s_tb));
+}
+void TalkDemo_Prefetch(int id) {
+    const char *names = (const char *)cs_sec("td_name", NULL);
+    const u8 *spr = (const u8 *)cs_sec("td_spr", NULL);
+    int lang = cs_lang();
+    char path[200];
+    if (s_tb.b && s_tb.id == id && s_tb.lang == lang)
+        return;
+    TalkDemo_FreeBundle();
+    if (id <= 0 || id >= 0x3a || !names || !names[32 * id])
+        return;
+    snprintf(path, sizeof(path), "%s/talk/%s_%s.ctk", g_cs_dir, names + 32 * id, cs_lang_suffix[lang]);
+    s_tb.b = (u8 *)cs_load_file(path, NULL);
+    if (!s_tb.b || memcmp(s_tb.b, "CTK1", 4) != 0) {
+        cs_log("talk %d: no bundle", id);
+        TalkDemo_FreeBundle();
+        return;
+    }
+    s_tb.id = (s16)id;
+    s_tb.lang = (s8)lang;
+    if (spr)
+        s_tb.prompt = cs_res_load((const char *)spr + 48 * lang);
+}
+static u8 *bundle_script(s32 lang, u32 idx, u32 *size) {
+    u8 *p;
+    if (!s_tb.b || (u32)s_tb.id != idx || s_tb.lang != lang)
+        return NULL;
+    p = (u8 *)malloc(tb32(1));
+    if (p) {
+        memcpy(p, s_tb.b + tb32(0), tb32(1));
+        if (size)
+            *size = tb32(1);
+    }
+    return p;
+}
+static int bundle_img(CsPic *p, s32 v) {
+    u32 i;
+    if (!s_tb.b)
+        return -1;
+    for (i = 0; i < tb32(2); i++) {
+        u32 e[3];
+        memcpy(e, s_tb.b + 44 + 12 * i, 12);
+        if (e[0] == (u32)v) {
+            memset(p, 0, sizeof(*p));   /* blob NULL: the picture stays in the bundle */
+            return cs_img_parse(&p->img, s_tb.b + e[1], e[2]);
+        }
+    }
+    return -1;
+}
+static int bundle_msg(CsPic *p, s32 n) {
+    u32 bpp, size, i, k;
+    const u8 *src;
+    if (!s_tb.b || n < (s32)tb32(4) || (u32)n >= tb32(4) + tb32(3))
+        return -1;
+    memset(p, 0, sizeof(*p));
+    p->blob = (u8 *)malloc(128 * 56);
+    if (!p->blob)
+        return -1;
+    bpp = tb32(5);
+    size = 128 * 56 * bpp / 8;
+    {   /* the messages follow the script and the pictures */
+        u32 nimg = tb32(2), at = tb32(0) + ((tb32(1) + 3) & ~3u);
+        if (nimg) {
+            u32 e[3];
+            memcpy(e, s_tb.b + 44 + 12 * (nimg - 1), 12);
+            at = e[1] + ((e[2] + 3) & ~3u);
+        }
+        src = s_tb.b + at + size * (u32)(n - (s32)tb32(4));
+    }
+    for (i = 0; i < size; i++)
+        for (k = 0; k < 8 / bpp; k++)
+            p->blob[i * (8 / bpp) + k] = s_tb.b[28 + (src[i] >> (k * bpp) & ((1u << bpp) - 1))];
+    p->img.w = 128;
+    p->img.h = 56;
+    p->img.px = p->blob;
+    return 0;
+}
+#endif
 static u8 *TalkDemo_LoadScript(s32 lang, u32 idx, u32 *size) {
     const char *names = (const char *)cs_sec("td_name", NULL);
     char path[200];
     if (idx == 0 || idx >= 0x3a || !names || !names[32 * idx])
         return NULL;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    {
+        u8 *b = bundle_script(lang, idx, size);
+        if (b)
+            return b;
+    }
+#endif
     snprintf(path, sizeof(path), "%s/talk/%s_%s.btk", g_cs_dir, names + 32 * idx, cs_lang_suffix[lang]);
     return (u8 *)cs_load_file(path, size);
 }
 
 static int load_talk_img(CsPic *p, s32 v) {
     char path[200];
+#if defined(SRUSH_PS1) && defined(__mips__)
+    if (bundle_img(p, v) == 0)
+        return 0;
+#endif
     snprintf(path, sizeof(path), "%s/talk/img.csp", g_cs_dir);
     return cs_pack_read(p, path, v);
 }
@@ -319,6 +423,12 @@ static int TalkDemo_ReadMessage(TalkScene *w, CsPic *p) {
     if (w->flags & 0x20)
         return -1;
     n = w->msg_base + w->msg_cur++;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    if (bundle_msg(p, n) == 0) {
+        cs_log("talk msg %d", n);
+        return 0;
+    }
+#endif
     snprintf(path, sizeof(path), "%s/talk/msg_%s.csp", g_cs_dir, cs_lang_suffix[w->lang >= 0 && w->lang < 6 ? w->lang : 1]);
     cs_log("talk msg %d", n);
     if (cs_pack_read(p, path, n) != 0) {
@@ -663,6 +773,12 @@ static void TalkDemoScene_State_FullImageWait(TalkScene *s);
 
 static void TalkDemo_LoadCommonSprites(TalkScene *w) {
     const u8 *spr = (const u8 *)cs_sec("td_spr", NULL);
+#if defined(SRUSH_PS1) && defined(__mips__)
+    if (!w->prompt_res && w->lang == s_tb.lang) {
+        w->prompt_res = s_tb.prompt;
+        s_tb.prompt = NULL;
+    }
+#endif
     if (spr && !w->prompt_res)
         w->prompt_res = cs_res_load((const char *)spr + 48 * (w->lang >= 0 && w->lang < 6 ? w->lang : 1));
     AnimatorSprite_Init(&w->prompt, w->prompt_res, 0, SPR_LOOP);
@@ -1292,8 +1408,14 @@ static void TalkDemo_Destructor(void) {
     s_main_on = 0;
     g_cs_freeze = 0;   /* System_Unfreeze */
     cs_log("talk %d end pages %d", gTalkDemoId, s_pages_run);
+#if defined(SRUSH_PS1) && defined(__mips__)
+    TalkDemo_FreeBundle();
+#endif
 }
 static void TalkDemo_State_Load(TalkMain *w) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    TalkDemo_Prefetch(gTalkDemoId);   /* nothing left to do when the PlayerDemo asked for it */
+#endif
     w->script = TalkDemo_LoadScript(w->lang, (u32)gTalkDemoId, &w->script_size);
     if (!w->script || w->script_size < 0x1c || memcmp(w->script, "#BTK", 4) != 0) {
         cs_log("talk %d: script missing", gTalkDemoId);

@@ -110,23 +110,7 @@ extern "C" size_t fread(void *dst, size_t size, size_t n, FILE *f) {
     uint32_t want = (uint32_t)(size * n);
     if (f->pos >= f->size) return 0;
     if (want > f->size - f->pos) want = f->size - f->pos;
-    uint8_t *d = static_cast<uint8_t *>(dst);
-    uint32_t done = 0;
-    while (done < want) {
-        const uint32_t pos = f->pos + done, sec = pos >> 11, in = pos & 2047u, left = want - done;
-        if (in == 0 && left >= 2048u && (((uintptr_t)(d + done)) & 3u) == 0) {
-            /* whole sectors straight into the caller's buffer */
-            const uint32_t count = left >> 11;
-            if (!sr_cdReadBlocking(f->lba + sec, count, d + done)) break;
-            done += count << 11;
-            continue;
-        }
-        if (!sr_cdReadBlocking(f->lba + sec, 1, g_srSector2k)) break;
-        uint32_t take = 2048u - in;
-        if (take > left) take = left;
-        memcpy(d + done, g_srSector2k + in, take);
-        done += take;
-    }
+    const uint32_t done = sr_cdReadBytes(f->lba, f->pos, want, dst) ? want : 0;
     f->pos += done;
     return done / size;
 }

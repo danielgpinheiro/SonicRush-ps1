@@ -592,7 +592,7 @@ const StageSection *stageSection(const StagePack &pack, const char *tag) {
     return nullptr;
 }
 
-bool stageParse(StagePack &out, const uint8_t *image, uint32_t size) {
+__attribute__((optimize("Os"))) bool stageParse(StagePack &out, const uint8_t *image, uint32_t size) {
     out = {};
     if (!image || size < 32 || image[0] != 'R' || image[1] != 'P' || image[2] != 'A' || image[3] != 'K') return false;
     if (le16(image + 4) != 1) return false;
@@ -633,7 +633,8 @@ bool stageParse(StagePack &out, const uint8_t *image, uint32_t size) {
     return out.blocksW && out.blocksH && out.numBlocks;
 }
 
-bool stageUpload(StagePack &pack) {
+/* once a stage: for size (this file is -O2; the resident image has little room) */
+__attribute__((optimize("Os"))) bool stageUpload(StagePack &pack) {
     s_bgRunMap = nullptr; /* a reloaded pack may land at the same address */
     for (unsigned i = 0; i < kVramSlots; i++) s_texKey[i] = 0;
     for (unsigned i = 0; i < 2048u; i++) s_blockSlot[i] = 0xFFu;

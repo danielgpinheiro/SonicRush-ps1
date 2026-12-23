@@ -460,6 +460,7 @@ static void itembox_give(Obj *a, DcPlayer *p, s32 k) {
         break;
     case 5:
         if (g_obj_hooks.item) g_obj_hooks.item(g_obj_hooks.ctx, p, k);
+        obj_invincibility_effect(p); /* Player_GiveInvincibility's EffInvincibility_Create */
         break;
     case 6:
         Player_GiveBarrier(p);
@@ -500,6 +501,8 @@ static void itembox_on_hit(ObjBox *a, ObjBox *b) {
     g_obj.stats.item_boxes++;
     obj_log("item_box", (s32)k, t1->rings);
 }
+/* what an item box holds, without the box (the PS1 port's debug switch) */
+void obj_give_item(DcPlayer *p, s32 k) { itembox_give(NULL, p, k); }
 static void itembox_state_cycle(Obj *o) {
     if ((W.flags & 0x20) == 0)
         return;

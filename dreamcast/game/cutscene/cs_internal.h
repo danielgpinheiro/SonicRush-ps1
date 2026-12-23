@@ -318,6 +318,9 @@ enum { CSH_SE = 0, CSH_TALK_PAGE = 1, CSH_PD_SE = 2, CSH_PD_REPEAT = 3, CSH_TRAN
 /* TalkDemo (cs_talk.c) */
 void TalkDemo_Create(void);
 void TalkDemo_CreateForZoneMap(void);
+/* PS1 (cs_talk.c): the conversation's file, read before it starts; freed when it ends */
+void TalkDemo_Prefetch(int id);
+void TalkDemo_FreeBundle(void);
 BOOL TalkDemo_IsActive(void);
 void TalkDemo_RunFrame(void);
 void TalkDemo_Draw(void);

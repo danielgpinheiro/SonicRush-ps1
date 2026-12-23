@@ -10,6 +10,7 @@
  *   0x7F800..0x7F9FF ( 256 B ) : 8 exact 56-sample (7x8) DS PSG duty ADPCM loops
  *   0x7FFE0..0x7FFEF (  16 B ) : Silent looping ADPCM park block
  */
+#include "srbuild.h"
 #include "audio/snd_out_ps1.hh"
 #include "audio/xa_music.hh"
 #include "audio/spu.hh"
@@ -34,11 +35,13 @@ volatile uint32_t g_srSndCoreLoaded = 0;
 volatile uint32_t g_srSndJingleLoaded = 0;
 volatile uint32_t g_srSndZoneLoaded = 0;
 volatile uint32_t g_srSndLogCount = 0;
-Ps1SndEvent g_srSndLog[128];
+#if SR_AUDIO_TEST
+Ps1SndEvent g_srSndLog[128]; /* tools/ps1/sndcheck.py; 2 KiB of the resident image, so only in the audio test */
+#endif
 
 namespace {
 
-constexpr uint32_t kStreamChunk = 16u * 1024u; /* 8 CD sectors per read */
+constexpr uint32_t kStreamChunk = 16u * 1024u;
 constexpr uint32_t kMaxJingles = 8;
 
 bool s_spuInited = false;
@@ -173,83 +176,73 @@ uint32_t cdScratch(unsigned perChunk, uint32_t extra, uint8_t **bufs, sr::Arena 
     return 0;
 }
 
-/* Stream `size` bytes from CD (`lba`, byte offset `fileOff`) directly into SPU RAM at `spuDst`
- * using a temporary 16 KiB scratch slice from OverlaySlot (released before returning -> 0 permanent RAM). */
+struct SpuStream {
+    uint32_t skip, left, dst; /* bytes to drop at the start, bytes still to come, the next SPU address */
+    uint32_t have;            /* bytes in `part` */
+    alignas(4) uint8_t part[16]; /* SPU writes are whole 16-byte blocks: one that crosses two pieces */
+};
+bool spuSink(void *user, uint8_t *data, uint32_t, uint32_t sectors) {
+    SpuStream &s = *static_cast<SpuStream *>(user);
+    uint32_t n = sectors * 2048u - s.skip;
+    data += s.skip;
+    s.skip = 0;
+    if (n > s.left) n = s.left;
+    s.left -= n;
+    if (s.have) {
+        uint32_t take = 16u - s.have;
+        if (take > n) take = n;
+        memcpy(s.part + s.have, data, take);
+        s.have += take;
+        data += take;
+        n -= take;
+        if (s.have == 16u) {
+            PS1SpuWrite(s.dst, s.part, 16);
+            s.dst += 16;
+            s.have = 0;
+        }
+    }
+    const uint32_t whole = n & ~15u;
+    if (whole) {
+        PS1SpuWrite(s.dst, data, whole);
+        s.dst += whole;
+    }
+    if (n > whole) {
+        memcpy(s.part, data + whole, n - whole);
+        s.have = n - whole;
+    }
+    if (!s.left && s.have) {
+        memset(s.part + s.have, 0, 16u - s.have);
+        PS1SpuWrite(s.dst, s.part, 16);
+        s.have = 0;
+    }
+    return true;
+}
+
+/* Stream `size` bytes from CD (`lba`, byte offset `fileOff`) into SPU RAM at `spuDst`, one CD command through a
+ * temporary scratch of OverlaySlot (released before returning -> 0 permanent RAM). `fileOff` is a multiple of 4 (DMA). */
 bool streamCdToSpu(uint32_t lba, uint32_t fileOff, uint32_t size, uint32_t spuDst) {
     if (size == 0) return true;
-    if ((spuDst & 7u) || spuDst + size > PS1_SPU_PSG_BASE) return false;
-
-    /* 16 KiB chunks normally; smaller when MENUS.OVL (~218 KiB) or a cutscene's 3D work leaves less room */
-    uint8_t *bufs[2] = {nullptr, nullptr};
+    if ((spuDst & 7u) || (fileOff & 3u) || spuDst + size > PS1_SPU_PSG_BASE) return false;
+    uint8_t *buf = nullptr, *mark = nullptr;
     sr::Arena *arena = nullptr;
-    uint8_t *mark = nullptr;
-    const uint32_t chunk = cdScratch(2, 2048u, bufs, &arena, &mark);
+    const uint32_t chunk = cdScratch(1, 2048u, &buf, &arena, &mark); /* 2 KiB at least + 2 KiB: two halves */
     if (!chunk) return false;
-    uint8_t *cdBuf = bufs[0];
-    uint8_t *spuBuf = bufs[1];
-
-    uint32_t rem = size;
-    uint32_t curOff = fileOff;
-    uint32_t curSpu = spuDst;
-    bool ok = true;
-    while (rem > 0) {
-        uint32_t take = rem < chunk ? rem : chunk;
-        /* Keep every SPU write 16-byte aligned; round final tail up to 16 bytes (zero-padded). */
-        const uint32_t startSec = curOff >> 11;
-        const uint32_t skip = curOff & 2047u;
-        const uint32_t endSec = (curOff + take + 2047u) >> 11;
-        const uint32_t nSec = endSec - startSec;
-        if (!sr_cdReadBlocking(lba + startSec, nSec, cdBuf)) {
-            ok = false;
-            break;
-        }
-        memcpy(spuBuf, cdBuf + skip, take);
-        const uint32_t aligned = (take + 15u) & ~15u;
-        if (aligned > take) memset(spuBuf + take, 0, aligned - take);
-        PS1SpuWrite(curSpu, spuBuf, aligned);
-        curOff += take;
-        curSpu += aligned;
-        rem -= take;
-    }
-
+    SpuStream s = {fileOff & 2047u, size, spuDst, 0, {}};
+    const bool ok = sr_cdStream(lba + (fileOff >> 11), (s.skip + size + 2047u) >> 11, buf,
+                                chunk > 2048u ? chunk >> 11 : 2u, spuSink, &s);
     if (arena) arena->release(mark);
     else if (s_tempFree) s_tempFree(mark);
     return ok;
 }
 
-/* Read `size` bytes from CD (`lba`, byte offset `fileOff`) into `dst` via OverlaySlot scratch. */
+/* Read `size` bytes from CD (`lba`, byte offset `fileOff`) into `dst`. */
 bool readCdRange(uint32_t lba, uint32_t fileOff, uint32_t size, uint8_t *dst) {
-    if (size == 0) return true;
-    uint8_t *cdBuf = nullptr;
-    sr::Arena *arena = nullptr;
-    uint8_t *mark = nullptr;
-    const uint32_t chunk = cdScratch(1, 2048u, &cdBuf, &arena, &mark);
-    if (!chunk) return false;
-    uint32_t rem = size;
-    uint32_t curOff = fileOff;
-    uint32_t dstOff = 0;
-    bool ok = true;
-    while (rem > 0) {
-        const uint32_t take = rem < chunk ? rem : chunk;
-        const uint32_t startSec = curOff >> 11;
-        const uint32_t skip = curOff & 2047u;
-        const uint32_t endSec = (curOff + take + 2047u) >> 11;
-        if (!sr_cdReadBlocking(lba + startSec, endSec - startSec, cdBuf)) {
-            ok = false;
-            break;
-        }
-        memcpy(dst + dstOff, cdBuf + skip, take);
-        curOff += take;
-        dstOff += take;
-        rem -= take;
-    }
-    if (arena) arena->release(mark);
-    else if (s_tempFree) s_tempFree(mark);
-    return ok;
+    return sr_cdReadBytes(lba, fileOff, size, dst);
 }
 
 void logEvent(uint8_t kind, int ch, uint16_t wave, uint32_t freq, uint16_t vol, uint8_t pan) {
     const uint32_t idx = g_srSndLogCount;
+#if SR_AUDIO_TEST
     if (idx < 128u) {
         g_srSndLog[idx].frame = g_sound_frame;
         g_srSndLog[idx].kind = kind;
@@ -260,6 +253,9 @@ void logEvent(uint8_t kind, int ch, uint16_t wave, uint32_t freq, uint16_t vol, 
         g_srSndLog[idx].pan = pan;
         g_srSndLog[idx].pad = 0;
     }
+#else
+    (void)kind; (void)ch; (void)wave; (void)freq; (void)vol; (void)pan;
+#endif
     g_srSndLogCount = idx + 1u;
 }
 

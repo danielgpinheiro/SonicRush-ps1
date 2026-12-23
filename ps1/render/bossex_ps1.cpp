@@ -437,8 +437,8 @@ void ex_draw_frame(int list) {
 
     /* 4. Extra Boss HUD & 2D rings.
      * Playfield rings (itm_ring) scale 5/4 (256x192 -> 320x240) to stay locked to the 3D arena.
-     * HUD sprites (ex_fix_moji) draw crisp 1:1 inside NTSC safe bounds (y in [12, 226] of 320x224
-     * visible scanlines y=8..231, matching normal-stage ui_hud_layout(1, 16, 12, 304, 228)). */
+     * HUD sprites (ex_fix_moji) draw crisp 1:1 inside NTSC safe bounds (y in [20, 220] of 320x224
+     * visible scanlines y=8..231, matching normal-stage core.cpp kHudY0 / kHudY1). */
     for (int i = 0; i < s_nspr; i++) {
         const Ps1ExSprItem &q = s_spr[i];
         const char *bid = sprIdForRes(q.res);
@@ -451,10 +451,10 @@ void ex_draw_frame(int list) {
             scy = q.sy;
             if (q.y < 96) {
                 psx = (q.x >= 70 ? 32 : 12) + q.x;
-                psy = 12 + q.y;
+                psy = 20 + q.y;
             } else {
                 psx = 12 + q.x;
-                psy = 34 + q.y;
+                psy = 26 + q.y;
             }
         } else {
             psx = (q.x * 5) >> 2;

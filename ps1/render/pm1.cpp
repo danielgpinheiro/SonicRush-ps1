@@ -879,7 +879,63 @@ void pm1SetVramBase(uint16_t pageX0, uint16_t pageY0, uint16_t pageCols, uint16_
 
 uint32_t s_pgOff, s_pgLen, s_plOff, s_plLen;
 
-bool pm1LoadCommon(const uint8_t *image, uint32_t resSize, uint32_t totalSize, bool requireTexturesInRam) {
+#if SR_CORE
+/* Player_In's ModelPalette_ShiftColor (dcp_model_palette_shift): the player's CLUTs again with every colour moved by
+ * (r, g, b), as GP0(A0h) packets ahead of the frame's drawing whenever the shift changes. Two slots as s_plv
+ * (a battle is always Sonic against Blaze: never the same cells). */
+constexpr unsigned kShiftCluts = 24;
+uint16_t s_clutBase[kShiftCluts][16];   /* as uploaded (pm1UploadFromCd) */
+uint32_t s_shiftNow[2];                 /* the shift in VRAM, r | g << 8 | b << 16 (s8 each) */
+
+/* the CLUTs of a character's body and ball models: bit k = CLUT cell k */
+uint32_t playerCluts(int mdlBase) {
+    const Section *t = sec("MTEX");
+    uint32_t set = 0;
+    for (int m = mdlBase; t && m < mdlBase + 2 && m < (int)s_nmodels; m++)
+        for (unsigned i = 0; i < s_models[m].nt; i++) {
+            const int16_t k = s_clutMap[le16(t->data + (s_models[m].ft + i) * 12 + 2) & 0xff];
+            if (k >= 0 && k < (int)kShiftCluts) set |= 1u << k;
+        }
+    return set;
+}
+
+inline uint16_t shiftColour(uint16_t c, int r, int g, int b) {
+    if (c == 0) return 0; /* the transparent entry */
+    r += c & 31; g += (c >> 5) & 31; b += (c >> 10) & 31;
+    r = r < 0 ? 0 : r > 31 ? 31 : r;
+    g = g < 0 ? 0 : g > 31 ? 31 : g;
+    b = b < 0 ? 0 : b > 31 ? 31 : b;
+    return (uint16_t)((c & 0x8000u) | (unsigned)b << 10 | (unsigned)g << 5 | (unsigned)r);
+}
+
+void applyPaletteShift(const int sh[3]) {
+    const unsigned slot = (unsigned)(s_plp - s_plv);
+    const uint32_t want = (uint8_t)sh[0] | (uint32_t)(uint8_t)sh[1] << 8 | (uint32_t)(uint8_t)sh[2] << 16;
+    if (want == s_shiftNow[slot]) return;
+    const uint32_t set = playerCluts(s_pl.mdlBase);
+    for (unsigned k = 0; k < kShiftCluts; k++) {
+        if (!(set & (1u << k))) continue;
+        uint32_t *p = chainPrim(12, 1014); /* behind everything: drawn (written) first */
+        if (!p) return;                    /* arena full: again next frame */
+        p[0] = 0xA0000000u;
+        p[1] = (uint32_t)s_clutY[k] << 16 | s_clutX[k];
+        p[2] = 1u << 16 | 16u;
+        for (unsigned i = 0; i < 8; i++)
+            p[3 + i] = shiftColour(s_clutBase[k][2 * i], sh[0], sh[1], sh[2]) |
+                       (uint32_t)shiftColour(s_clutBase[k][2 * i + 1], sh[0], sh[1], sh[2]) << 16;
+        p[11] = 0x01000000u; /* clear the texture / CLUT cache */
+    }
+    s_shiftNow[slot] = want;
+}
+
+void applyPlayerShift(const DcPlayer *p) {
+    int sh[3] = {0, 0, 0};
+    if (p) dcp_model_palette_shift(p, sh);
+    applyPaletteShift(sh);
+}
+#endif
+
+__attribute__((optimize("Os"))) bool pm1LoadCommon(const uint8_t *image, uint32_t resSize, uint32_t totalSize, bool requireTexturesInRam) {
     invalidatePlayerCache();
     s_img = image; s_size = resSize;
     s_pgOff = s_pgLen = s_plOff = s_plLen = 0;
@@ -937,7 +993,7 @@ bool pm1LoadCommon(const uint8_t *image, uint32_t resSize, uint32_t totalSize, b
 }
 
 bool pm1Load(const uint8_t *image, uint32_t size) { return pm1LoadCommon(image, size, size, true); }
-bool pm1LoadResident(const uint8_t *resImage, uint32_t resSize, uint32_t totalFileSize) {
+__attribute__((optimize("Os"))) bool pm1LoadResident(const uint8_t *resImage, uint32_t resSize, uint32_t totalFileSize) {
     return pm1LoadCommon(resImage, resSize, totalFileSize, false);
 }
 
@@ -968,19 +1024,20 @@ void pm1Upload() {
     }
 }
 
-bool pm1UploadFromCd(uint32_t pakLba, uint8_t *scratch32k) {
+__attribute__((optimize("Os"))) bool pm1UploadFromCd(uint32_t pakLba, uint8_t *scratch32k) {
 #if SR_CORE
     if (!scratch32k || s_pgLen < kPageBytes || s_plLen < kClutBytes) return false;
-    for (unsigned i = 0; i < 256; i++) {
-        if (s_pageMap[i] < 0) continue;
-        const uint32_t off = s_pgOff + i * kPageBytes;
-        if (off + kPageBytes > s_pgOff + s_pgLen) continue;
-        if (!sr_cdReadBlocking(pakLba + (off >> 11), kPageBytes >> 11, scratch32k)) return false;
-        unsigned k = (unsigned)s_pageMap[i];
-        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(scratch32k),
-                               {.pos = {{.x = (int16_t)s_pageX[k], .y = (int16_t)s_pageY[k]}},
-                                .size = {{.w = 64, .h = 256}}});
-        SR_DBG(sr_dbgVramMark((int)s_pageX[k], (int)s_pageY[k], 64, 256));
+    for (unsigned i = 0; i < 256;) { /* each run of wanted pages: one CD command */
+        uint16_t px[8], py[8];
+        unsigned n = 0;
+        for (; n < 8 && i + n < 256 && s_pageMap[i + n] >= 0 && (i + n + 1u) * kPageBytes <= s_pgLen; n++) {
+            const unsigned k = (unsigned)s_pageMap[i + n];
+            px[n] = (uint16_t)s_pageX[k];
+            py[n] = (uint16_t)s_pageY[k];
+            SR_DBG(sr_dbgVramMark((int)px[n], (int)py[n], 64, 256));
+        }
+        if (n && !cdPagesToVram(pakLba + ((s_pgOff + i * kPageBytes) >> 11), n, scratch32k, px, py)) return false;
+        i += n ? n : 1u;
     }
     const uint32_t plSectors = (s_plLen + 2047u) >> 11;
     if (plSectors == 0 || plSectors > 16) return false;
@@ -992,8 +1049,10 @@ bool pm1UploadFromCd(uint32_t pakLba, uint8_t *scratch32k) {
         sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(scratch32k + i * kClutBytes),
                                {.pos = {{.x = (int16_t)s_clutX[k], .y = (int16_t)s_clutY[k]}},
                                 .size = {{.w = 16, .h = 1}}});
+        if (k < kShiftCluts) memcpy(s_clutBase[k], scratch32k + i * kClutBytes, kClutBytes);
         SR_DBG(sr_dbgVramMark((int)s_clutX[k], (int)s_clutY[k], 16, 1));
     }
+    s_shiftNow[0] = s_shiftNow[1] = 0;
     return true;
 #else
     (void)pakLba; (void)scratch32k;
@@ -1295,6 +1354,7 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
     const int zShift = (s_h.shift > 9) ? (int)(s_h.shift - 9) : 0;
     const int effShift = (int)s_h.shift - zShift;
     const int32_t cz = (int32_t)(((uint32_t)kStageZMilli << effShift) / 1000u);
+    applyPlayerShift(p);
     const uint32_t from = chainUsed();
     emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr, useCachedGte);
     s_lastDraw = {from, chainUsed(), (int16_t)sx, (int16_t)sy};
@@ -1520,6 +1580,7 @@ void pm1PlayerDrawResults(const int32_t pos[3], int32_t scaleQ12, uint16_t rotY,
     static const int32_t eye[3] = {0x80000, -0x86666, 0x1bb6 * 0x60}, at[3] = {0x80000, -0x60000, 0};
     int32_t camRot[9];
     lookAtRot(eye, at, camRot);
+    applyPlayerShift(nullptr); /* Player_Action_ReachGoal takes the shift back */
     uint32_t *sub = chainSubOtBegin(kSubOtNodes);
     if (!sub) return;
     drawPoseInView(rot, scaleQ12, pos, camRot, eye, kTcH, 160, 120, sub - 160, 0, 0x00808080u);
@@ -1531,6 +1592,7 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
     if (!p || !s_pl.ok || (p->disp_flags & 0x20)) return;
     if (plModel() >= (int)s_nmodels) return;
     s_h = s_models[plModel()];
+    applyPlayerShift(p);
 
     /* Evaluate joint pose & visibility (reusing pose/vis caches!) */
     const int frameInt = s_pl.jntFrame >> 12;
@@ -1897,7 +1959,7 @@ static const Section *gmkSec(const char *t) {
 
 void pm1ClearGmk() { memset(&s_gmk, 0, sizeof(s_gmk)); }
 
-bool pm1LoadGmkFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
+__attribute__((optimize("Os"))) bool pm1LoadGmkFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
                       uint8_t *scratch32k, uint32_t *outResEnd) {
     memset(&s_gmk, 0, sizeof(s_gmk));
     if (outResEnd) *outResEnd = 0;
@@ -2392,7 +2454,7 @@ static void drawMagnet(const DcPlayer *p, int32_t camX, int32_t camY, bool advan
     }
 }
 #else
-bool pm1LoadGmkFromCd(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t *) { return false; }
+__attribute__((optimize("Os"))) bool pm1LoadGmkFromCd(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t *) { return false; }
 void pm1ClearGmk() {}
 void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t, const DcPlayer *, bool) {}
 #endif
@@ -2407,7 +2469,7 @@ void pm1PlayerDraw(const DcPlayer *, int32_t, int32_t) {}
 void pm1PlayerDrawBoss(const DcPlayer *) {}
 void pm1GetPlayerDani(const uint8_t **out, uint32_t *outSz) { if (out) *out = nullptr; if (outSz) *outSz = 0; }
 void pm1GetPlayerDvis(const uint8_t **out, uint32_t *outSz) { if (out) *out = nullptr; if (outSz) *outSz = 0; }
-bool pm1LoadGmkFromCd(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t *) { return false; }
+__attribute__((optimize("Os"))) bool pm1LoadGmkFromCd(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t *) { return false; }
 void pm1ClearGmk() {}
 void pm1DrawObjectModels(const DcPlayer *, int32_t, int32_t, const DcPlayer *, bool) {}
 __attribute__((section(".text.menusovl"))) bool pm1MenuAttach() { return false; }

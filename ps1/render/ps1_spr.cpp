@@ -341,7 +341,7 @@ void ps1UiBgForget(void) { s_uiBgCur = -1; sr::stageLendUiPage(false); }
 bool g_ps1UiBgBoss = false; /* core.cpp: the stage is a 3D boss stage (art goes to (960,256)) */
 
 /* Load one background into the UI page + its CLUT slots (116..119); false if the disc has no UIBG.BIN. */
-static bool uiBgLoad(int idx, const char *id) {
+__attribute__((optimize("Os"))) static bool uiBgLoad(int idx, const char *id) {
     if (idx == s_uiBgCur) return true;
     uint32_t lba = 0, size = 0;
     if (!sr_ftbFind("UIBG.BIN", &lba, &size) || size < (uint32_t)(idx + 1) * 32768u) return false;
@@ -394,7 +394,7 @@ void ps1_ui_res_release(UiRes *r) {
 
 namespace sr {
 
-uint32_t ps1SprUpload(const uint8_t *pak, uint32_t size) {
+__attribute__((optimize("Os"))) uint32_t ps1SprUpload(const uint8_t *pak, uint32_t size) {
     s_ready = false;
     s_vfs = nullptr; s_vfsSz = 0;
     if (!pak || size < 32 || pak[0] != 'R' || pak[1] != 'P' || pak[2] != 'A' || pak[3] != 'K') return 0;
@@ -435,7 +435,7 @@ uint32_t ps1SprUpload(const uint8_t *pak, uint32_t size) {
     return residentEnd;
 }
 
-bool ps1SprBind(const uint8_t *resBuf, uint32_t resEnd) {
+__attribute__((optimize("Os"))) bool ps1SprBind(const uint8_t *resBuf, uint32_t resEnd) {
     s_ready = false;
     s_vfs = nullptr; s_vfsSz = 0;
     if (!resBuf || resEnd < 32 || resBuf[0] != 'R' || resBuf[1] != 'P' || resBuf[2] != 'A' || resBuf[3] != 'K') return false;
@@ -463,7 +463,7 @@ bool ps1SprBind(const uint8_t *resBuf, uint32_t resEnd) {
     return true;
 }
 
-bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
+__attribute__((optimize("Os"))) bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
                         uint8_t *scratch32k, uint32_t *outResEnd) {
     s_ready = false;
     s_vfs = nullptr; s_vfsSz = 0;
@@ -491,14 +491,11 @@ bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint
     if (!sr_cdReadBlocking(pakLba, resAligned >> 11, resDst)) return false;
 
     const unsigned nPages = sppgSz / 32768u;
-    for (unsigned i = 0; i < nPages && i < kMaxSprPages; i++) {
-        const uint32_t off = sppgOff + i * 32768u;
-        if (!sr_cdReadBlocking(pakLba + (off >> 11), 16, scratch32k)) return false;
-        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(scratch32k),
-                               {.pos = {{.x = (int16_t)kPageX[i], .y = (int16_t)kPageY[i]}},
-                                .size = {{.w = 64, .h = 256}}});
+    if (!sr::cdPagesToVram(pakLba + (sppgOff >> 11), nPages < kMaxSprPages ? nPages : kMaxSprPages, scratch32k, kPageX,
+                           kPageY))
+        return false;
+    for (unsigned i = 0; i < nPages && i < kMaxSprPages; i++)
         SR_DBG(sr_dbgVramMark((int)kPageX[i], (int)kPageY[i], 64, 256));
-    }
 
     const uint32_t clSectors = (spclSz + 2047u) >> 11;
     if (clSectors == 0 || clSectors > 16) return false;
@@ -573,26 +570,36 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY, int view) {
         uint32_t r = ((c & 0x1fu) * 255u) / 31u;
         uint32_t g = (((c >> 5) & 0x1fu) * 255u) / 31u;
         uint32_t b = (((c >> 10) & 0x1fu) * 255u) / 31u;
-        /* DC: polygon alpha a/31 (DS polygon alpha). PS1 has fixed blend modes, so the nearest one per quad:
-         * a >= 24 opaque, a >= 12 B/2+F/2, below that additive with F premultiplied by a (B + aF). */
-        const uint32_t a = tq[i].alpha & 0x1fu;
+        /* DC: polygon alpha a/31, B(1-a) + F a. PS1 has fixed blends: a >= 24 opaque, a >= 12 B/2+F/2; the faint
+         * end takes two quads, B - a(K-F) then + a(F-K), with K a middling bright background. Adding a F alone (as
+         * it was) shows nothing on a light sky: the ribbon looked about half as long (RV-96). */
+        const int a = tq[i].alpha & 0x1f;
         if (a == 0) continue;
-        uint32_t mode = 0, semi = 0x02000000u;
-        if (a >= 24) {
-            semi = 0;
-        } else if (a < 12) {
-            mode = 1;
-            r = r * a / 31u; g = g * a / 31u; b = b * a / 31u;
-        }
-        uint32_t *p = chainPrim(6, 540);
-        if (!p) break;
-        p[0] = 0xE1000007u | (mode << 5); /* blend mode for the flat quad; page base kept at the BG page */
-        p[1] = 0x28000000u | semi | (b << 16) | (g << 8) | r; /* POLY_F4 */
+        uint32_t v[4];
         /* ObjTrailQuad is already in strip Z-order: 0=node.b, 1=node.a, 2=next.b, 3=next.a */
-        p[2] = xy((tq[i].x[0] >> 8) - camX, (tq[i].y[0] >> 8) - camY);
-        p[3] = xy((tq[i].x[1] >> 8) - camX, (tq[i].y[1] >> 8) - camY);
-        p[4] = xy((tq[i].x[2] >> 8) - camX, (tq[i].y[2] >> 8) - camY);
-        p[5] = xy((tq[i].x[3] >> 8) - camX, (tq[i].y[3] >> 8) - camY);
+        for (int k = 0; k < 4; k++) v[k] = xy((tq[i].x[k] >> 8) - camX, (tq[i].y[k] >> 8) - camY);
+        if (a >= 12) {
+            uint32_t *p = chainPrim(6, 540);
+            if (!p) break;
+            p[0] = 0xE1000007u; /* blend mode 0 for the flat quad; page base kept at the BG page */
+            p[1] = 0x28000000u | (a >= 24 ? 0u : 0x02000000u) | (b << 16) | (g << 8) | r; /* POLY_F4 */
+            for (int k = 0; k < 4; k++) p[2 + k] = v[k];
+            continue;
+        }
+        uint32_t sub = 0, add = 0;
+        const int f[3] = {(int)r, (int)g, (int)b};
+        for (int k = 0; k < 3; k++) {
+            const int d = (f[k] - 0xA0) * a / 31;
+            if (d < 0) sub |= (uint32_t)-d << (8 * k);
+            else add |= (uint32_t)d << (8 * k);
+        }
+        uint32_t *p = chainPrim(12, 540);
+        if (!p) break;
+        p[0] = 0xE1000047u; /* B - F */
+        p[1] = 0x2A000000u | sub;
+        p[6] = 0xE1000027u; /* B + F */
+        p[7] = 0x2A000000u | add;
+        for (int k = 0; k < 4; k++) p[2 + k] = p[8 + k] = v[k];
     }
 
     /* 3. Spinning world rings + scattered rings (never tinted underwater, matching DS) */

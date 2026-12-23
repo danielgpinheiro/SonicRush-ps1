@@ -166,10 +166,12 @@ bool load2d(int lang, uint8_t *scratch) {
     memcpy(rows, scratch + 24 + hd[1] * 4, hd[2] * 2);
     s_2d = static_cast<uint8_t *>(heapAlloc((hd[0] + 2047u) & ~2047u, false));
     if (!s_2d || !sr_cdReadBlocking(lba + 1, (hd[0] + 2047u) >> 11, s_2d)) return false;
+    uint16_t px[12], py[12];
     for (uint32_t p = 0; p < hd[1]; p++) {
-        if (!sr_cdReadBlocking(lba + hd[3] + p * 16, 16, scratch)) return false;
-        vramUploadSync(reinterpret_cast<uint16_t *>(scratch), xy[p * 2], xy[p * 2 + 1], 64, 256);
+        px[p] = xy[p * 2];
+        py[p] = xy[p * 2 + 1];
     }
+    if (!sr::cdPagesToVram(lba + hd[3], hd[1], scratch, px, py)) return false;
     if (!sr_cdReadBlocking(lba + hd[4], (hd[2] * 640u + 2047u) >> 11, scratch)) return false;
     for (uint32_t r = 0; r < hd[2]; r++)
         vramUploadSync(reinterpret_cast<uint16_t *>(scratch + r * 640u), 0, rows[r], 320, 1);

@@ -93,7 +93,11 @@ static int sect(const u8 *buf, u32 size, const char *name, void *dst, u32 want) 
     return -1;
 }
 
-int ui_data_load(const u8 *buf, u32 size) {
+/* PS1: runs once a load, in a file built for speed: this one for size (ps1/build.mk) */
+#ifndef SR_COLD
+#define SR_COLD
+#endif
+SR_COLD int ui_data_load(const u8 *buf, u32 size) {
     UiData *d = &g_ui_data;
     int e = 0;
     memset(d, 0, sizeof(*d));
@@ -147,7 +151,7 @@ int ui_data_load(const u8 *buf, u32 size) {
 }
 
 /* ----------------------------------------------------------- navidata.bin */
-int ui_navi_data_load(const u8 *buf, u32 size) {
+SR_COLD int ui_navi_data_load(const u8 *buf, u32 size) {
     UiNaviData *d = &g_ui_navi;
     int e = 0;
     memset(d, 0, sizeof(*d));

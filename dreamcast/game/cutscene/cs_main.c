@@ -205,6 +205,9 @@ int cutscene_run_frame(const InputState *in) {
     if (!cutscene_active()) {
         s_running = 0;
         cs_pack_cache_drop();
+#if defined(SRUSH_PS1) && defined(__mips__)
+    TalkDemo_FreeBundle();
+#endif
         cs_log("end kind %d frames %d next %d", s_kind, s_frame, g_cs_result.next);
         return 1;
     }
@@ -214,6 +217,9 @@ int cutscene_run_frame(const InputState *in) {
 void cutscene_shutdown(void) {
     kill_all();
     cs_pack_cache_drop();
+#if defined(SRUSH_PS1) && defined(__mips__)
+    TalkDemo_FreeBundle();
+#endif
     cs_snd_shutdown();
     s_running = 0;
 }

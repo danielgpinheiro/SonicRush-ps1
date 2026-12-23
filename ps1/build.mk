@@ -70,6 +70,7 @@ SRCS += game/vs_ps1.cpp vs/vs.c vs/vs_cpu.c render/ps1_spr.cpp game/dc_stubs.c g
         cutscene/cs_core.c cutscene/cs_main.c cutscene/cs_script.c cutscene/cs_talk.c cutscene/cs_sound.c cutscene/cs_player.c cutscene/cs_trans.c cutscene/cs_ending.c render/cs3d_ps1.cpp \
         render/sp_ps1.cpp render/sp3d_ps1.cpp render/sp_limb.S special/sp_math.c special/sp_data.c special/sp_sprite.c special/sp_model.c special/sp_map.c special/sp_gimmick.c special/sp_player.c special/sp_camera.c special/sp_hud.c special/sp_core.c special/sp_input.c special/sp_audio.c
 endif
+CPPFLAGS += '-DSR_COLD=__attribute__((optimize("Os")))'
 CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/ps1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../SonicRush_nugget/common/psxlibc
 LDFLAGS += -lgcc
 endif

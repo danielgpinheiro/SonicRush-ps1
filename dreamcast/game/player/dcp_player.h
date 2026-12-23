@@ -421,4 +421,7 @@ void dcp_respawn(DcPlayer *p);
 void dcp_check_crushed(DcPlayer *p);
 void dcp_update_ride_max(DcPlayer *p);     /* Player_Unk_ov000_023460ec */
 
+/* ModelPalette_ShiftColor of the player model this frame: (r, g, b) in 5-bit steps (dcp_player.c) */
+void dcp_model_palette_shift(const DcPlayer *p, int out[3]);
+
 #endif

@@ -32,3 +32,12 @@ void sr_cdReadSectors(uint32_t lba, uint32_t count, void *dst, eastl::function<v
 
 /* Poll until the action completes; uses the port's stray-tolerant action. */
 bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst);
+
+/* `size` bytes at byte `off` of the file at `lba`, one CD command whatever the alignment. */
+bool sr_cdReadBytes(uint32_t lba, uint32_t off, uint32_t size, void *dst);
+
+/* A long run through a small buffer with one CD command: the drive fills one half of buf (bufSectors, even) while the
+ * sink uses the other. sink(user, data, index of its first sector, sectors): halves in order, the last one may be
+ * shorter; false stops the transfer. The data may be changed in place until the sink returns. */
+using SrCdSink = bool (*)(void *user, uint8_t *data, uint32_t first, uint32_t sectors);
+bool sr_cdStream(uint32_t lba, uint32_t count, void *buf, uint32_t bufSectors, SrCdSink sink, void *user);

@@ -600,6 +600,12 @@ static void storyGoalHook(void *, DcPlayer *w, void *ring) {
     w->tension_max = 0;
     w->invinc = 0;
 }
+/* the HUD's box on the 240-line picture: a TV hides up to ~8 % at the top and bottom edges (RV-97) */
+constexpr int kHudX0 = 16, kHudY0 = 20, kHudX1 = 304, kHudY1 = 220;
+#if SR_AUDIO
+/* DC main.c ui_voice_hook: the character's line when the rank is stamped (ClearDemo) */
+static void uiVoiceHook(void *, s32 arc, s32 id) { Sound_PlayVoice(nullptr, (uint32_t)arc, (uint32_t)id); }
+#endif
 static void ps1ObjEffectHook(void *, DcPlayer *w, s32 kind, s32 a, s32 b) {
     switch (kind) {
     case OBJ_FX_SCREEN_FLASH: s_screenFlash = 16; break;
@@ -911,7 +917,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         s_hasUi = (ui_init() == 0);
         if (!s_hasUi) printf("SRUSH core: ui_init FAILED\n");
         if (s_hasUi) {
-            ui_hud_layout(1, 16, 12, 304, 228);
+            ui_hud_layout(1, kHudX0, kHudY0, kHudX1, kHudY1);
 #if SR_AUDIO
             g_ui_hooks.sfx = bgm_ui_sfx_hook;
             g_ui_hooks.music_pause = bgm_ui_music_pause_hook;
@@ -1303,7 +1309,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         s_hasUi = (ui_init() == 0);
         if (s_vsLoading) s_hasUi = vsPs1UiOk(); /* V<n>SPR.PAK has no story screens: ui_init counts them missing */
         if (s_hasUi) {
-            ui_hud_layout(1, 16, 12, 304, 228);
+            ui_hud_layout(1, kHudX0, kHudY0, kHudX1, kHudY1);
             ui_bind_player(&s_player);
             g_dcp_world.mode = (u8)forceMode;
             g_ui_game.language = (u8)(forceLang >= 0 ? forceLang : 1);
@@ -1319,6 +1325,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             g_ui_hooks.sfx = bgm_ui_sfx_hook;
             g_ui_hooks.sfx_handle = bgm_ui_sfx_handle_hook;
             g_ui_hooks.sfx_stop = bgm_ui_sfx_stop_hook;
+            g_ui_hooks.voice = uiVoiceHook;
 #endif
             /* StageEntry_StartFromSpecialStage: gGameState.unk18 & 0x40, no title card */
             if (s_ss.active) g_dcp_world.flags |= 0x40;
@@ -1453,6 +1460,7 @@ static int32_t s_dbgAutoPress = 0;   /* SRDEBUG autopress=N */
 static uint32_t s_dbgCrash;          /* SRDEBUG crash=N[h] */
 static int32_t s_dbgSpecialAt = -1;  /* SRDEBUG ssat=N */
 static int32_t s_dbgRingAt = -1;     /* SRDEBUG ssring=N */
+static int32_t s_dbgItem[2] = {-1, 0}; /* SRDEBUG item=K,N: the contents of item box K at stage frame N */
 static bool s_dbgRumble = false;     /* SRDEBUG rumble=1: each change of the motor bytes on the TTY */
 static void readDebugTxt() {
     uint32_t lba = 0, sz = 0;
@@ -1474,6 +1482,13 @@ static void readDebugTxt() {
             for (c += 10; *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
             s_dbgAutoPress = v;
             printf("SRUSH debug: Cross every %d frames\n", (int)v);
+        }
+        if (strncmp(c, "item=", 5) == 0) {
+            s_dbgItem[0] = 0;
+            for (c += 5; *c >= '0' && *c <= '9'; c++) s_dbgItem[0] = s_dbgItem[0] * 10 + (*c - '0');
+            if (*c == ',')
+                for (c++; *c >= '0' && *c <= '9'; c++) s_dbgItem[1] = s_dbgItem[1] * 10 + (*c - '0');
+            c--;
         }
         if (strncmp(c, "story=", 6) == 0) {
             int v[3] = {0, 0, 0}, k = 0;
@@ -2467,6 +2482,11 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
     }
 #endif
 #if SR_DEBUG_OVERLAY || SR_TEST
+    if (s_dbgItem[0] > 0 && s_hasUi && !ui_titlecard_active() && (int32_t)g_dcp_world.frame >= s_dbgItem[1]) {
+        printf("SRUSH debug: item %d\n", (int)s_dbgItem[0]);
+        obj_give_item(&s_player, s_dbgItem[0]);
+        s_dbgItem[0] = -1;
+    }
     if (s_dbgRingAt > 0 && s_hasUi && !ui_titlecard_active() && (int32_t)g_dcp_world.frame >= s_dbgRingAt) {
         if (!s_player.gimmick && !s_ssPending && g_dcp_world.frame < (uint32_t)s_dbgRingAt + 240u) { /* held there until it takes him */
             const rlvl_object_t *o = reinterpret_cast<const rlvl_object_t *>(reinterpret_cast<const uint8_t *>(s_hdr) +

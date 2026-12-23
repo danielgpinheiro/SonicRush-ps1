@@ -14,7 +14,7 @@
  *   (the quads; obj_draw.c draws them), EffBoostJet_Spawn / _Create,
  *   EffSpinSmoke1_Spawn / _Create / _State_FollowParent,
  *   EffSpinSmoke2_Spawn / _Create / _Action_Init / _State_Main,
- *   EffBrakeSmoke_Spawn.
+ *   EffBrakeSmoke_Spawn, EffInvincibility_Create / _Main, EffInvincibilitySparkle_Create / _State_Orbit.
  * The player module raises them through g_dcp_hooks.effect (DCP_FX_*);
  * obj_player.c dispatches to obj_player_effect().
  * AnimatorSprite flag 0x400 (OAM semi-transparent) is drawn in the
@@ -1007,6 +1007,62 @@ static void EffTrickCombo_Spawn(void) {
         EffTrickComboPart_Create(1, -0x40, 0x18, 0, -0x780, 0x18);
         break;
     }
+}
+
+/* EffInvincibilitySparkle_Create(x, y, angle) / _State_Orbit: ac_eff_trick.bac anim 0xc, drifting at 2 px a frame
+ * along a turning direction until its animation ends */
+static void EffInvincibilitySparkle_State_Orbit(Obj *w) {
+    u16 a = (u16)(w->wC + 0x4000);
+    w->h.vel_x = (s16)((dcp_cos(a) << 9) >> 12);
+    w->h.vel_y = (s16)((dcp_sin(a) << 9) >> 12);
+    w->wC += 0x400;
+    if (w->h.disp_flags & 8)
+        w->h.obj_flags |= 4;
+}
+static void EffInvincibilitySparkle_Create(s16 x, s16 y, u16 angle) {
+    Obj *w = peff_new(OBJ_BAC_EFF_TRICK);
+    if (w == NULL)
+        return;
+    obj_set_anim(w, 0xc);
+    peff_oam(w, 1);
+    w->h.x = x << 8;
+    w->h.y = y << 8;
+    w->wC = angle;
+    w->h.move_flags |= 0x100;
+    w->h.obj_flags |= 2;
+    w->state = EffInvincibilitySparkle_State_Orbit;
+}
+/* EffInvincibility_Main: every 8 frames two sparkles on opposite sides of the player, 24 px away, a quarter turn
+ * on from the last pair; until the invincibility runs out */
+static void EffInvincibility_Main(Obj *w) {
+    DcPlayer *p = w->ppar;
+    if (p == NULL)
+        return;
+    if ((w->wC & 7) == 0) {
+        u16 a = (u16)(w->wC << 11);
+        s32 dx = (dcp_cos(a) * 0x18) >> 12, dy = (dcp_sin(a) * 0x18) >> 12;
+        EffInvincibilitySparkle_Create((s16)((p->x >> 8) + dx), (s16)((p->y >> 8) + dy), a);
+        EffInvincibilitySparkle_Create((s16)((p->x >> 8) - dx), (s16)((p->y >> 8) - dy), (u16)(a + 0x8000));
+    }
+    w->wC++;
+    if (p->invinc == 0)
+        w->h.obj_flags |= 4;
+}
+/* EffInvincibility_Create (Player_GiveInvincibility, after the timers) */
+void obj_invincibility_effect(DcPlayer *p) {
+    Obj *w;
+    if (p->pid != 0)
+        return;
+    w = obj_alloc(OBJ_PRIO_EFFECT, obj_stageobj_dtor);
+    if (w == NULL)
+        return;
+    w->kind = OBJK_EFFECT;
+    w->ppar = p;
+    w->h.x = p->x;
+    w->h.y = p->y;
+    w->h.move_flags |= 0x2100;
+    w->h.obj_flags |= 0x12;
+    w->state = EffInvincibility_Main;
 }
 
 /* g_dcp_hooks.effect -> the effect the original creates at that point */

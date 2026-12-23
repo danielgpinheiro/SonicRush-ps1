@@ -811,6 +811,26 @@ static void test_v2(void) {
         v2_result("homing attack", found && hit, "target found %d, enemy destroyed by the homing attack %d", found, hit);
         CHECK(found, "homing target search sets p->homing");
     }
+    /* RV-94, EffInvincibility: a pair of sparkles every 8 frames while invincible, none once it ran out */
+    {
+        int live = 0, seen = 0, left = 0;
+        Obj *q;
+        P.invinc = 60;
+        obj_give_item(&P, 5);
+        for (k = 0; k < 200; k++) {
+            if (k == 59)
+                P.invinc = 0;
+            frame(0);
+            for (live = 0, q = g_obj.head; q; q = q->next)
+                live += q->used && q->kind == OBJK_EFFECT && q->spr.anim == 0xc;
+            if (live > seen)
+                seen = live;
+        }
+        left = live;
+        v2_result("invincibility sparkles", seen >= 2 && !left, "at most %d at once, %d after it ended", seen, left);
+        CHECK(seen >= 2, "invincibility throws sparkles");
+        CHECK(left == 0, "the sparkles end with the invincibility");
+    }
     /* Magnet barrier: rings within 0x48 px fly to the player */
     {
         u32 a0 = st->rings_attracted;

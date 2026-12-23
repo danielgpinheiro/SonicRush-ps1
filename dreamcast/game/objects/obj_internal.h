@@ -271,6 +271,8 @@ void Player_GiveMagnet(DcPlayer *w);
 void Player_GiveBarrier(DcPlayer *w);       /* obj_pgimmick.c: pf flag + the shield model views */
 void Player_Action_GimmickLaunch(DcPlayer *w, s16 vx, s16 vy);
 void obj_player_effect(DcPlayer *p, s32 fx, s32 a, s32 b);              /* obj_peffect.c: Eff* for DCP_FX_* */
+void obj_give_item(DcPlayer *p, s32 k);
+void obj_invincibility_effect(DcPlayer *p);   /* obj_peffect.c: EffInvincibility_Create */
 void obj_player_effect_hook(DcPlayer *p, s32 fx, s32 a, s32 b);           /* AttackHitbox_Create (boost) */
 void RingManager_AttractRings(DcPlayer *src);
 void *rect_regist_get(u32 mask, s16 idx);                                /* ObjRect_RegistGet */

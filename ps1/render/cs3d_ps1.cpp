@@ -55,6 +55,7 @@ typedef struct {
 } CsInst;
 extern int g_boss_force_sky;
 extern int g_boss_split_big;
+extern int g_boss_depth_fine;
 void *ps1_cs_malloc(size_t n);
 uint32_t ps1_cs_heap_free(void);
 void *ps1_cs_malloc_high(size_t n);
@@ -69,6 +70,7 @@ constexpr int kMaxInst = 48;
 CsInst s_inst[kMaxInst];
 int s_ninst;
 bool s_camOk;
+int s_depthFine;       /* TransformDemo: g_boss_depth_fine for this frame's camera distance */
 char s_pack[16];      /* the scene pack loaded now ("" = none) */
 uint8_t *s_res;       /* its resident sections (cutscene heap) */
 uint8_t *s_scratch;   /* 32 KiB CD bounce for MTPG / MTPL */
@@ -320,6 +322,16 @@ void cs3d_begin(const CsCam *cam, const dcm_lights_t *lights) {
     }
     sr::bossCamSetExplicit(eye, at, up, cam->fovy, 0, nullptr, 0);
     s_camOk = true;
+    /* the TransformDemo camera looks at the character: the finest depth that keeps it within 600 of the 700 buckets */
+    s_depthFine = 0;
+    if (s_pack[0] == 'T') {
+        int32_t d = 0;
+        for (int i = 0; i < 3; i++) {
+            const int32_t a = (at[i] - eye[i]) >> 12;
+            d += a < 0 ? -a : a;   /* the camera moves on two axes: |dy| + |dz| is at most 1.4 times too far */
+        }
+        while (s_depthFine < 7 && (((d + 8) << (s_depthFine + 1)) >> 3) <= 600) s_depthFine++;
+    }
 }
 
 void cs3d_add(const CsInst *inst) {
@@ -373,9 +385,11 @@ void cs3d_draw_list(int list) {
         g_boss_force_sky = in->scale[0] >= 0x40000;
         /* a scene's large pieces (PD42's Extra-boss backdrop and hands) cross the GPU's limits: clipped and split */
         g_boss_split_big = 1;
+        g_boss_depth_fine = s_depthFine;
         const int drawn = boss_ps1_model_draw_ex(bm, bm->palette, &bm->mdl_mtx, vis, 0);
         g_boss_force_sky = 0;
         g_boss_split_big = 0;
+        g_boss_depth_fine = 0;
         if (drawn > 0) s_draws++;
         else s_drawFails++;
     }

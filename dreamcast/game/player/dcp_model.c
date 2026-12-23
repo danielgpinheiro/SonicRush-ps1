@@ -572,31 +572,7 @@ int dcp_model_afterimage(const DcPlayer *p, s32 *x, s32 *y, s32 *z) {
     return 1;
 }
 
-/* The model palette shifts of Player_In (ModelPalette_ShiftColor on the player's palette):
- *  tension max (unk3B6): (a, a / 2, -a / 2), a = (frame >> 1) & 0x1f rising while frame & 0x40,
- *    else 0x1f - that (a 128-frame glow), back to 0 when it runs out;
- *  invincibility (unk3B4): white (0x1f, 0x1f, 0x1f) when !(frame & 0xe) with the stage running,
- *    else 0 unless tension max holds its own shift;
- *  none while the goal is reached (pf 0x1000000: the last shift stays; Player_Action_ReachGoal
- *  resets it, so 0 here). Player_Action_Die / Player_Respawn / AddTension (< 0) reset it with
- *  their own state changes. */
-void dcp_model_palette_shift(const DcPlayer *p, int out[3]) {
-    u32 v = W.frame, a, b;
-    out[0] = out[1] = out[2] = 0;
-    if (p->pf & 0x1000000)
-        return;
-    if (p->tension_max != 0) {
-        if (v & 0x40)
-            a = (v >> 1) & 0x1f;
-        else
-            a = 0x1f - ((v >> 1) & 0x1f);
-        b = a >> 1;
-        out[0] = (s8)a, out[1] = (s8)b, out[2] = -(s8)b;
-    }
-    if (p->invinc != 0 && !(W.frame & 0xe) && (W.flags & 1))
-        out[0] = out[1] = out[2] = 0x1f;
-}
-
+/* dcp_model_palette_shift: dcp_player.c (the PS1 build has no dcp_model.c) */
 int dcp_model_draw(const DcpModel *m, const DcPlayer *p, int list, const dcm_mtx_t *mdl, const dcm_camera_t *cam,
                    const dcm_lights_t *lights) {
     dcm_draw_opts_t o;

@@ -538,6 +538,28 @@ __attribute__((optimize("O2")))
  * split in model space at the edge midpoints, each new vertex through GTE RTPS with the limb's matrix still
  * loaded, until the pieces fit (depth 5 = up to 1024 pieces of one face). Sky only: a dome around the camera has
  * faces that cross the view's side planes; other models are small enough that a drop is one face at the edge. */
+/* g_boss_depth_fine (TransformDemo, RV-93): 2^n times more buckets a unit. That scene is ~25 units deep, so the
+ * stages' 1/8 bucket a unit put a whole character into 3 buckets (hands and feet through the body). What lies past
+ * the near models' range (860, the assembly's limit) keeps its coarse order behind them, below the sky. */
+extern "C" int g_boss_depth_fine;
+int g_boss_depth_fine = 0;
+static inline int modelOtz(int32_t avg, int toBase) {
+    if (toBase > 0) avg <<= toBase;
+    else if (toBase < 0) avg >>= -toBase;
+    int otz;
+    if (g_boss_depth_fine > 0) {
+        otz = 160 + ((avg << g_boss_depth_fine) >> 6);
+        if (otz > 860) {
+            otz = 861 + (avg >> 7);
+            if (otz > 899) otz = 899;
+        }
+        return otz;
+    }
+    otz = 160 + (avg >> 6);
+    if (otz < 120) otz = 120;
+    if (otz > 880) otz = 880;
+    return otz;
+}
 struct SkyV { int16_t x, y, z; uint8_t u, v; int32_t sxy, sz, vz; };
 /* the split also serves the P15 cutscene models (g_boss_split_big): their pieces sort at model depth (s_splitSky
  * false: OT 120..880 from s_splitZShift) and keep the model's back-face culling (s_splitCull) */
@@ -586,11 +608,7 @@ static int skyTri(const SkyV &a, const SkyV &b, const SkyV &c, int depth, uint32
                     const int32_t cross = (int32_t)(x1 - x0) * (y2 - y0) - (int32_t)(y1 - y0) * (x2 - x0);
                     if (s_splitCull == 1 ? cross >= 0 : cross <= 0) return 0;
                 }
-                if (s_splitZShift > 0) avg <<= s_splitZShift;
-                else if (s_splitZShift < 0) avg >>= -s_splitZShift;
-                otz = 160 + (avg >> 6);
-                if (otz < 120) otz = 120;
-                if (otz > 880) otz = 880;
+                otz = modelOtz(avg, s_splitZShift);
             }
             uint32_t *p = chainPrim(untextured ? 4 : 7, otz);
             if (!p) return 0;
@@ -742,11 +760,7 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
             if (otz < 900) otz = 900;
             if (otz > 990) otz = 990;
         } else {
-            if (zToBaseShift > 0) avg <<= zToBaseShift;
-            else if (zToBaseShift < 0) avg >>= -zToBaseShift;
-            otz = 160 + (avg >> 6);
-            if (otz < 120) otz = 120;
-            if (otz > 880) otz = 880;
+            otz = modelOtz(avg, zToBaseShift);
         }
 
         if (untextured) {
@@ -916,15 +930,8 @@ bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint3
     for (unsigned p = 0; p < s_npage; p++) {
         s_pageX[p] = kBossPageX[p];
         s_pageY[p] = kBossPageY[p];
-        const uint32_t lba = pakLba + ((mtpgOff + p * kPageBytes) >> 11);
-        if (!sr_cdReadBlocking(lba, kPageBytes >> 11, scratch32k)) return false;
-        psyqo::Rect r;
-        r.pos.x = (int16_t)s_pageX[p];
-        r.pos.y = (int16_t)s_pageY[p];
-        r.size.w = 64;
-        r.size.h = 256;
-        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(scratch32k), r);
     }
+    if (!cdPagesToVram(pakLba + (mtpgOff >> 11), s_npage, scratch32k, s_pageX, s_pageY)) return false;
 
     /* Stream MTPL CLUTs into rows 506..511 (118 slots) + row 498 (20 slots) = 138 CLUTs. */
     const unsigned nc = mtplSz / kClutBytes;
@@ -1725,7 +1732,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     da.cap   = cf.cap;
     da.prims = 0;
     da.words = 0;
-    da.zShift = (uint32_t)(8 + (zScale - kBossZScaleBits));
+    da.zShift = (uint32_t)(8 + (zScale - kBossZScaleBits) - g_boss_depth_fine);
     da.tintRgb = tintRgb;
 
     uint32_t lastPi = 0xFFFFFFFFu;

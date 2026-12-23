@@ -799,7 +799,34 @@ static void PlayerDemo_State_Load(PlayerDemo *p) {
     p->flags |= 1;
     p->fn = PlayerDemo_State_RunScript;
 }
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* PS1: at the start of a scene (its pack is in, its music has not started), the conversation it leads to */
+static void PlayerDemo_PrefetchTalk(PlayerDemo *s) {
+    const s32 *t = (const s32 *)cs_sec("pd_talk", NULL);
+    u32 i;
+    for (i = s->idx; i < s->count; i++) {
+        const PdCmd *c = PlayerDemo_GetCommand(s->script, i);
+        int id = -1, k;
+        if (c->op == 15)   /* NextScene */
+            return;
+        if (c->op != 10)   /* StartTalkDemo */
+            continue;
+        if (c->arg >= 0)
+            id = c->arg;
+        else
+            for (k = 0; t && k < 8 && id < 0; k++)
+                if (gPlayerDemoId == t[2 * k])
+                    id = t[2 * k + 1];
+        TalkDemo_Prefetch(id);
+        return;
+    }
+}
+#endif
 static void PlayerDemo_State_RunScript(PlayerDemo *s) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    if (s->time <= 1 && !(s->flags & 0x800000))
+        PlayerDemo_PrefetchTalk(s);
+#endif
     for (;;) {
         const PdCmd *c = s->cmd;
         if (s->time < (u32)c->time)

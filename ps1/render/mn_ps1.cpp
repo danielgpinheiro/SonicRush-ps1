@@ -178,7 +178,6 @@ void mnHeapFree(void *p) {
 uint32_t s_mndataLba = 0;
 const uint8_t *s_toc = nullptr;
 uint32_t s_tocCount = 0;
-bool s_needXaResume = false;
 MenuRequest s_exitReq; /* menus_stage_exit's request, served by the first opsRunFrame */
 /* P15 D15-2: ZoneMap_State_PlayTalkDemo's talk, handed to the core as a full-screen cutscene */
 int s_talkPending = 0, s_talkChar = 0, s_talkStep = 0;
@@ -489,6 +488,13 @@ void uploadBgPixelsFrom(const uint8_t *px, int w, int h, const Ps1BgTex *t) {
     }
 }
 
+uint32_t mnHeapLargest() {
+    uint32_t big = 0;
+    for (HeapBlk *b = s_heapHead; b; b = b->next)
+        if (!(b->size & 1u) && b->size > big) big = b->size;
+    return big;
+}
+
 /* MNDATA.PAK file -> a chunk buffer from the menu heap (16 KiB, less when the heap is short, one sector at
  * least) -> one VRAM row at a time. Rows start at byte 528 (MNBG header + palette). Returns false when the file is
  * missing, short or no sector fits. */
@@ -504,12 +510,6 @@ bool streamBgPixels(const char *path, int w, int h, const Ps1BgTex *t) {
     uint8_t *chunk = nullptr;
     while (chunkSecs && !(chunk = static_cast<uint8_t *>(mnHeapAlloc(chunkSecs << 11)))) chunkSecs >>= 1;
     if (!chunk) return false;
-#if SR_AUDIO
-    if (PS1XaPlaying()) {
-        PS1XaPause();
-        s_needXaResume = true;
-    }
-#endif
     const uint32_t totalSecs = fileSecs;
     const int hw = (w + 1) >> 1;
     const int hwEven = (hw + 1) & ~1;
@@ -554,19 +554,19 @@ extern "C" MnBgImg *ps1_mn_bg_load(const char *path, const char *name) {
         printf("menus: missing %s\n", path);
         return nullptr;
     }
-    uint8_t *hdr = static_cast<uint8_t *>(mnHeapAlloc(2048));
+    /* with room for the whole file: one CD command instead of two (header, then pixels), ensureBgUploaded sends the
+     * pixels from memory and frees them */
+    const uint32_t secs = (byteSz + 2047u) >> 11;
+    uint8_t *hdr = secs <= 32u && mnHeapLargest() >= (secs << 11) + 16384u
+                       ? static_cast<uint8_t *>(mnHeapAlloc(secs << 11)) : nullptr;
+    const bool whole = hdr != nullptr;
+    if (!hdr) hdr = static_cast<uint8_t *>(mnHeapAlloc(2048));
     if (!hdr) {
         printf("menus: OOM reading %s header\n", norm);
         return nullptr;
     }
-#if SR_AUDIO
-    if (PS1XaPlaying()) {
-        PS1XaPause();
-        s_needXaResume = true;
-    }
-#endif
     MnBgImg *img = nullptr;
-    if (sr_cdReadBlocking(s_mndataLba + secOff, 1, hdr) && memcmp(hdr, "MNBG", 4) == 0) {
+    if (sr_cdReadBlocking(s_mndataLba + secOff, whole ? secs : 1u, hdr) && memcmp(hdr, "MNBG", 4) == 0) {
         const uint16_t w = (uint16_t)(hdr[4] | (hdr[5] << 8)), h = (uint16_t)(hdr[6] | (hdr[7] << 8));
         if (528u + (uint32_t)w * h <= byteSz) img = static_cast<MnBgImg *>(ps1_mn_calloc(1, sizeof(MnBgImg)));
         if (img) {
@@ -578,7 +578,12 @@ extern "C" MnBgImg *ps1_mn_bg_load(const char *path, const char *name) {
             memcpy(img->pal, hdr + 16, 512);
         }
     }
-    mnHeapFree(hdr);
+    if (whole && img) {
+        memmove(hdr, hdr + 528, (size_t)img->w * img->h);
+        img->idx = hdr;
+    } else {
+        mnHeapFree(hdr);
+    }
     if (!img) return nullptr;
     for (img->tw = 8; img->tw < img->w; img->tw *= 2) {
     }
@@ -766,12 +771,10 @@ void menuEnsureSysBank() {
 }
 
 void hookMenuBgm(int seq) {
-    s_needXaResume = false;
     bgm_set_context("sys");
     bgm_play("sys", seq);
 }
 void hookMenuBgmStop(int fade) {
-    s_needXaResume = false;
     bgm_stop(fade);
 }
 void hookMenuSe(int arc, int id) {
@@ -791,7 +794,6 @@ void hookMenuVoiceArc(int arc, int id) {
     Sound_PlayVoice(nullptr, (uint32_t)arc, (uint32_t)id);
 }
 void hookMenuStopAll() {
-    s_needXaResume = false;
     bgm_stop_sound_all();
 }
 void hookSoundTestStop(int arc, int id, int fade) {
@@ -799,7 +801,6 @@ void hookSoundTestStop(int arc, int id, int fade) {
 }
 void hookSoundTest(int index, int archive, int type, int group, int arc, int id) {
     (void)index;
-    s_needXaResume = false;
     const char *sd = (archive >= 0 && archive < (int)(sizeof(kSoundTestSdat) / sizeof(kSoundTestSdat[0])))
                          ? kSoundTestSdat[archive]
                          : "sys";
@@ -841,7 +842,6 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, uint32_t mndataLba, const u
     s_mndataLba = mndataLba;
     s_toc = toc;
     s_tocCount = tocCount;
-    s_needXaResume = false;
     s_3dCount = 0;
 
     menus_set_paths("/cd/menus", "/cd/sprites");
@@ -880,7 +880,6 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, uint32_t mndataLba, const u
 }
 
 MenuRequest opsRunFrame(const InputState *in) {
-    s_needXaResume = false;
     const bool modal = sr::cardModal();
     sr::cardFrame(in->pressed);
     if (modal || sr::cardModal()) { /* the menus wait under a card screen */
@@ -903,12 +902,6 @@ MenuRequest opsRunFrame(const InputState *in) {
         req.character = s_talkChar;
         req.demo = s_talkStep;
     }
-#if SR_AUDIO
-    if (s_needXaResume && req.kind == MENU_REQ_NONE && PS1XaPaused()) {
-        PS1XaResume();
-    }
-    s_needXaResume = false;
-#endif
     return req;
 }
 
@@ -1045,7 +1038,6 @@ void opsShutdown() {
     menus_shutdown();
     mn_flush_freed();
     s_3dCount = 0;
-    s_needXaResume = false;
     vramReset();
 }
 
@@ -1133,12 +1125,6 @@ int ps1_mn_load_file(const char *path, uint8_t **out, uint32_t *size) {
     uint32_t secOff = 0, byteSz = 0;
     if (!tocFind(fnv1aLower(norm), &secOff, &byteSz) || byteSz == 0) return -1;
 
-#if SR_AUDIO
-    if (PS1XaPlaying()) {
-        PS1XaPause();
-        s_needXaResume = true;
-    }
-#endif
     const uint32_t secCnt = (byteSz + 2047u) >> 11;
     uint8_t *buf = static_cast<uint8_t *>(mnHeapAlloc(secCnt << 11));
     if (!buf) {

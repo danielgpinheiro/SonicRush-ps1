@@ -22,6 +22,8 @@ namespace sr {
  * the previous frame's deferred list (chainKickPending) is still on DMA2 cuts that list short and the GPU stops
  * (a timing race: DuckStation hung after cutscenes, PCSX-Redux finishes DMA at once). Every upload goes through here. */
 void gpuUploadVram(const uint16_t *data, psyqo::Rect rect);
+/* 32 KiB texture pages from the disc to (x[i], y[i]) in one CD command; x 0xFFFF: skip that page */
+bool cdPagesToVram(uint32_t lba, uint32_t pages, uint8_t *scratch32k, const uint16_t *x, const uint16_t *y);
 void chainValidate(const void *head);   /* debug/test builds: report a packet its commands do not fill */
 
 constexpr unsigned kOtBuckets = 1024;

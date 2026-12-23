@@ -1,7 +1,7 @@
 # P18 Report — Problems the User Reports
 
 **Status:** OPEN, the list grows (first round 2026-12-22). In the emulators; not tried on a console.
-Brief: `docs/ports/sonic-rush/execution/p18-user-reports.md`. Ledger: RV-87 to RV-91 in `review-2026-12.md`.
+Brief: `docs/ports/sonic-rush/execution/p18-user-reports.md`. Ledger: RV-87 to RV-98 in `review-2026-12.md`.
 
 ## Round 1 (2026-12-22)
 
@@ -25,3 +25,21 @@ and menus too. Both boxes seen in PCSX-Redux (a crash and a hang). The licensed 
 (PCSX-Redux) and plays z11 with 0 bad reads. Neither emulator traps a misaligned access by default: only a console would.
 
 Open: Battle Play's character select is drawn at 0.625; the button legends of the menus show the DS letters.
+
+## Round 2 (2026-12-22 / 23): R6 to R13
+
+Causes and fixes: ledger RV-92 to RV-98. What was measured, on DuckStation SCPH-101 or PCSX-Redux, never on a console:
+
+- **Menu music (R6)**: a captured minute of the main menu has no silent half second.
+- **Voices (R12)**: the same run with and without the voice call differs only at "Go!" and at the results' rank stamp.
+- **Loads (R9)**, vertical blanks waiting for the disc in story zone 1: before the dialogue 426 → 215, before the boss
+  617 → 385, none between the dialogue's pages. A new CD command costs about 11 vertical blanks whatever its size, so a
+  transfer is one command (`sr_cdStream`: a ring buffer whose sectors are used while the next arrive). Dialogue files
+  exist per conversation and language, so `CS.PAK` grew from 39 to 63 MB. A load is still silent: the music comes from
+  the same drive.
+- **Effects (R8, R13), trail (R10), HUD (R11), clipping (R7)**: pictures.
+- The resident image was at its limit (`heapcap.ld`): the sound log left the normal builds and functions that run once a
+  load are built for size (`SR_COLD`).
+
+Gates: unit tests 32, host suites 15 + 15 (`--ps1sim`), `check_asm` 0, `floatcheck`, `ovlgraph`, menus soak of 31,000
+frames, card test 19 / 19, `make dist`; a Special Stage, a boss, Battle Play and a Japanese dialogue looked at.
