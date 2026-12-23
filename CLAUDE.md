@@ -37,8 +37,8 @@ them before that brief establishes them.
 `docs/ps1/REGRESSIONS.md` lists every bug found so far (REG-nnn) with its cause, its fix and its test.
 
 ```sh
-make -C ps1 test        # fast: build, data and unit checks on this computer, about half a minute
-make -C ps1 test-full   # the same plus the host suites and every emulator scenario
+make -C ps1 test        # fast: build, data and unit checks on this computer, under a minute
+make -C ps1 test-full   # the same plus the host suites and every emulator scenario, about 13 minutes
 python3 tools/ps1/regress.py full -k REG_031    # one entry
 ```
 
