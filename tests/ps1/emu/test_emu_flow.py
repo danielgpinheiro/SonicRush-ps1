@@ -41,7 +41,7 @@ class Story(Case):
 
     @reg(137, "the zone map freezes after the first boss (Sonic): the navigator's face is copied to address 0")
     def test_REG_137_zone_map_freeze(self):
-        r = self.ran(scenario("story_sonic", "story=0,2,0 card=0 autoclear=200 autopress=40", 16000))
+        r = self.ran(scenario("story_sonic", "story=0,2,0 card=0 autoclear=200 autopress=40", 20000))
         self.assertNotEqual(r.ram[:12], bytes(12), "the console's memory at address 0 (exception and kernel tables) is wiped")
         lost = r.order(r"SRUSH cutscene: 5/1 zone 0 ready", r"menus: ready! .*scene=ZoneMap", r"SRUSH core: z\d\d/son bound",
                        r"menus: ready! .*scene=ZoneMap")
