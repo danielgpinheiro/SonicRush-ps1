@@ -30,10 +30,10 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | 3D models and animation | 24 | 16 | 4 | 4 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
 | Audio | 11 | 7 | 1 | 2 | 1 |
-| Game flow and logic | 13 | 11 | 0 | 1 | 1 |
+| Game flow and logic | 14 | 11 | 0 | 2 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **131** | 78 | 20 | 28 | 5 |
+| **All** | **132** | 78 | 20 | 29 | 5 |
 
 ## Entries
 
@@ -194,6 +194,7 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | REG-116 | Dead Line battles: players face left | Player created before the split line was known | `edf8e365` (`ps1/game/core.cpp`) | RV-82 | DS against host | fixed | high | has `vs_parity.py` |
 | REG-117 | Different results on Mac and MIPS: shifts, float rounding, an out-of-range read | Undefined shifts; truncated floats; a DS table read past its end | `f7e4bce3`, `2ff3494c` | p01 report; CC 12-22 | host | fixed | high | has `host_tests.sh --san`, `mathcheck.c`, `twin_run.sh` |
 | REG-118 | Horizontal lines in the slides before the title | A picture cut on both sides was scaled the second time | `4d5b4db2` (`mn_titledemo.c`, `ovl2d.hh`) | RV-90; user 2026-12-22 (R3) | DS, PX | fixed | high | has `test_menu_quads.py` |
+| REG-132 | Boss 7 without its one-shot effects (boost, fire, smoke); Water Palace's boss without its water spray | The hooks `fx3d` and `water_fx` are set by the Dreamcast's `main.c` and never by the PS1 layer | — | found while writing the tests, 2026-12-23 | code review | open | high | L1: known failure, hooks set |
 
 ### Speed
 

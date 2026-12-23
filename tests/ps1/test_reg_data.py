@@ -1,0 +1,429 @@
+"""Regression tests, level 2: the converters on synthetic data, and the converted files of the full release disc.
+
+No game data is stored here: tests of real files read the git-ignored build and are skipped without it."""
+import itertools
+import math
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from reglib import code, known_failure, re, reg, release, rpak, text  # first: it adds the tools to the path
+from rushconv import bac, model, srb, stage
+import pack_boss
+import pack_menus
+import pack_player
+import pack_zone_spr as zs
+
+FRAMEBUFFERS = [("frame buffer 0", 0, 0, 320, 240), ("frame buffer 1", 0, 256, 320, 240)]
+
+
+def pack(name):
+    return rpak(release(f"iso/{name}.PAK").read_bytes())
+
+
+def numbers(src, name):
+    m = re.search(rf"{name}\[\w*\]\s*=\s*\{{([^}}]*)\}}", src)
+    assert m, f"{name} was not found: update this test"
+    return [int(x, 0) for x in re.findall(r"\b(?:0x[0-9a-fA-F]+|\d+)\b", m.group(1))]
+
+
+def number(src, name):
+    m = re.search(rf"\b{name}\s*=\s*(\d+)", src)
+    assert m, f"{name} was not found: update this test"
+    return int(m.group(1))
+
+
+def stbl(b):
+    """sprite table: resources {id hash: (first image, count)}, images (page, u, v, w, h, clut)"""
+    nr, ni, _na = struct.unpack_from("<3I", b)
+    res = [struct.unpack_from("<I4H", b, 28 + 12 * i) for i in range(nr)]
+    at = 28 + 12 * nr
+    img = [struct.unpack_from("<6BH", b, at + 8 * i) for i in range(ni)]
+    return {r[0]: (r[1], r[2]) for r in res}, [(p, u, v, w + 1, h + 1, c) for p, u, v, w, h, _f, c in img]
+
+
+def spr_packs():
+    return [f"Z{z}SPR" for z in range(1, 8)] + [f"V{z}SPR" for z in range(1, 8)] + ["BSPR"]
+
+
+def model_packs():
+    return ["M06", "BLZ", "SON7", "BLZ7", "SONF", "BLZF", "BATTLE", "MN3D"] + [f"Z{z}GMK" for z in range(1, 8)] + \
+           [f"B{b}" for b in range(1, 8)] + ["BF", "BEX"]
+
+
+class VideoMemory(unittest.TestCase):
+    """REG-015: one table of every rectangle a scene keeps in video memory, from the constants in the sources"""
+
+    def sprites(self, name):
+        src = code("ps1/render/ps1_spr.cpp")
+        xs, ys = numbers(src, "kPageX"), numbers(src, "kPageY")
+        base, per = number(src, "kClutBaseY"), number(src, "kClutsPerRow")
+        s = pack(name)
+        out = [(f"{name} page {i}", xs[i], ys[i], 64, 256) for i in range(len(s["SPPG"]) // 32768)]
+        n = len(s["SPCL"]) // 32
+        return out + [(f"{name} colours", 0, base + r, 16 * min(per, n - r * per), 1) for r in range(-(-n // per))] + \
+            [("card and results colours", 16 * (116 % per), base + 116 // per, 64, 1)]
+
+    def player(self, name, x0, y0, clut_y, per_row):
+        s = pack(name)
+        n = len(s["MTPL"]) // 32
+        out = [(f"{name} page {i}", x0 + 64 * i, y0, 64, 256) for i in range(len(s["MTPG"]) // 32768)]
+        return out + [(f"{name} colours", 0, clut_y + r, 16 * min(per_row, n - r * per_row), 1)
+                      for r in range(-(-n // per_row))]
+
+    def check(self, scene, rects):
+        rects = FRAMEBUFFERS + rects
+        for n, x, y, w, h in rects:
+            self.assertTrue(0 <= x and 0 <= y and x + w <= 1024 and y + h <= 512, f"{scene}: {n} leaves video memory")
+        for a, b in itertools.combinations(rects, 2):
+            self.assertFalse(a[1] < b[1] + b[3] and b[1] < a[1] + a[3] and a[2] < b[2] + b[4] and b[2] < a[2] + a[4],
+                             f"{scene}: {a[0]} and {b[0]} overlap")
+
+    def base(self):
+        core = code("ps1/game/core.cpp")
+        return [int(v) for v in re.search(r"pm1SetVramBase\((896), (\d+), (\d+), (\d+)\)", core).groups()]
+
+    @reg(15, "sprites or colours written over another picture")
+    def test_REG_015_acts(self):
+        st = code("ps1/render/stage.cpp")
+        x = number(st, "kVramPageX")
+        rows = sorted({int(v) for v in re.findall(r"\((49\d|50\d) ?u << 6\)|\b(?:y = |\.y = )(\d+)", st) for v in v if v})
+        self.assertEqual(rows, [496, 497, 498, 507], "the stage's colour rows changed: check this table")
+        kinds = [("Z%dSPR", "M06", 16), ("Z%dSPR", "BLZ", 16), ("V%dSPR", "BATTLE", 20)]
+        px, py, _cols, cy = self.base()
+        pm = code("ps1/render/pm1.cpp")
+        gx, gy, gc = (int(re.search(rf"s_gmk\.{k} = (\d+)", pm).group(1)) for k in ("pageX", "pageY", "clutY"))
+        for z in range(1, 8):
+            stg = [("block cache", x, 0, 128, 512), ("backdrop tiles", 448, 0, 64, 256), ("stage colours", 0, 496, 256, 1),
+                   ("backdrop colours", 0, 497, 256, 1)]
+            if z == 2:
+                stg += [("water colours", 0, 498, 256, 1), ("water stage colours", 0, 507, 256, 1)]
+            g = pack(f"Z{z}GMK")
+            gmk = [("gimmick page", gx, gy, 64, 256), ("gimmick colours", 0, gc, len(g["MTPL"]) // 2, 1)]
+            for spr, player, per in kinds:
+                self.check(f"zone {z}, {player}", stg + gmk + self.sprites(spr % z) + self.player(player, px, py, cy, per))
+
+    @reg(15, "sprites or colours written over another picture (boss stages)")
+    def test_REG_015_bosses(self):
+        src = code("ps1/render/boss_ps1.cpp")
+        xs, ys = numbers(src, "kBossPageX"), numbers(src, "kBossPageY")
+        px, py, _cols, cy = self.base()
+        ui = re.search(r"s_uiPageX = g_ps1UiBgBoss \? (\d+) : (\d+);\s*s_uiPageY = g_ps1UiBgBoss \? (\d+)",
+                       code("ps1/render/ps1_spr.cpp"))
+        for b in "1234567F":
+            s = pack(f"B{b}")
+            n = len(s["MTPL"]) // 32
+            pages = len(s["MTPG"]) // 32768
+            self.assertLessEqual(pages, len(xs))
+            boss = [(f"boss page {i}", xs[i], ys[i], 64, 256) for i in range(pages)]
+            boss += [(f"boss colours {c}", *((c % 20 * 16, 506 + c // 20) if c < 118 else ((c - 118) % 20 * 16, 498)), 16, 1)
+                     for c in range(n)] + [("flash colours", 288, 511, 32, 1)]
+            boss += [("card and results picture", int(ui.group(1)), int(ui.group(3)), 64, 256)]
+            for player in {"7": ("SON7", "BLZ7"), "F": ("SONF", "BLZF")}.get(b, ("M06", "BLZ")):
+                self.check(f"boss {b}, {player}", boss + self.sprites("BSPR") + self.player(player, px, py, cy, 16))
+
+    @reg(15, "a menu picture written over the 3D models")
+    def test_REG_015_menus(self):
+        src = code("ps1/render/mn_ps1.cpp")
+        bands = [("picture area", int(a), int(c), int(b) - int(a), int(d) - int(c)) for a, b, c, d in
+                 re.findall(r"\{(\d+), (\d+), (\d+), (\d+)\}", func_text(src, "kBands[2] = {", "};"))]
+        self.assertEqual(len(bands), 2)
+        x, y, cols, cy = (int(v) for v in re.search(r"pm1SetVramBase\((832), (\d+), (\d+), (\d+)\)",
+                                                    code("ps1/game/core.cpp")).groups())
+        self.assertLessEqual(len(pack("MN3D")["MTPG"]) // 32768, cols)
+        self.check("menus", bands + self.player("MN3D", x, y, cy, 16) + [("colours, 256", 0, 241, 256, 15),
+                                                                         ("colours, 16", 0, 496, 320, 16)])
+
+
+def func_text(src, start, end):
+    i = src.index(start)
+    return src[i:src.index(end, i)]
+
+
+class Pictures(unittest.TestCase):
+    @reg(16, "wrong edge texels: a picture ends at the page's edge")
+    def test_REG_016_sprite_rectangles(self):
+        for name in spr_packs():
+            s = pack(name)
+            pages, cluts = len(s["SPPG"]) // 32768, len(s["SPCL"]) // 32
+            for p, u, v, w, h, c in stbl(s["STBL"])[1]:
+                if w == 1 and h == 1:
+                    continue                                        # an image that is not drawn
+                self.assertTrue(u + w <= 254 or (u == 0 and w <= 256), f"{name}: {w}x{h} at page {p} ({u},{v})")
+                self.assertTrue(v + h <= 255 or v == 0, f"{name}: {w}x{h} at page {p} ({u},{v})")
+                self.assertTrue(p < pages or p == 14, f"{name}: page {p} of {pages}")
+                self.assertTrue(c < cluts or 116 <= c < 120, f"{name}: colours {c} of {cluts}")
+
+    @reg(16, "the packer places a picture on the page's edge")
+    def test_REG_016_packer(self):
+        import random
+        rnd = random.Random(16)
+        p = zs.PagePacker()
+        used = {}
+        for i in range(400):
+            w, h = rnd.randint(1, 90), rnd.randint(1, 90)
+            pg, x, y = p.add(w, h, [1 + (i + k) % 15 for k in range(w * h)])
+            self.assertTrue(x % 2 == 0 and x + w <= 254 and y + h <= 255, f"{w}x{h} at ({x},{y})")
+            for a, b, c, d in used.setdefault(pg, []):
+                self.assertFalse(x < a + c and a < x + w and y < b + d and b < y + h, "two pictures overlap")
+            used[pg].append((x, y, w, h))
+
+    @reg(17, "red and blue exchanged")
+    def test_REG_017_red_green_blue(self):
+        r15, g15, b15 = 0x8000 | 31 << 10, 0x8000 | 31 << 5, 0x8000 | 31      # ARGB1555
+        want = [31, 31 << 5, 31 << 10]                                          # the console: red in the low bits
+        for fmt, px in ((0, (r15, g15, b15)), (1, (31 << 11, 63 << 5, 31)), (2, (0xFF00, 0xF0F0, 0xF00F))):
+            pal, idx = model.quantize(list(px), fmt)
+            top = 31 if fmt < 2 else 30
+            self.assertEqual([pal[i] & 0x7FFF for i in idx], [top, top << 5, top << 10], f"models, texture format {fmt}")
+        self.assertEqual([c & 0x7FFF for c in struct.unpack("<16H", bac._ps1_palette([0, r15, g15, b15] + [0] * 12))[1:4]], want)
+        self.assertEqual([zs.argb1555_to_ps1(c) & 0x7FFF for c in (r15, g15, b15)], want)
+        pal, idx = zs.quantize_argb1555([r15, g15, b15, 0])
+        self.assertEqual(([pal[i] & 0x7FFF for i in idx[:3]], idx[3]), (want, 0))
+        out = pack_menus.argb1555_to_pt8(struct.pack("<4H", r15, g15, b15, 0), 2, 2)
+        pal = struct.unpack_from("<256H", out)
+        self.assertEqual([pal[i] & 0x7FFF for i in out[512:515]], want, "menus")
+        self.assertEqual(struct.unpack("<256H", stage.ps1_palette(struct.pack("<256H", 0, *want, *[0] * 252)))[1:4],
+                         tuple(c | 0x8000 for c in want), "stages")
+
+    @reg(17, "red and blue exchanged in the memory card icon")
+    def test_REG_017_card_icon(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            ban = Path(d) / "extract/eur/banner"
+            ban.mkdir(parents=True)
+            # the extracted banner holds red and blue exchanged: real red is (0, 0, 248) in the PNG
+            pal = Image.new("RGBA", (16, 1), (0, 0, 0, 255))
+            pal.putpixel((1, 0), (0, 0, 248, 255))
+            pal.putpixel((2, 0), (0, 248, 0, 255))
+            pal.save(ban / "palette.png")
+            Image.new("RGBA", (32, 32), (0, 0, 248, 255)).save(ban / "bitmap.png")
+            with mock.patch.object(pack_menus, "ROOT", Path(d)):
+                icon = pack_menus.card_icon()
+        clut = struct.unpack_from("<16H", icon)
+        self.assertEqual({clut[b & 15] & 0x7FFF for b in icon[32:]}, {31}, "a red banner must give a red icon")
+
+    @reg(18, "holes in models: opaque texels turned into the transparent colour")
+    def test_REG_018_opaque_stays_opaque(self):
+        for n in (1, 14, 15, 16, 17, 200):
+            px = [0x8000 | (i * 7919 & 0x7FFF) for i in range(n)] + [0x8000]           # with opaque black
+            pal, idx = model.quantize(px, 0)
+            self.assertNotIn(0, idx, f"{n} colours")
+            self.assertTrue(all(pal[i] for i in idx), f"{n} colours: an opaque texel has colour 0000h")
+            pal, idx = zs.quantize_argb1555(px)
+            self.assertTrue(0 not in idx and all(pal[i] for i in idx), f"sprites, {n} colours")
+        self.assertEqual(model.quantize([0x0000, 0x7FFF], 0)[1], [0, 0], "a transparent texel must stay index 0")
+
+    @reg(20, "diagonal stripes in the stage")
+    def test_REG_020_tiles_keep_their_pixels(self):
+        page = bytes((c * 31 + p * 5 + 1) % 255 + 1 for c in range(1024) for p in range(64))
+        words = [((b * 13 + t * 3) % 900) | (0x400 if t % 5 == 0 else 0) | (0x800 if t % 7 == 0 else 0)
+                 for b in range(6) for t in range(64)]
+        for i in range(0, 64, 2):                                   # block 0 is all repeated plain 2x2 groups
+            words[i] = (2, 3)[i % 2] if (i // 8) % 2 == 0 else 4
+            words[i + 1] = 3 if (i // 8) % 2 == 0 else 5
+        out, new, _spr, _e, _o, st = stage.supertiles(struct.pack("<384H", *words), page)
+        self.assertGreater(st["quads"], 0)
+        for i, (a, b) in enumerate(zip(words, struct.unpack("<384H", out))):
+            self.assertEqual(a & 0xFC00, b & 0xFC00, "the flip bits changed")
+            c, x, y = a & 1023, (b & 31) * 8, ((b & 1023) >> 5) * 8
+            got = b"".join(new[(y + r) * 256 + x:(y + r) * 256 + x + 8] for r in range(8))
+            self.assertEqual(got, page[c * 64:c * 64 + 64], f"tile {i}")
+
+    @reg(23, "menu pictures scrambled")
+    def test_REG_023_untwiddle(self):
+        for w, h in ((8, 8), (32, 8), (8, 32), (64, 64)):
+            px = [(x * 3 + y * 5 + x * y) & 15 for y in range(h) for x in range(w)]
+            tw = bytearray(w * h // 2)
+            for y in range(h):
+                for x in range(w):
+                    m = zs.twiddle_idx(x, y, w, h)                  # another, simpler implementation of the same order
+                    tw[m >> 1] |= px[y * w + x] << (4 * (m & 1))
+            want = bytes(px[i] | px[i + 1] << 4 for i in range(0, w * h, 2))
+            self.assertEqual(pack_menus.untwiddle_pt4_to_linear(bytes(tw), w, h), want, f"{w}x{h}")
+
+    @reg(26, "effects opaque or invisible: colours without the transparency bit")
+    def test_REG_026_semi_transparent_colours(self):
+        for name in spr_packs():
+            c = pack(name)["SPCL"]
+            c = struct.unpack(f"<{len(c) // 2}H", c)
+            self.assertFalse(any(c[::16]), f"{name}: index 0 must be transparent")
+            bad = sum(1 for v in c if v and not v & 0x8000)
+            self.assertEqual(bad, 0, f"{name}: {bad} colours without 8000h")
+
+
+class Contents(unittest.TestCase):
+    @reg(12, "all bosses fail to start: a stage file without a part its loader needs")
+    def test_REG_012_stage_sections(self):
+        need = {"INFO", "BLKS", "SPR1", "LAYA", "LAYB", "COLH", "COLW", "COLA", "COLX", "OBJS", "OBJR", "RNGS", "RNGR",
+                "DECO", "DECR", "VRAM", "CLUT", "CHR0", "CHRE", "CHRO"}
+        for z in range(1, 8):
+            for a in "123":
+                self.assertEqual(need - set(pack(f"Z{z}{a}")), set(), f"Z{z}{a}")
+                if a != "3":
+                    self.assertEqual({"BGPL", "BGCH", "BGMP"} - set(pack(f"Z{z}{a}")), set(), f"Z{z}{a}")
+        for b in "1234567F":
+            self.assertEqual({"MDLH", "MDNM", "MLIM", "MVTX", "MFAC", "ANMT", "ANMB", "BDAT", "MTPG", "MTPL"} -
+                             set(pack(f"B{b}")), set(), f"B{b}")
+
+    @reg(43, "boost aura not drawn: an effect is not in the zone's sprites")
+    def test_REG_043_player_effects_in_every_zone(self):
+        want = ("act__ac_eff_boost", "act__ac_eff_kemuri_spin01", "act__ac_eff_kemuri_spin02", "act__ac_eff_trick", "act__ac_eff_kemuri_brake",
+                "act__ac_itm_ring", "act__ac_fix_moji")
+        for name in spr_packs()[:-1]:
+            res = stbl(pack(name)["STBL"])[0]
+            for w in want:
+                self.assertGreater(res.get(zs.fnv1a(w), (0, 0))[1], 0, f"{name}: {w}")
+
+    @reg(52, "boss health bar without its grey box")
+    def test_REG_052_boss_panel(self):
+        res, img = stbl(pack("BSPR")["STBL"])
+        for w in ("navi_t_eng", "navi_c_eng"):
+            self.assertIn(zs.fnv1a(w), res, w)
+            self.assertGreater(img[res[zs.fnv1a(w)][0]][3], 50, f"{w}: its first picture is empty")
+
+    @known_failure(55, "title card, navigator and demo label only in English")
+    def test_REG_055_languages(self):
+        res = stbl(pack("Z1SPR")["STBL"])[0]
+        have = [k for k in ("eng", "fra", "ger", "ita", "spa", "jpn") if zs.fnv1a(f"act__dm_stdm_{k}") in res]
+        self.assertGreaterEqual(len(have), 5, f"only {have}")
+
+    # animations each player file leaves out on purpose (the other character's, or of a mode it is not used in)
+    LEFT_OUT = {"M06": {22, 24} | set(range(55, 74)) | {79}, "SON7": set(), "BLZ7": set(),
+                "BLZ": {3, 4, 5, 6, 22, 24, 32, 33, 34, 35, 39, 40, 41, 42, 49, 50, 51, 52}, "BATTLE": {22, 24, 38, 39, 72, 73}}
+    LEFT_OUT["SONF"], LEFT_OUT["BLZF"] = LEFT_OUT["M06"], LEFT_OUT["BLZ"]
+
+    @reg(68, "a character stands in T-pose: an animation is missing in its file")
+    def test_REG_068_animations(self):
+        for name, out in self.LEFT_OUT.items():
+            d = pack(name)["DANI"]
+            n = struct.unpack_from("<H", d)[0]
+            missing = {i for i in range(n) if not struct.unpack_from("<I", d, 4 + 4 * i)[0]}
+            self.assertEqual(sorted(missing - out), [], f"{name}: animations left out")
+        used = pack_boss.boss7_used_son_anims(pack("B7")["BDAT"])
+        self.assertGreater(len(used), 5)
+        for name in ("SON7", "BLZ7"):
+            d = pack(name)["DANI"]
+            self.assertEqual([i for i in sorted(used) if i < 81 and not struct.unpack_from("<I", d, 4 + 4 * i)[0]], [])
+
+    @reg(67, "boss parts out of place: a position cut by the number format")
+    def test_REG_067_large_positions(self):
+        for big in (1.0, 15.9, 20.0, 100.0, 300.0):
+            t = [(big, -big, 0.5), (big / 2, big, -big)]
+            data = b"".join(struct.pack("<3f", *v) for v in t) + struct.pack("<4h", 16384, 0, 0, 0)
+            chan = struct.pack("<BBBBIII", 3, 2, 1, 0, 0, 24, 0)
+            dca = struct.pack("<4sHHIHHI", b"DCA1", 1, 1, 0, 1, 1, 20) + \
+                struct.pack("<16sHHIII", b"a", 2, 1, 52, 68, 0) + chan + data
+            with tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "a.dca"
+                p.write_bytes(dca)
+                for compact in (False, True):
+                    b = pack_player.pack_dani(p, {0}, 1, compact=compact)
+                    at = struct.unpack_from("<I", b, 4)[0] + 8
+                    if compact:
+                        _m, sh, to, _r, _s = struct.unpack_from("<BBHHH", b, at)
+                        pool = at + 8 + 2 * to
+                    else:
+                        _t, _r, _s, sh, to = struct.unpack_from("<BBBBI", b, at)
+                        pool = at + 16 + to
+                    for f in range(2):
+                        got = [v << (sh & 15) + 1 for v in struct.unpack_from("<3h", b, pool + 6 * f)]
+                        for g, w in zip(got, t[f]):
+                            self.assertAlmostEqual(g / 4096, w, delta=big / 8000 + 0.001, msg=f"position {big}, frame {f}")
+
+    @reg(87, "a limb with more points than the renderer's 64")
+    def test_REG_087_limb_size(self):
+        for name in model_packs():
+            lim = pack(name)["MLIM"]
+            most = max(struct.unpack_from("<5H", lim, i)[2] for i in range(0, len(lim), 16)) if lim else 0  # zone 7 has no 3D gimmicks
+            self.assertLessEqual(most, 64, name)
+
+    @reg(77, "texture strips wrong on bosses: the far edge wraps to the near one")
+    def test_REG_077_full_width_faces(self):
+        for size in (8, 32, 64, 128, 256):
+            for flip in (False, True):
+                for base in (-2, 0, 1, 3):
+                    u = pack_boss._uv_axis_texels([base + 0.0, base + 1.0, base + 1.0, base + 0.0], size, True, flip)
+                    self.assertEqual(sorted(set(u)), [0, size - 1], f"{size} texels from {base}, mirrored {flip}")
+                    self.assertEqual((u[0], u[1]), (u[3], u[2]))
+
+    @reg(100, "boss music missing or wrong")
+    def test_REG_100_music_table(self):
+        b = release("iso/MUSIC.TBL").read_bytes()
+        self.assertEqual(b[:9], b"MUSIC-TBL")
+        n = (len(b) - 72) // 48
+        rec = [struct.unpack_from("<I24sBBHIIII", b, 72 + 48 * i) for i in range(n)]
+        self.assertEqual(n, 123)
+        slugs = {r[1].split(b"\0")[0].decode() for r in rec}
+        self.assertEqual(len(slugs), n, "a track is there twice")
+        seen = {}
+        for _h, slug, f, ch, _fl, start, rows, ls, le in rec:
+            size = release("iso/SYSTEM.CNF").parent.parent.parent / f"audio/MUSIC{f:02d}.XA"
+            self.assertTrue(size.exists(), f"{slug}: MUSIC{f:02d}.XA")
+            self.assertLess(ch, 8)
+            self.assertGreater(rows, 0)
+            self.assertLessEqual((start + rows) * 8 * 2336, size.stat().st_size, f"{slug}: past its file")
+            self.assertTrue(ls <= le, slug)
+            for s2, r2, slug2 in seen.setdefault((f, ch), []):
+                if (start, rows) == (s2, r2):
+                    continue                                        # two names of one recording share it
+                self.assertFalse(start < s2 + r2 and s2 < start + rows, f"{slug} and {slug2} overlap")
+            seen[f, ch].append((start, rows, slug))
+
+    @reg(103, "two sound banks overlap in sound memory")
+    def test_REG_103_sound_memory(self):
+        env = {}
+        for m in re.finditer(r"#define (PS1_SPU_\w+)\s+([^\n]+)", code("ps1/audio/spu.hh")):
+            env[m.group(1)] = eval(re.sub(r"(?<=[0-9a-fA-F])u\b", "", m.group(2)), {}, env)
+        g = {k[8:]: v for k, v in env.items()}
+        areas = [("shared bank", g["CORE_BASE"], g["CORE_CAP"]), ("jingles", g["JINGLE_BASE"], g["JINGLE_CAP"]),
+                 ("zone bank", g["ZONE_BASE"], g["ZONE_CAP"]), ("loading picture", g["ICON_BASE"], g["ICON_BYTES"]),
+                 ("tone loops", g["PSG_BASE"], 256), ("silent block", g["DUMMY_ADDR"], 16), ("reverb", g["REVERB_ADDR"], 16)]
+        for (a, x, n), (b, y, _m) in zip(areas, areas[1:]):
+            self.assertLessEqual(x + n, y, f"{a} runs into {b}")
+        self.assertGreaterEqual(areas[0][1], 0x1000, "the first 4 KiB are the hardware's capture buffers")
+        self.assertEqual(sum(areas[-1][1:]), 512 * 1024)
+        iso = release("iso/SYSTEM.CNF").parent
+        waves = {p.name: struct.unpack_from("<I", p.read_bytes()[:72], 64)[0] for p in iso.glob("*.SRB")}
+        self.assertGreater(len(waves), 40)
+        for name, n in waves.items():
+            cap = g["CORE_CAP"] if name == "CORE.SRB" else g["JINGLE_CAP"] if name == "JINGLE.SRB" else g["ZONE_CAP"]
+            if name != "JINGLE.SRB":
+                self.assertLessEqual(n, cap, name)
+        self.assertLessEqual((iso / "JINGLE.SRB").stat().st_size, g["JINGLE_CAP"])
+
+    @reg(101, "boost and enemy sounds missing: noise converted to near silence")
+    def test_REG_101_noise_samples_are_signed(self):
+        # one 8-bit noise wave of +-127 steps through the converter; the encoder is replaced by a recorder
+        samples = 512
+        wave = bytes((127 if (i * 73 >> 3) & 1 else 0x81) for i in range(samples))
+        waves = struct.pack("<IIIHBBI", 0, samples, 0, 760, 2, 1, 0)
+        prefix = srb.HEADER
+        head = struct.pack("<4sI8s14I", b"SRSB", 2, b"t", 0, prefix, 0, prefix, 0, prefix, 1, prefix, 0, 0, prefix + 24,
+                           prefix + 24, len(wave), 24)
+        got = []
+
+        def record(pcm, *_a, **_k):
+            got.append(pcm)
+            return bytes(32)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "t.srb"
+            self.assertEqual(len(head), prefix)
+            self.assertEqual(len(waves), 20)
+            p.write_bytes(head + waves + bytes(4) + wave)
+            with mock.patch.object(srb, "OUT", Path(d)), mock.patch.object(srb, "_encode", record), \
+                    mock.patch.object(srb, "_parse", lambda raw: {
+                        "header": raw[:prefix], "prefix": raw[:prefix], "tables": b"", "n": 1,
+                        "waves": [(0, samples, 0, 760, 2, 1, 0)], "off_tables": prefix + 24, "off_wavedata": prefix + 24,
+                        "off_waves": prefix}):
+                srb.convert(p, 65536)
+        rms = math.sqrt(sum(v * v for v in got[0]) / samples)
+        self.assertGreater(rms, 30000, f"level {rms:.0f} of 32,512: the bytes were not read as signed")
+        self.assertRegex(text("dreamcast/game/sound/snd_drv.c"), r"if \(h->type == 2\) v = v \* 5 / 2;",
+                         "the +8 dB of the noise channel is gone")
+
+
+if __name__ == "__main__":
+    unittest.main()
