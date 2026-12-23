@@ -24,19 +24,19 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 
 | Group | Entries | Fixed | Fixed then returned | Open | Unclear |
 |---|---|---|---|---|---|
-| Memory: heap, arenas, overlay slot | 16 | 9 | 4 | 3 | 0 |
+| Memory: heap, arenas, overlay slot | 16 | 10 | 4 | 2 | 0 |
 | Video memory, texture edges, colours | 14 | 10 | 3 | 1 | 0 |
 | Drawing list, GPU and its DMA | 9 | 4 | 2 | 3 | 0 |
 | 2D stages, sprites, HUD and effects | 28 | 12 | 3 | 11 | 2 |
 | 3D models and animation | 24 | 16 | 4 | 4 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
-| Audio | 12 | 7 | 1 | 3 | 1 |
-| Game flow and logic | 16 | 11 | 0 | 4 | 1 |
+| Audio | 12 | 8 | 1 | 2 | 1 |
+| Game flow and logic | 16 | 12 | 0 | 3 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **139** | 78 | 20 | 36 | 5 |
+| **All** | **139** | 81 | 20 | 33 | 5 |
 
-How they are covered: 106 by a proven test, 4 by an unproven one, 17 open bugs by a known-failure test,
+How they are covered: 109 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
 9 only by hand (`docs/ps1/regression-manual.md`), 3 not at all (the reason is in the entry).
 
 ## Entries
@@ -60,7 +60,7 @@ How they are covered: 106 by a proven test, 4 by an unproven one, 17 open bugs b
 | REG-013 | A battle in zone 1 or 6 without room for objects or the rival's path | A race needs more memory than an act | `edf8e365` (`ps1/game/vs_ps1.cpp`) | CC 12-22; p17 report | DS | fixed | high | L4: `test_REG_013_all_races`; proven |
 | REG-014 | A race or act leaves only 30–185 KiB | No real reserve was ever found | — | RV-13; p17 report | DS | open | high | L4: `test_REG_014_special_stages`, `test_REG_014_free_memory`; proven |
 | REG-136 | Debug build: a battle on Altitude Limit 1 has no room for the rival's path (`no room for Z61_0.RTP`); the computer drives by sight | The debug build's code leaves less memory (as REG-013) | — | the emulator test, 2026-12-23 | DS, debug disc; not seen in the release, which has no switch to start a race directly | open | medium | L4: `test_REG_136_altitude_limit_path`, known failure |
-| REG-137 | **Story mode of Sonic: the zone map freezes with a white screen after the first boss** (also after the second). Blaze is not affected | `w->face.idx = calloc(...)` in `dreamcast/game/menus/mn_navi.c` gets no memory and is not checked: the navigator's face (about 10 KB) is written to address 0, over the BIOS tables. Blaze's face file never fits, so it stops earlier (REG-054) | — | the emulator test, 2026-12-23; the same in the release disc with a saved game | DS, debug and release | open | high | L4: `test_REG_137_zone_map_freeze`, known failure |
+| REG-137 | **Story mode of Sonic: the zone map freezes with a white screen after the first boss** (also after the second). Blaze is not affected | `w->face.idx = calloc(...)` in `dreamcast/game/menus/mn_navi.c` gets no memory and is not checked: the navigator's face (about 10 KB) is written to address 0, over the BIOS tables. Blaze's face file never fits, so it stops earlier (REG-054) | `81e47c12` (`mn_navi.c`, `ps1/render/mn_ps1.cpp`): the face file (360 KB) is read only when the menus' memory has room for it and for what comes after it, and the picture's memory is checked. It has no room today, so the navigator speaks without a face (REG-054) | the emulator test, 2026-12-23; the same in the release disc with a saved game | DS, debug and release | fixed | high | L4: `test_REG_137_zone_map_freeze`; proven |
 
 ### Video memory, texture edges, colours
 
@@ -116,7 +116,7 @@ How they are covered: 106 by a proven test, 4 by an unproven one, 17 open bugs b
 | REG-051 | No 3D character on title card and results | Never called | `338a9e41` (`ps1/render/pm1.cpp`) | RV-34, RV-35 | DS | fixed | high | L4: `test_REG_051_characters`; proven |
 | REG-052 | Boss health bar without its grey box | The picture was not in the pack | `19c5e9c3` (`pack_zone_spr.py`) | user 2026-12-07 | DS | fixed | high | L2: `test_REG_052_boss_panel`; proven |
 | REG-053 | Black lines where wave strips are taller than 8 rows | `isWaveBand` assumes 8 rows | — | RV-30; the test shows it with shorter waves too, in the last 24 lines of the screen | code review | open | medium | L3: `test_REG_053_short_waves`; proven. L3: `test_REG_053_tall_waves`, known failure |
-| REG-054 | Navigator face never drawn | `UI_TEX_FACE` is skipped | — | RV-31 | code review | open | high | L1: `test_REG_054_navigator_face`, known failure |
+| REG-054 | Navigator face never drawn, in the boss fights and on the zone map | Bosses: `UI_TEX_FACE` is skipped. Zone map: the face files (360 and 406 KB) do not fit in the menus' memory (425 KB with everything else) | — | RV-31 | code review | open | high | L1: `test_REG_054_navigator_face`, known failure |
 | REG-055 | Title card, navigator and demo label only in English | Only English art is packed | — | RV-38 | code review | open | high | L2: `test_REG_055_languages`, known failure |
 | REG-056 | Second, darker player image missing in fast moves | `dcp_model_afterimage` has no caller | — | RV-83 | code review | open | high | L1: `test_REG_056_afterimage`, known failure |
 | REG-057 | Leaf Storm: rope animation wrong | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5: by hand only |
@@ -184,7 +184,7 @@ How they are covered: 106 by a proven test, 4 by an unproven one, 17 open bugs b
 | REG-103 | Two banks could overlap in Battle Play | A second bank had a fixed address | `326c61c4` | RV-64 | code review | fixed | high | L2: `test_REG_103_sound_memory`; proven |
 | REG-104 | Effects late or lost in 30 fps scenes | The sequencer moves a fixed step per update | — | RV-63 | code review | open | medium | L5: by hand only |
 | REG-105 | Low notes up to 17 cents off; restart of a jingle can be lost; a missing bank is silent | Loop size; stop and start in one sample; result ignored | — | RV-65, RV-67, RV-68 | code review | open | medium | L3: `test_REG_105_note_pitch`, known failure |
-| REG-139 | **Blaze's music in the acts with two layers: upside down in Dead Line a boss's music plays; in Water Palace nothing changes under water, and out of the water another track can start** | Blaze's music starts on layer 1, whose track is already on channel 1. `audio_music_play_layers` takes that as the base channel, so layer 1 becomes channel 2, which holds other music (`z3es__SEQ_boss`) | — | the emulator test, 2026-12-23 (channel 2 for 1,000 frames in `z72`); the channels in `MUSIC.TBL`. Not listened to | DS | open | high | L4: `test_REG_139_blaze_layers`, known failure |
+| REG-139 | **Blaze's music in the acts with two layers: upside down in Dead Line a boss's music plays; in Water Palace nothing changes under water, and out of the water another track can start** | Blaze's music starts on layer 1, whose track is already on channel 1. `audio_music_play_layers` takes that as the base channel, so layer 1 becomes channel 2, which holds other music (`z3es__SEQ_boss`) | `81f109f2` (`ps1/audio/audio_ps1.cpp`): two layers are always channels 0 and 1 | the emulator test, 2026-12-23 (channel 2 for 1,000 frames in `z72`); the channels in `MUSIC.TBL`. Not listened to | DS | fixed | high | L4: `test_REG_139_blaze_layers`; proven |
 
 ### Game flow and logic
 
@@ -204,7 +204,7 @@ How they are covered: 106 by a proven test, 4 by an unproven one, 17 open bugs b
 | REG-117 | Different results on Mac and MIPS: shifts, float rounding, an out-of-range read | Undefined shifts; truncated floats; a DS table read past its end | `f7e4bce3`, `2ff3494c` | p01 report; CC 12-22 | host | fixed | high | has the host suites (`tools/ps1/host_tests.sh`, `--san`, `twin_run.sh`) in `test-full`; unproven here |
 | REG-118 | Horizontal lines in the slides before the title | A picture cut on both sides was scaled the second time | `4d5b4db2` (`mn_titledemo.c`, `ovl2d.hh`) | RV-90; user 2026-12-22 (R3) | DS, PX | fixed | high | L3: `test_one_texel_a_pixel`; proven |
 | REG-132 | Boss 7 without its one-shot effects (boost, fire, smoke); Water Palace's boss without its water spray | The hooks `fx3d` and `water_fx` are set by the Dreamcast's `main.c` and never by the PS1 layer | — | found while writing the tests, 2026-12-23 | code review | open | high | L1: `test_REG_132_boss_effect_hooks`, known failure |
-| REG-138 | **Pause, Restart: the act runs again but the screen stays black** | The Dreamcast's `main.c` loads the stage again; the PS1's `core.cpp` only calls `ui_stage_restart()`, so the black cover of the pause menu is drawn for ever | — | the emulator test, 2026-12-23, zones 1 and 3 | DS, debug and release | open | high | L4: `test_REG_138_restart`, known failure |
+| REG-138 | **Pause, Restart: the act runs again but the screen stays black** | The Dreamcast's `main.c` loads the stage again; the PS1's `core.cpp` only calls `ui_stage_restart()`, so the black cover of the pause menu is drawn for ever | `385c83ed` (`ps1/game/core.cpp`): the act is loaded again from its start, with the lives as they are | the emulator test, 2026-12-23, zones 1 and 3 | DS, debug and release | fixed | high | L4: `test_REG_138_restart`; proven |
 | REG-134 | Debug and test discs: the attract demos never start (`demotab.bin missing`) | The 2,048 bytes for the table do not fit the debug build's resident heap (1,524 B left). The release plays them | — | the emulator test, 2026-12-23 | DS, debug disc | open | high | L4: `test_REG_134_debug_demos`, known failure |
 
 ### Speed
