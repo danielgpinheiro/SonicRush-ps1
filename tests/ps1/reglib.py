@@ -133,7 +133,21 @@ def run_cpp(src, *args, std="c++17", flags=(), data=()):
         return r.stdout
 
 
-def run_render(*parts):
+def run_render(*parts, data=(), flags=()):
     """compile renderer sources of ps1/ for this computer with the stand-ins of host/ and run the program"""
-    flags = ["-DSRUSH_PS1", f"-I{ROOT}/tests/ps1/host", "-iquote", f"{ROOT}/ps1", "-iquote", f"{ROOT}/dreamcast/game"]
-    return run_cpp("\n".join(parts), std="c++20", flags=flags)
+    host = f"{ROOT}/tests/ps1/host"
+    flags = ["-DSRUSH_PS1", f"-I{host}", "-iquote", host, "-iquote", f"{ROOT}/ps1", "-iquote", f"{ROOT}/dreamcast/game", *flags]
+    return run_cpp("\n".join(parts), std="c++20", flags=flags, data=data)
+
+
+@functools.lru_cache(None)
+def limb_asm(source=None):
+    """ps1/render/limb_hot.S assembled: (code, the defines of host/limb_asm.hh)"""
+    with tempfile.TemporaryDirectory() as d:
+        elf = f"{d}/limb.elf"
+        tool("gcc", "-march=mips1", "-mabi=32", "-msoft-float", "-nostdlib", "-Wl,-Ttext=0x80010000,-e,srLimbDraw",
+             "-o", elf, source or ROOT / "ps1/render/limb_hot.S")
+        tool("objcopy", "-O", "binary", "-j", ".text", elf, f"{d}/limb.bin")
+        s = {m[2]: m[1] for m in re.finditer(r"([0-9a-f]{8}) T (\w+)", tool("nm", elf))}
+        names = {"TRANSFORM": "srLimbTransform", "DRAW": "srLimbDraw", "FACES": "srLimbFaces", "MIXED": "srLimbDrawMixed"}
+        return (Path(d) / "limb.bin").read_bytes(), tuple(f"-DLIMB_{k}=0x{s[v]}u" for k, v in names.items())

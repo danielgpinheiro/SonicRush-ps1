@@ -10,4 +10,6 @@
 #define SR_AUDIO 1
 #define SR_AUDIO_TEST 0
 #define SR_STAGE_ASM 0
+#ifndef SR_LIMB_ASM
 #define SR_LIMB_ASM 0
+#endif

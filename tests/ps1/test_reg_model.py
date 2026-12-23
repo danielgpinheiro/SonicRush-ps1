@@ -1,0 +1,689 @@
+"""Level 3: the 3D renderer (ps1/render/pm1.cpp, boss_ps1.cpp, limb_hot.S) on this computer, with synthetic models.
+
+host/psyqo/gte-registers.hh stands in for the GTE; host/limb_asm.hh runs the console's assembly itself."""
+import math
+import random
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from reglib import ROOT, code, func, known_failure, limb_asm, reg, run_cpp, run_render, text
+import model
+from pack_player import pack_dani, write_pak
+
+BACK, FRONT = 0x100, 0x200
+
+
+# ---------------------------------------------------------------- synthetic data
+def dca(lengths, chans):
+    """a DCA1 file: one animation per length; chans(joint, frame) -> (t, rotation, s), rotation = ('q' | 'm', numbers)"""
+    nj = len(chans(0))
+    body, table = bytearray(), bytearray()
+    at = 20 + 32 * len(lengths)
+    for nf in lengths:
+        data, ch = bytearray(), bytearray()
+        for j in range(nj):
+            fr = [chans(f)[j] for f in range(nf)]
+            kind = fr[0][1][0]
+            t = len(data)
+            data += b"".join(struct.pack("<3f", *x[0]) for x in fr)
+            r = len(data)
+            data += b"".join(struct.pack("<4h" if kind == "q" else "<9h", *x[1][1]) for x in fr)
+            data += b"\0" * (-len(data) % 4)
+            s = len(data)
+            data += b"".join(struct.pack("<3f", *x[2]) for x in fr)
+            ch += struct.pack("<BBBBIII", 3, 3, 3, kind == "m", t, r, s)
+        table += struct.pack("<16sHHIII", b"a", nf, nj, at, at + len(ch), 0)
+        body += ch + data
+        at += len(ch) + len(data)
+    return struct.pack("<4sHHIHHI", b"DCA1", 1, 1, 0, len(lengths), nj, 20) + bytes(table) + bytes(body)
+
+
+def dani(raw, step, compact):
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "a.dca").write_bytes(raw)
+        return pack_dani(Path(d) / "a.dca", set(range(struct.unpack_from("<H", raw, 12)[0])), step, compact=compact)
+
+
+def rot_z(deg):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return [c, s, 0, -s, c, 0, 0, 0, 1]
+
+
+def joints(f):
+    """a pose that moves evenly, so that every in-between frame is known exactly: (t, rotation, s) of 4 joints"""
+    h = math.radians(3 * f) / 2
+    q = ("q", [round(16384 * math.cos(h)), 0, 0, round(16384 * math.sin(h))])
+    m = ("m", [round(16384 * v) for v in rot_z(3 * f)])
+    shear = ("m", [16384, 300 * f, 0, 0, 16384, 0, 800, 0, 8000 + 200 * f])
+    return [((f / 4, -f / 8, 1), q, (1, 1, 1)), ((20 + f, 100, -300 + f), m, (1 + f / 16, 1, 2)),
+            ((0, 0, 0), shear, (1, 1, 1)), ((-2, f / 2, 0), ("q", [16384, 0, 0, 0]), (12, 12 + f / 4, 1))]
+
+
+def truth(f):
+    out = []
+    for i, (t, r, s) in enumerate(joints(f)):
+        rot = rot_z(3 * f) if i < 2 else [v / 16384 for v in r[1]] if r[0] == "m" else rot_z(0)
+        out += [round(4096 * v) for v in (*t, *rot, *s)]
+    return out
+
+
+class Mesh:
+    """a model pack: joints (parent, t), limbs [(vertices [(x, y, z, palette)], faces, flags, node, default)]"""
+
+    def __init__(self, shift, joint_list, palettes=None):
+        self.shift, self.joints, self.limbs = shift, joint_list, []
+        self.palettes = palettes if palettes is not None else list(range(len(joint_list)))
+
+    def limb(self, verts, faces, cull=0, node=0, default=1, trans=0):
+        self.limbs.append((verts, faces, cull | trans, node, default))
+        return self
+
+    def sections(self, extra=()):
+        ident = [4096, 0, 0, 0, 4096, 0, 0, 0, 4096]
+        mats = sorted({x[2] for x in self.limbs})
+        mj = b"".join(struct.pack("<hBB15i", p, 0, 0, *[round(4096 * v) for v in t], *ident, 4096, 4096, 4096)
+                      for p, t in self.joints)
+        lim, vtx, fac, nv, nf = b"", b"", b"", 0, 0
+        for verts, faces, m, node, default in self.limbs:
+            mixed = len({v[3] for v in verts}) > 1
+            lim += struct.pack("<HHHHHBBBBH", verts[0][3], nv, len(verts), nf, len(faces), mats.index(m), node, default, mixed, 0)
+            for i, (x, y, z, p) in enumerate(verts):
+                vtx += struct.pack("<3hH", *[round(v * (1 << self.shift)) for v in (x, y, z)], p) + bytes(8) + \
+                    struct.pack("<BBBB", i * 4 & 255, i & 255, 0, 0) + b""
+            nv += len(verts)
+            fac += b"".join(struct.pack("<BBH4B", len(f), 0, 0, *(list(f) + [0] * (4 - len(f)))) for f in faces)
+            nf += len(faces)
+        head = struct.pack("<I16sBx7H7I", 0, b"test", self.shift, len(self.joints), len(self.palettes), len(mats), 1,
+                           len(self.limbs), nv, nf, *[0] * 7)
+        return [("MDLH", head), ("MJNT", mj), ("MPAL", b"".join(struct.pack("<BBHI", 0, 0, j, 0) for j in self.palettes)),
+                ("MMAT", b"".join(struct.pack("<HHI4iI", 0, m, 0xffffffff, 4096, 0, 0, 4096, 0) for m in mats)),
+                ("MTEX", struct.pack("<BBHHHHH", 0, 0, 0, 0, 0, 256, 256)), ("MLIM", lim),
+                ("MVTX", vtx), ("MFAC", fac), *extra, ("MTPG", bytes(32768)), ("MTPL", bytes(32))]
+
+    def pak(self, extra=()):
+        return write_pak(self.sections(extra))
+
+
+def player_sections(raw, step=2, vis=b""):
+    """the sections that make a pack a player's: table animation n = joint animation n, visibility animation as given"""
+    n = struct.unpack_from("<H", raw, 12)[0]
+    ids = [i if i < n else 0 for i in range(0x68)]
+    dvis = vis or struct.pack("<4sHHIHHI", b"DCA1", 1, 2, 0, 0, 0, 20)
+    return [("ATAB", bytes(ids) + bytes(0x68) + bytes([1 if vis and i == 1 else 0 for i in range(0x68)]) + bytes(0x68)),
+            ("DVIS", dvis), ("DANI", dani(raw, step, False))]
+
+
+# ---------------------------------------------------------------- programs
+PM1 = r"""
+#include "gpu.hh"
+#include <math.h>
+#if SR_LIMB_ASM
+#include "limb_asm.hh"
+#else
+namespace sr { void chainFastBegin(ChainFast &) {} void chainFastEnd(const ChainFast &) {} }
+static uint32_t g_ot[1024];
+#endif
+#define section(x)
+#include "render/pm1.cpp"
+static bool g_round;
+static int32_t g_eye[3] = {0, 0, 300 << 12};
+bool sr_cdReadBlocking(uint32_t, uint32_t, void *) { return false; }
+namespace sr {
+void bossCamGet(int32_t r[9], int32_t e[3], int *h, int *x, int *y) {
+    for (int i = 0; i < 9; i++) r[i] = i % 4 ? 0 : 4096;
+    memcpy(e, g_eye, 12); *h = 208; *x = 160; *y = 120;
+}
+bool bossArenaIsCircular() { return g_round; }
+bool chainReplay(uint32_t, uint32_t, int, int, int, int) { return false; }
+bool cdPagesToVram(uint32_t, uint32_t, uint8_t *, const uint16_t *, const uint16_t *) { return false; }
+uint32_t *chainSubOtBegin(unsigned) { return g_ot + 160; }
+void chainSubOtEnd(uint32_t *, unsigned, int) {}
+uint32_t chainUsed() { return (uint32_t)g_list.size(); }
+}
+extern "C" {
+DcpHooks g_dcp_hooks; DcpWorld g_dcp_world;
+s16 dcp_sin(u16 a) { return (s16)lrint(sin(a * M_PI / 32768) * 4096); }
+s16 dcp_cos(u16 a) { return (s16)lrint(cos(a * M_PI / 32768) * 4096); }
+void dcp_model_palette_shift(const DcPlayer *, int *s) { s[0] = s[1] = s[2] = 0; }
+int boss_player_model(s32 *t, s32 *r) { t[0] = t[1] = t[2] = 0; for (int i = 0; i < 9; i++) r[i] = i % 4 ? 0 : 4096; return 1; }
+int objects_model_count(void) { return 0; }
+int objects_model_get(int, ObjModelView *) { return 0; }
+}
+static std::vector<uint8_t> slurp(const char *n) {
+    FILE *f = fopen(n, "rb"); CHECK(f, "%s", n);
+    std::vector<uint8_t> v; int c; while ((c = fgetc(f)) != EOF) v.push_back((uint8_t)c);
+    fclose(f); return v;
+}
+static const int32_t I9[9] = {4096, 0, 0, 0, 4096, 0, 0, 0, 4096};
+static std::vector<uint8_t> g_pak;
+static void load() { g_pak = slurp("m.pak"); CHECK(sr::pm1Load(g_pak.data(), (uint32_t)g_pak.size()), "pack refused"); sr::pm1Select(0); }
+static void dump() {
+    for (Packet *p : g_list) { printf("%d", p->z); for (uint32_t w : p->w) printf(" %08x", w); printf("\n"); }
+}
+"""
+
+BOSS = r"""
+#include "gpu.hh"
+#include <math.h>
+#include "limb_asm.hh"
+#define section(x)
+#include "render/boss_ps1.cpp"
+psyqo::GPU *g_ps1GPU;
+bool sr_cdReadBlocking(uint32_t, uint32_t, void *) { return false; }
+namespace sr {
+bool cdPagesToVram(uint32_t, uint32_t, uint8_t *, const uint16_t *, const uint16_t *) { return false; }
+void pm1GetPlayerDani(const uint8_t **, uint32_t *) {}
+void pm1GetPlayerDvis(const uint8_t **, uint32_t *) {}
+}
+@STUBS@
+static std::vector<uint8_t> slurp(const char *n) {
+    FILE *f = fopen(n, "rb"); CHECK(f, "%s", n);
+    std::vector<uint8_t> v; int c; while ((c = fgetc(f)) != EOF) v.push_back((uint8_t)c);
+    fclose(f); return v;
+}
+static std::vector<uint8_t> g_pak;
+static BossPs1Work g_work;
+static dcm_mtx_t g_pal[2][64];
+static BossModelRes g_res[2];
+static BossModel g_m[2];
+/* the pack's model as boss models 0 and 1 (what the pack loader leaves) */
+static void load(const char *name = "m.pak") {
+    g_pak = slurp(name);
+    s_w = &g_work;
+    memset(g_work.matClutOvr, 0xff, sizeof g_work.matClutOvr);
+    const uint8_t *b = g_pak.data();
+    s_nsec = le16(b + 6);
+    for (unsigned i = 0; i < s_nsec; i++) {
+        memcpy(s_sec[i].tag, b + 32 + i * 16, 4);
+        s_sec[i].data = b + le32(b + 36 + i * 16); s_sec[i].size = le32(b + 40 + i * 16);
+    }
+    const uint8_t *d = findSec("MDLH")->data;
+    for (int k = 0; k < 2; k++) {
+        MdlHeader &m = s_mdls[k];
+        m = {};
+        m.shift = d[20]; m.nj = le16(d + 22); m.np = le16(d + 24); m.nm = le16(d + 26); m.nt = le16(d + 28);
+        m.nl = le16(d + 30); m.nv = le16(d + 32); m.nf = le16(d + 34);
+        g_work.modelTint[k] = 0x808080;
+        s_fakeHdr[k].num_joints = m.nj;
+        g_res[k].mdl.hdr = &s_fakeHdr[k]; g_res[k].bytes = (void *)(uintptr_t)(k + 1); g_res[k].loaded = 1;
+        g_m[k].res = &g_res[k]; g_m[k].palette = g_pal[k];
+        for (int i = 0; i < 9; i++) g_m[k].rot.m[i] = i % 4 ? 0 : 4096;
+        for (int i = 0; i < 3; i++) g_m[k].scale[i] = 4096;
+    }
+    s_nmdls = 2; s_pakReady = true; s_npage = s_nclut = 1;
+}
+static void dump() {
+    for (Packet *p : g_list) { printf("%d", p->z); for (uint32_t w : p->w) printf(" %08x", w); printf("\n"); }
+}
+"""
+
+
+def pm1(main, pak=b"", asm=False, data=()):
+    files = {"m.pak": pak, **dict(data)}
+    flags = ()
+    if asm:
+        files["limb.bin"], flags = limb_asm()
+        flags = ("-DSR_LIMB_ASM=1", *flags)
+    return run_render(PM1, main, data=files, flags=flags)
+
+
+def boss(main, pak=b"", data=()):
+    binary, flags = limb_asm()
+    return run_render(BOSS.replace("@STUBS@", BOSS_STUBS), main, data={"m.pak": pak, "limb.bin": binary, **dict(data)}, flags=flags)
+
+
+BOSS_STUBS = r"""
+extern "C" {
+s16 dcp_sin(u16 a) { return (s16)lrint(sin(a * M_PI / 32768) * 4096); }
+s16 dcp_cos(u16 a) { return (s16)lrint(cos(a * M_PI / 32768) * 4096); }
+BossGame g_boss_game; BossCamera data_ov000_0236a444;
+int boss_draw(int) { return 0; }
+void boss_camera_ps1_get(fx32 *, fx32 *, fx32 *, fx32 *, fx32 *) {}
+void BossArena_ArcToCirclePos(s32, s32, s32, s32 *, s32 *, u16 *) {}
+}
+sr::Arena sr::g_arena[sr::kArCount];
+uint8_t *sr::Arena::alloc(uint32_t, uint32_t) { return nullptr; }
+"""
+
+
+def packets(out):
+    r = []
+    for line in out.splitlines():
+        z, *w = line.split()
+        r.append((int(z), [int(x, 16) for x in w]))
+    return r
+
+
+def corners(w):
+    """screen corners of a textured triangle or quad packet"""
+    def s(v):
+        return (v ^ 0x8000) - 0x8000
+    return [(s(w[i] & 0xffff), s(w[i] >> 16)) for i in range(1, len(w), 2)]
+
+
+# ---------------------------------------------------------------- tests
+class Animations(unittest.TestCase):
+    LENGTHS = [1, 2, 3, 7, 8, 9, 10, 23]
+
+    def both_readers(self, which, frames):
+        """every form and step 1..5 through both readers: the joints of `which` at the frames `frames(length)`"""
+        raw = dca(self.LENGTHS, joints)
+        data, cases = {}, []
+        for step in range(1, 6):
+            for compact in (False, True):
+                data[f"d{len(cases)}"] = dani(raw, step, compact)
+                cases.append((step, compact))
+        rows = [(a, f, truth(f)) for a, nf in enumerate(self.LENGTHS) for f in frames(nf)]
+        data["truth"] = b"".join(struct.pack("<2i60i", a, f, *v) for a, f, v in rows)
+        main = r"""
+int main() {
+    const std::vector<uint8_t> t = slurp("truth");
+    static const int WHICH[] = {@WHICH@};
+    for (int c = 0; c < 10; c++) {
+        char n[8]; snprintf(n, 8, "d%d", c);
+        const std::vector<uint8_t> d = slurp(n);
+        for (size_t o = 0; o < t.size(); o += 248) {
+            const int32_t *h = (const int32_t *)(t.data() + o);
+            int32_t p[4][15];
+            sample(d, h[0], h[1], p);
+            for (int j : WHICH) for (int k = 0; k < 15; k++) {
+                const int32_t want = h[2 + j * 15 + k];
+                const int tol = k >= 3 && k < 12 ? 24 : 2 + (abs(want) >> 13);
+                CHECK(abs(p[j][k] - want) <= tol, "step %d%s, animation %d frame %d, joint %d value %d: %d for %d",
+                      c / 2 + 1, c & 1 ? " compact" : "", h[0], h[1], j, k, p[j][k], want);
+            }
+        }
+    }
+}
+""".replace("@WHICH@", ", ".join(map(str, which)))
+        pm1(r"""
+static void sample(const std::vector<uint8_t> &d, int a, int f, int32_t p[4][15]) {
+    s_pl.dani = d.data(); s_pl.daniSz = (uint32_t)d.size(); s_pl.nAnims = le16(d.data()); s_pl.compact = le16(d.data() + 2) & 1;
+    static const int32_t bind[16] = {};
+    const DaniCursor c = daniCursor(a, f);
+    for (unsigned j = 0; j < 4; j++) daniSampleJoint(c, j, bind, p[j], p[j] + 3, p[j] + 12);
+}
+""" + main, data=data)
+        boss(r"""
+static void sample(const std::vector<uint8_t> &d, int a, int f, int32_t p[4][15]) {
+    static LocalJnt l[4];
+    s_w = &g_work; s_mdls[0].nj = 4;
+    memset(l, 0, sizeof l);
+    sampleDani(d.data(), a, f, 0, l);
+    for (int j = 0; j < 4; j++) { memcpy(p[j], l[j].t, 12); memcpy(p[j] + 3, l[j].r, 36); memcpy(p[j] + 12, l[j].s, 12); }
+}
+""" + main, data=data)
+
+    @reg(64, "T-pose or stiff animation: a reader does not give the packed pose back")
+    def test_REG_064_every_form_and_step(self):
+        self.both_readers((0, 1, 2, 3), range)
+
+    @reg(65, "running animation broken: a matrix channel does not give its joint back")
+    def test_REG_065_matrix_channels(self):
+        self.both_readers((1, 2), range)
+
+    @reg(66, "Sonic lies down while braking: the last frame is blended past the end")
+    def test_REG_066_last_frame(self):
+        self.both_readers((0, 1, 2, 3), lambda n: [n - 1])
+
+    @reg(85, "a half-blended pose after the end of a blend")
+    def test_REG_085_pose_after_a_blend(self):
+        raw = dca([1, 1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        # animation 1: the same joint 8 to the right
+        off = struct.unpack_from("<I", raw, 20 + 32 + 24)[0]
+        raw = bytearray(raw)
+        struct.pack_into("<f", raw, off, 8.0)
+        m = Mesh(8, [(-1, (0, 0, 0))]).limb([(-1, 1, 0, 0), (1, 1, 0, 0), (-1, -1, 0, 0), (1, -1, 0, 0)], [(0, 1, 2, 3)])
+        pm1(r"""
+int main() {
+    load();
+    static DcPlayer p; p.disp_flags = 4;
+    CHECK(sr::pm1PlayerAttach(&p), "attach");
+    sr::pm1PlayerStep(&p, 0); sr::pm1PlayerDraw(&p, 0, 0);
+    CHECK(s_world[0][9] == 0, "first pose at %d", s_world[0][9]);
+    p.disp_flags |= 0x400;
+    sr::pm1PlayerSetAnim(&p, 1);
+    int last = 0, between = 0;
+    for (int i = 0; i < 12; i++) {
+        sr::pm1PlayerStep(&p, 0); sr::pm1PlayerDraw(&p, 0, 0);
+        const int x = s_world[0][9];
+        CHECK(x >= last, "step %d goes back from %d to %d", i, last, x);
+        between += x > 0 && x < 8 << 12;
+        last = x;
+        if (!plBlending()) CHECK(x == 8 << 12, "step %d: the blend is over and the pose is at %d of %d", i, x, 8 << 12);
+    }
+    CHECK(between >= 3 && !plBlending(), "%d blended poses", between);
+}
+""", m.pak(player_sections(bytes(raw))))
+
+
+def grid(seed=3):
+    """a mesh of many random faces on two joints, one mixed limb, hidden parts, all culling kinds"""
+    rnd = random.Random(seed)
+    m = Mesh(9, [(-1, (0, 0, 0)), (0, (6, 4, -3))])
+    for i in range(24):
+        cx, cy, cz = rnd.uniform(-22, 22), rnd.uniform(-16, 16), rnd.uniform(-20, 30)
+        verts = [(cx + rnd.uniform(-5, 5), cy + rnd.uniform(-5, 5), cz + rnd.uniform(-5, 5),
+                  rnd.randrange(2) if i % 3 == 0 else i & 1) for _ in range(rnd.choice((3, 4, 11, 16)))]
+        faces = [rnd.sample(range(len(verts)), 4 if len(verts) > 3 and rnd.random() < .6 else 3) for _ in range(14)]
+        m.limb(verts, faces, cull=(0, BACK, FRONT)[i // 3 % 3], default=i % 5 != 4)
+    return m
+
+
+DRAW = r"""
+int main() {
+    load();
+    evalDaniLocalPose(-1, 0);
+    buildPalette(nullptr);
+    emitCurrentModel(0, 0, 166, 0, (50 << 9) + 200, nullptr);
+    dump();
+}
+"""
+
+
+def gpu_can_draw(p):
+    """on the screen and inside the renderer's own limits (a little under the GPU's 1023 x 511)"""
+    x, y = [c[0] for c in p], [c[1] for c in p]
+    return (max(x) >= 0 and min(x) < 320 and max(y) >= 0 and min(y) < 240 and min(x) >= -1020 and max(x) <= 1020 and
+            min(y) >= -510 and max(y) <= 510 and max(x) - min(x) < 1020 and max(y) - min(y) < 508)
+
+
+def expected(m, h, cz):
+    """the faces of a mesh in its bind pose through exact maths: [(limb, face, screen corners, depths)]"""
+    out = []
+    world = []
+    for p, t in m.joints:
+        world.append([a + b for a, b in zip(t, world[p] if p >= 0 else (0, 0, 0))])
+    for li, (verts, faces, flags, node, default) in enumerate(m.limbs):
+        for f in faces:
+            pts, zs = [], []
+            for i in f:
+                x, y, z, pal = verts[i]
+                w = world[m.palettes[pal]]
+                d = cz - (z + w[2])
+                zs.append(d)
+                pts.append((160 + h * (x + w[0]) / d, 120 - h * (y + w[1]) / d) if d > 0.05 else None)
+            out.append((li, f, pts, zs))
+    return out
+
+
+def area(a, b, c):
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+class Models(unittest.TestCase):
+    def picture(self, m, asm):
+        return packets(pm1(DRAW, m.pak(), asm=asm))
+
+    def against_maths(self, m, asm, limbs=None, tol=1.6):
+        """every face that faces the viewer is drawn at its place, in order, and nothing else"""
+        got = self.picture(m, asm)
+        i = 0
+        for li, f, pts, zs in expected(m, 166, 50 + 200 / 512):
+            verts, _, cull, node, default = m.limbs[li]
+            if not default or min(zs) * 512 < 12:
+                continue
+            sides = [area(*pts[:3])] + ([area(pts[1], pts[3], pts[2])] if len(f) == 4 else [])
+            seen = (not cull or any(s < 0 if cull == BACK else s > 0 for s in sides)) and (not asm or gpu_can_draw(pts))
+            c = corners(got[i][1]) if i < len(got) else []
+            err = max(math.dist(a, b) for a, b in zip(pts, c)) if len(c) == len(f) else 9999
+            # too thin to say which side it shows, too near for the GTE, or at a limit of the size check: either is right
+            either = min(map(abs, sides)) < 60 or min(zs) * 512 < 100 or \
+                (asm and len({gpu_can_draw([(x + a, y + b) for x, y in pts]) for a in (-1, 1) for b in (-1, 1)}) > 1)
+            if err < tol and (seen or either):
+                i += 1
+            else:
+                self.assertTrue(not seen or either, f"limb {li} face {f}: its place is {[(round(x), round(y)) for x, y in pts]}, "
+                                f"the packet there is at {c}")
+        self.assertEqual(i, len(got), "a packet that belongs to no face")
+        return got
+
+    @reg(70, "missing or twisted polygons: a primitive is converted to faces wrongly")
+    def test_REG_070_primitives(self):
+        q = [(0, 0), (1, 0), (0, 1), (1, 1)]            # one quad, Z order, counter-clockwise front
+        strip = [(x, y) for x in range(4) for y in (1, 0)]
+        shapes = {0: ([(0, 0), (1, 0), (0, 1), (1, 0), (1, 1), (0, 1)], 1.0), 1: (q + [(x + 2, y) for x, y in q], 2.0),
+                  2: (strip, 3.0), 3: (strip, 3.0)}
+        for prim, (pts, want) in shapes.items():
+            verts = [(x, y, 0., 0., 0., 0, 0, 0, 0, 0, 0) for x, y in pts]
+            m = {"name": "m", "textures": [], "joints": [(-1, 0, 0, *[0.] * 15)], "palette": [(0, 0, 0, 0)], "mix": [],
+                 "materials": [(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0., 0., 0., 0.)], "draws": [(0, 1, 0, 0, 0, 0, 1)],
+                 "strips": [(0, len(pts), prim)], "vertices": verts}
+            dummy = ((0, b"x" * 16, *[0] * 15), [], [], [])
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(model, "_parse_dcm", lambda p: m), \
+                    mock.patch.object(model, "_lod_model", lambda *a: dummy):
+                (Path(d) / "m.dcm").write_bytes(b"")
+                sec = dict(model.convert_models(Path(d))["sections"])
+            vtx = [struct.unpack_from("<3h", sec["MVTX"], i) for i in range(0, len(sec["MVTX"]), 20)]
+            one = max(v[0] for v in vtx) / max(p[0] for p in pts)
+            total = 0
+            for i in range(0, len(sec["MFAC"]), 8):
+                n, _, _, *ix = struct.unpack_from("<BBH4B", sec["MFAC"], i)
+                p = [vtx[k] for k in ix]
+                for t in [p[:3]] + ([[p[1], p[3], p[2]]] if n == 4 else []):
+                    a = area(*t) / one / one / 2
+                    self.assertGreater(a, 0.4, f"primitive {prim}: a triangle is turned over or empty")
+                    total += a
+            self.assertAlmostEqual(total, want, 3, f"primitive {prim}: holes or overlaps")
+
+    @reg(71, "holes: a quad is dropped when only its first triangle is turned away")
+    def test_REG_071_folded_quad(self):
+        # the first half shows its back, the second its front
+        m = Mesh(9, [(-1, (0, 0, 0))]).limb([(0, 0, 0, 0), (0, 8, 0, 0), (8, 0, 0, 0), (-4, -6, 0, 0)], [(0, 1, 2, 3)], cull=BACK)
+        m.limb([(0, 0, 0, 0), (0, 8, 0, 0), (8, 0, 0, 0), (9, 9, 0, 0)], [(0, 1, 2, 3)], cull=BACK)     # wholly turned away
+        m.limb([(0, 0, 0, 0), (0, 8, 0, 0), (8, 0, 0, 0), (9, 9, 0, 0)], [(0, 1, 2, 3)], cull=FRONT)
+        for asm in (False, True):
+            got = self.picture(m, asm)
+            self.assertEqual(len(got), 2, f"{'assembly' if asm else 'C++'}: {len(got)} quads of 2 drawn")
+
+    @reg(72, "torn shoes and wrists: a face that joins two bones is drawn with one bone")
+    def test_REG_072_mixed_bones(self):
+        m = Mesh(9, [(-1, (0, 0, 0)), (0, (7, 5, -4)), (1, (-12, 2, 3))])
+        m.limb([(-2, -2, 0, 0), (2, -2, 0, 1), (-2, 2, 0, 2), (2, 2, 0, 1), (0, 3, 1, 1), (1, 3, 1, 1), (3, 3, 1, 1)],
+               [(0, 1, 2, 3), (4, 5, 6), (2, 5, 0)])
+        for asm in (False, True):
+            self.against_maths(m, asm)
+
+    @reg(74, "limbs away from their joints, wrong depth or upside down; the assembly and the C++ path differ")
+    def test_REG_074_assembly_equals_cpp(self):
+        for seed in (3, 4, 5):
+            m = grid(seed)
+            cpp = [p for p in self.picture(m, False) if gpu_can_draw(corners(p[1]))]
+            asm = self.against_maths(m, True)
+            self.assertGreater(len(asm), 60)
+            self.assertEqual(cpp, asm)
+
+    @reg(73, "several hands and faces at once: hidden parts are drawn")
+    def test_REG_073_visible_parts(self):
+        m = Mesh(9, [(-1, (0, 0, 0))] * 4)
+        for i in range(4):
+            m.limb([(i * 3, 0, 0, 0), (i * 3 + 2, 0, 0, 0), (i * 3, 2, 0, 0)], [(0, 1, 2)], node=i, default=i != 2)
+        self.assertEqual([p[1][2] & 0xffff for p in self.picture(m, True)], [0] * 3)
+        # visibility animation 1: two frames, parts 0 and 3, then 2 only
+        vis = struct.pack("<4sHHIHHI", b"DCA1", 1, 2, 0, 2, 4, 20) + bytes(32) + \
+            struct.pack("<16sHHIII", b"v", 2, 4, 0, 84, 0) + bytes([0b0100_1001, 0, 0, 0])
+        raw = dca([1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))] * 4)
+        out = pm1(r"""
+int main() {
+    load();
+    for (int f = 0; f < 3; f++) { evalVisibility(1, f); for (int i = 0; i < 4; i++) printf("%d", s_visBits[i]); printf(" "); }
+}
+""", m.pak(player_sections(raw, vis=vis)))
+        self.assertEqual(out.split(), ["1001", "0010", "0010"])
+
+    @reg(76, "transparent floor: the size check drops polygons that the GPU can draw")
+    def test_REG_076_size_check(self):
+        rnd = random.Random(1)
+        cases = [[(-400, -100), (619, -100), (-400, 400), (619, 400)], [(-1020, 0), (-10, 0), (-1020, 10), (0, 10)],
+                 [(0, -510), (10, -510), (0, -4), (10, -3)], [(0, -300), (319, -300), (0, 207), (319, 207)],
+                 [(-400, -100), (640, -100), (-400, 200)], [(0, -300), (9, -300), (0, 230)], [(-9, 5), (-1, 5), (-9, 9)],
+                 [(319, 239), (330, 239), (319, 250)], [(320, 0), (330, 0), (320, 10)]]
+        cases += [[(rnd.randint(-1024, 1023), rnd.randint(-1024, 1023)) for _ in range(rnd.choice((3, 4)))] for _ in range(400)]
+        cases += [[(rnd.randint(-500, 800), rnd.randint(-250, 400)) for _ in range(rnd.choice((3, 4)))] for _ in range(400)]
+        src = "".join("{%d, {%s}}," % (len(c), ", ".join(f"{x}, {y}" for x, y in c)) for c in cases)
+        out = pm1(r"""
+static const struct { int n; int p[8]; } T[] = {%s};
+int main() {
+    static const uint8_t quad[8] = {4, 0, 0, 0, 0, 1, 2, 3}, tri[8] = {3, 0, 0, 0, 0, 1, 2, 0};
+    for (auto &t : T) {
+        for (int k = 0; k < t.n; k++) {
+            const int32_t v[2] = {(int32_t)((uint32_t)(uint16_t)t.p[k * 2] | (uint32_t)t.p[k * 2 + 1] << 16), 100};
+            memcpy(mips::pad + k * 8, v, 8);
+        }
+        SrLimbDrawArgs a{}; a.faces = t.n == 4 ? quad : tri; a.nf = 1; a.ot = g_ot; a.cap = 100; a.zShift = 8;
+        srLimbFaces(&a);
+        printf("%%u ", a.prims);
+    }
+}
+""" % src, asm=True)
+        for c, drawn in zip(cases, out.split()):
+            self.assertEqual(drawn == "1", gpu_can_draw(c), c)
+
+    @reg(79, "Sonic runs the wrong way in the round arenas")
+    def test_REG_079_facing(self):
+        # a nose along +z: towards the viewer in a round arena, to the right in a straight one
+        m = Mesh(9, [(-1, (0, 0, 0))]).limb([(0, -1, 0, 0), (0, 1, 0, 0), (0, 0, 10, 0)], [(0, 1, 2)])
+        raw = dca([1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        out = pm1(r"""
+int main() {
+    load();
+    static DcPlayer p;
+    CHECK(sr::pm1PlayerAttach(&p), "attach");
+    for (int r = 0; r < 2; r++) { g_round = r; sr::pm1PlayerDrawBoss(&p); }
+    dump();
+}
+""", m.pak(player_sections(raw)), asm=True)
+        straight, round_ = [corners(w)[2][0] - corners(w)[0][0] for _, w in packets(out)]
+        self.assertAlmostEqual(straight, 10 * 3.2998 * 208 / 300, delta=2)
+        self.assertAlmostEqual(round_, 0, delta=1)
+
+    @reg(84, "the player's depth jumps when his pose comes from the cache")
+    def test_REG_084_depth_with_the_cache(self):
+        m = Mesh(9, [(-1, (0, 0, 0))]).limb([(-2, -2, z, 0) for z in (-8, 0, 8)] + [(2, 2, z, 0) for z in (-8, 0, 8)],
+                                            [(0, 1, 2), (3, 4, 5), (0, 1, 3, 4)])
+        raw = dca([1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        out = packets(pm1(r"""
+int main() {
+    load();
+    static DcPlayer p; p.x = 160 << 8; p.y = 120 << 8;
+    CHECK(sr::pm1PlayerAttach(&p), "attach");
+    for (int i = 0; i < 3; i++) { sr::pm1PlayerDraw(&p, 0, 0); CHECK(s_gteCacheValid, "no cache"); }
+    dump();
+}
+""", m.pak(player_sections(raw)), asm=True))
+        n = len(out) // 3
+        self.assertEqual(n, 3)
+        self.assertEqual(out[:n], out[n:2 * n])
+        self.assertEqual(out[:n], out[2 * n:])
+
+
+class Bosses(unittest.TestCase):
+    @reg(75, "jitter: a model's scale leaves too few bits of rotation")
+    def test_REG_075_precision(self):
+        # turned models of every scale, from the camera's distance in the arenas: each corner within a pixel of exact maths
+        jobs = []
+        for shift in range(5, 15):
+            size = min(60, 32000 / (1 << shift))
+            zoom = 60 / size
+            v = [(x * size, y * size, z * size, 0) for x, y, z in ((-1, -1, 0), (1, -1, 0), (-1, 1, 0), (1, 1, .5))]
+            m = Mesh(shift, [(-1, (0, 0, 0))]).limb(v, [(0, 1, 2, 3)])
+            jobs.append((shift, m.pak(), struct.pack("<13d", zoom, *[c for p in v for c in p[:3]])))
+        boss(r"""
+static void model(const char *pak, const char *shape, int shift) {
+    load(pak);
+    s_camEye[2] = 260 << 12;
+    double V[4][3], zoom;
+    const std::vector<uint8_t> f = slurp(shape);
+    memcpy(&zoom, f.data(), 8); memcpy(V, f.data() + 8, 96);
+    double worst = 0;
+    for (int a = 0; a < 90; a++) {
+        gpuClear();
+        const double t = a * 0.0137, c = cos(t), s = sin(t);
+        const double R[9] = {c, s, 0, -s * c, c * c, s, s * s, -s * c, c};
+        for (int i = 0; i < 9; i++) g_m[0].rot.m[i] = (int)lrint(R[i] * 4096);
+        for (int i = 0; i < 3; i++) g_m[0].scale[i] = (int)lrint(zoom * 4096);
+        boss_model_pose(&g_m[0], nullptr);
+        CHECK(boss_model_draw(&g_m[0], 0) && g_list.size() == 1, "angle %d: not drawn", a);
+        const uint32_t *w = g_list[0]->w.data();
+        for (int k = 0; k < 4; k++) {
+            double p[3];
+            for (int i = 0; i < 3; i++) p[i] = zoom * (V[k][0] * R[i] + V[k][1] * R[3 + i] + V[k][2] * R[6 + i]);
+            const double z = 260 - p[2], x = 160 + 208 * p[0] / z, y = 120 - 208 * p[1] / z;
+            worst = std::max({worst, fabs(x - 0.5 - lo16(w[1 + k * 2])), fabs(y - 0.5 - (int16_t)(w[1 + k * 2] >> 16))});
+        }
+    }
+    CHECK(worst < 1.6, "scale %d: a corner is %.2f pixels away", shift, worst);
+}
+int main() {
+    char p[8], v[8];
+    for (int s = 5; s < 15; s++) { snprintf(p, 8, "p%d", s); snprintf(v, 8, "v%d", s); model(p, v, s); }
+}
+""", data={k: x for s, pak, shape in jobs for k, x in ((f"p{s}", pak), (f"v{s}", shape))})
+
+    @reg(78, "Egg Libra broken: a joint is read after another model has overwritten the table")
+    def test_REG_078_joints_of_two_models(self):
+        m = Mesh(9, [(-1, (1, 2, 3)), (0, (10, 0, 0))]).limb([(0, 0, 0, 0), (1, 0, 0, 0), (0, 1, 0, 1)], [(0, 1, 2)])
+        raw = dca([1], lambda f: [((5, 5, 5), ("q", [16384, 0, 0, 0]), (1, 1, 1)), ((-40, 9, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        boss(r"""
+int main() {
+    load();
+    const std::vector<uint8_t> d = slurp("d");
+    static BossAnimRes ar; static BossAnmObj an;
+    ar.bytes = (void *)d.data(); ar.loaded = 1; ar.count = 1;
+    an.res = &ar; g_m[1].anm[0] = &an;
+    dcm_mtx_t a, b, a2;
+    boss_model_pose(&g_m[0], nullptr); boss_model_joint_world(&g_m[0], 1, &a);
+    CHECK(boss_mtx_fx(&a, 3, 0) == 11 << 12, "joint of A at %d", boss_mtx_fx(&a, 3, 0));
+    boss_model_pose(&g_m[1], nullptr); boss_model_joint_world(&g_m[1], 1, &b);
+    CHECK(boss_mtx_fx(&b, 3, 0) == -35 << 12, "joint of B at %d", boss_mtx_fx(&b, 3, 0));
+    boss_model_pose(&g_m[0], nullptr);                  /* already posed and still: returns early */
+    boss_model_joint_world(&g_m[0], 1, &a2);
+    CHECK(!memcmp(&a, &a2, sizeof a), "joint of A after B was posed: %d for %d", boss_mtx_fx(&a2, 3, 0), boss_mtx_fx(&a, 3, 0));
+}
+""", m.pak(), data={"d": dani(raw, 1, False)})
+
+    def near(self, split):
+        # a floor from far in front to behind the camera
+        m = Mesh(6, [(-1, (0, 0, 0))]).limb([(-60, -20, -200, 0), (60, -20, -200, 0), (-60, -20, 200, 0), (60, -20, 200, 0)],
+                                            [(0, 1, 2, 3)])
+        return packets(boss(r"""
+int main() {
+    load();
+    g_boss_split_big = %d;
+    s_camEye[2] = 100 << 12;
+    boss_model_pose(&g_m[0], nullptr); boss_model_draw(&g_m[0], 0);
+    dump();
+}
+""" % split, m.pak()))
+
+    @known_failure(82, "whole faces dropped close to the camera")
+    def test_REG_082_near_plane(self):
+        self.assertTrue(self.near(0), "a floor that passes under the camera is not drawn at all")
+
+    @reg(83, "hands and feet through the body: too few depth steps in the transform scene")
+    def test_REG_083_depth_steps(self):
+        steps = func(text("ps1/render/cs3d_ps1.cpp"), "        while (s_depthFine < 7", ";\n")
+        out = boss(r"""
+int main() {
+    int s_depthFine = 0;
+    const int d = 60;                    /* the scene is about 25 units deep around a camera 60 away */
+    %s
+    for (int fine : {0, s_depthFine}) {
+        g_boss_depth_fine = fine;
+        int n = 0, last = -1;
+        for (int z = 48 * 8; z <= 73 * 8; z++) { const int o = modelOtz(z, 0); CHECK(o >= last, "order"); n += o != last; last = o; }
+        CHECK(last < 900, "in the sky's range: %%d", last);
+        printf("%%d ", n);
+    }
+}
+""" % steps)
+        coarse, fine = map(int, out.split())
+        self.assertLessEqual(coarse, 5)
+        self.assertGreaterEqual(fine, 100, "depth steps for the characters")
+
+
+if __name__ == "__main__":
+    unittest.main()
