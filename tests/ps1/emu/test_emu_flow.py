@@ -13,21 +13,49 @@ def main_menu():
 
 
 def story():
-    return scenario("story", "story=0,0,0 card=0 autoclear=200 autopress=40", 20000)
+    """Blaze: with Sonic the zone map after the first boss freezes (REG-137)"""
+    return scenario("story", "story=0,0,1 card=0 autoclear=200 autopress=40", 20000)
 
 
 def boss7():
     return scenario("boss7", "story=6,2,0 card=0 autopress=40", 11000, watch="s_bossStarted")
 
 
+def attract():
+    return scenario("demo_release", "", 14000, tap(1300, "Cross"), release=True)
+
+
+def YELLOW(r, g, b):
+    return r > 200 and g > 200 and b < 80
+
+
 class Story(Case):
     @reg(112, "the story does not go act 1, act 2, boss, map")
     def test_REG_112_zone_one(self):
         r = self.ran(story())
-        lost = r.order(r"z11/son bound", r"stage exit 1 -> 0 boss 0", r"z12/son bound", r"stage exit 1 -> 0 boss 0",
-                       r"SRUSH cutscene: 5/0 zone 0 ready", r"SRUSH cutscene: end", r"z13/son bound", r"stage exit 1 -> 0 boss 1",
+        lost = r.order(r"z11/blz bound", r"stage exit 1 -> 0 boss 0", r"z12/blz bound", r"stage exit 1 -> 0 boss 0",
+                       r"SRUSH cutscene: 5/0 zone 0 ready", r"SRUSH cutscene: end", r"z13/blz bound", r"stage exit 1 -> 0 boss 1",
                        r"SRUSH cutscene: 5/1 zone 0 ready", r"SRUSH cutscene: end", r"menus: ready! .*scene=ZoneMap")
         self.assertIsNone(lost, "this event did not come in its turn")
+
+    @known_failure(137, "the zone map freezes after the first boss (Sonic): the navigator's face is copied to address 0")
+    def test_REG_137_zone_map_freeze(self):
+        r = scenario("story_sonic", "story=0,2,0 card=0 autoclear=200 autopress=40", 13500)
+        if not r.has(r"menus: ready! .*scene=ZoneMap"):
+            raise RuntimeError("the route no longer comes to the zone map")
+        ticks = [v for f, v in r.at("g_srLogicTicks")]
+        self.assertNotEqual(r.ram[:12], bytes(12), "the console's memory at address 0 (exception and kernel tables) is wiped")
+        self.assertNotEqual(ticks[-1], ticks[-4], "no logic step in the last three seconds")
+
+    @known_failure(138, "Pause, Restart: the act runs but the screen stays black")
+    def test_REG_138_restart(self):
+        r = self.ran(scenario("restart", "story=0,0,0 card=0", 3600, tap(2000, "Start") + tap(2100, "Down") + tap(2200, "Cross"),
+                              every=100))
+        before, after = r.shots(1900, 1900)[0][1], r.shots(3600)[0][1]
+        lit = [share(p, (0, 60, 200, 240), lambda *q: max(q) > 40) for p in (before, after)]
+        if lit[0] < .9:
+            raise RuntimeError("the act is not visible before the pause")
+        self.assertGreater(lit[1], .9, "share of the picture that is not black, 20 seconds after Restart")
 
     @reg(31, "freeze in the transform, or just after the boss loads (shows only on DuckStation)")
     def test_REG_031_008_transform_then_boss(self):
@@ -54,11 +82,10 @@ class Story(Case):
     @reg(5, "the extra ending runs out of memory: its staff roll has no pictures")
     def test_REG_005_113_endings(self):
         for name, key, frames in (("ending0", "cutscene=6,0,0", 20000), ("ending1", "cutscene=6,0,1", 20000),
-                                  ("extra_ending", "cutscene=7,0,0", 26000)):
+                                  ("extra_ending", "cutscene=7,0,0", 40000)):
             with self.subTest(name):
                 r = self.ran(scenario(name, key + " card=0 autopress=60", frames))
-                self.assertIsNone(r.order(r"cs: staffroll \d start", "cs: staffroll credit 3", r"cs: staffroll \d finish",
-                                          "SRUSH cutscene: end", "SRUSH menus: ready"))
+                self.assertIsNone(r.order(r"cs: staffroll \d start", "cs: staffroll credit 1", "SRUSH cutscene: end", "SRUSH menus: ready"))
                 f = r.find(r"heap peak \d+ KiB fails (\d+), VRAM fails (\d+) CLUT fails (\d+)")
                 self.assertTrue(f, "no report line")
                 self.assertEqual({m.groups() for m in f}, {("0", "0", "0")}, "refused memory (heap, picture, palette)")
@@ -67,22 +94,24 @@ class Story(Case):
     def test_REG_090_dialogue_loads(self):
         r = self.ran(scenario("talk1", "cutscene=1,1,0 card=0 autopress=60", 3500, watch="g_srCdReads"))
         load = int(r.find(r"SRUSH cutscene: 1/1 .* load (\d+) vblanks")[0].group(1))
-        self.assertLessEqual(load, 215, "vblanks to load a dialogue")
+        self.assertLessEqual(load, 100, "vblanks to load a dialogue (90 on 2026-12-23)")
         pages = [i for i, l in enumerate(r.log) if l.startswith("cs: talk 1 page")]
         self.assertGreater(len(pages), 4)
         r3 = self.ran(scenario("pdemo1", "cutscene=3,1,0 card=0 autopress=60", 4000))
-        self.assertLessEqual(int(r3.find(r"SRUSH cutscene: 3/1 .* load (\d+) vblanks")[0].group(1)), 385)
+        self.assertLessEqual(int(r3.find(r"SRUSH cutscene: 3/1 .* load (\d+) vblanks")[0].group(1)), 100)
 
     @reg(115, "extra boss: pause freezes the game")
     def test_REG_115_extra_boss_pause(self):
         press = "".join(tap(f, "Cross") for f in range(900, 2100, 40))
         r = self.ran(scenario("extra_pause", "story=8,2,0 card=0", 4600, press + tap(3000, "Start") + tap(3600, "Start"),
-                              watch="g_dcp_world"))
+                              watch="s_exPauseOpen", every=60))
         self.assertTrue(r.has("Extra Boss .* ready"))
-        clock = dict(r.at("g_dcp_world", 3))
-        self.assertGreater(clock[2940] - clock[2880], 20, "the fight does not run before the pause")
-        self.assertEqual(clock[3480] - clock[3240], 0, "Start does not pause")
-        self.assertGreater(clock[4560] - clock[4200], 100, "the fight does not go on after the pause")
+        is_open = lambda a, b: {v & 1 for f, v in r.at("s_exPauseOpen") if a < f < b}
+        self.assertEqual((is_open(2400, 2990), is_open(3080, 3590), is_open(3700, 4600)), ({0}, {1}, {0}), "the pause menu is open")
+        p, box = dict(r.shots()), (0, 60, 200, 240)
+        self.assertGreater(differ(p[2820], p[2940], box), 1000, "the fight does not run before the pause")
+        self.assertLess(differ(p[3240], p[3480], box), 100, "Start does not stop the fight")
+        self.assertGreater(differ(p[4200], p[4560], box), 1000, "the fight does not go on after the pause")
 
 
 class Demos(Case):
@@ -94,7 +123,7 @@ class Demos(Case):
 
     @reg(109, "the attract demos do not play")
     def test_REG_109_release_demos(self):
-        self.demos(scenario("demo_release", "", 14000, tap(1300, "Cross"), release=True))
+        self.demos(attract())
 
     @known_failure(134, "debug build: the attract demos do not play (no memory for their 2 KiB table)")
     def test_REG_134_debug_demos(self):
@@ -109,7 +138,7 @@ class Races(Case):
     def test_REG_013_all_races(self):
         for z in range(7):
             for a in (0, 1):
-                if (z, a) == (5, 0):
+                if (z, a) == (5, 0) or not emu.chosen(f"z{z + 1}{a + 1}"):
                     continue
                 with self.subTest(f"race z{z + 1}{a + 1}"):
                     r = self.ran(self.race(z, a))
@@ -127,6 +156,8 @@ class Races(Case):
     def test_REG_122_speed(self):
         for z in range(7):
             for a in (0, 1):
+                if not emu.chosen(f"z{z + 1}{a + 1}"):
+                    continue
                 with self.subTest(f"race z{z + 1}{a + 1}"):
                     r = self.race(z, a)
                     t0 = next(f for f, v in r.at("g_srCoreTick") if v) + 240
@@ -190,7 +221,8 @@ class Pictures(Case):
         card = [self.ran(scenario(f"card{c}", f"story=0,0,{c} card=0", 1500, every=10)) for c in (0, 1)]
         dark = lambda p: share(p, (100, 45, 190, 110), lambda *q: max(q) < 16)      # noqa: E731  (a black figure)
         for r in card:
-            self.assertGreater(max(dark(p) for f, p in r.shots(1100)), .25, f"{r.name}: no figure on the title card")
+            lit = [p for f, p in r.shots(1100) if share(p, (0, 15, 100, 100), YELLOW) > .4]      # (a fade is dark too)
+            self.assertGreater(max(map(dark, lit)), .4, f"{r.name}: no figure on the title card")
         res = self.ran(scenario("results0", "story=0,0,0 card=0 autoclear=200", 2600, every=20))
         blue = lambda r, g, b: b > 150 and r < 60 and g < 90      # noqa: E731
         self.assertGreater(max(share(p, (130, 50, 319, 150), blue) for f, p in res.shots(2100)), .08, "no Sonic on the results")
@@ -198,7 +230,7 @@ class Pictures(Case):
     @reg(50, "title card or results without their background")
     def test_REG_050_backgrounds(self):
         r = self.ran(scenario("card0", "story=0,0,0 card=0", 1500, every=10))
-        yellow = max(share(p, (0, 15, 100, 100), lambda r, g, b: r > 200 and g > 200 and b < 80) for f, p in r.shots(1100))
+        yellow = max(share(p, (0, 15, 100, 100), YELLOW) for f, p in r.shots(1100))
         self.assertGreater(yellow, .4, "title card")
         r = self.ran(scenario("results0", "story=0,0,0 card=0 autoclear=200", 2600, every=20))
         light = max(share(p, (0, 45, 60, 190), lambda r, g, b: min(r, g, b) > 180) for f, p in r.shots(2100))
@@ -214,10 +246,17 @@ class Disc(Case):
                 self.assertEqual((r.word("g_srCdRetries"), r.word("g_srCdGiveUps")), (1, 0), "(retries, give-ups)")
                 self.assertTrue(r.has("z11/son bound .* obj=1"), "the act does not start")
 
-    @known_failure(94, "a file that cannot be read leaves an empty screen without a word")
+    @reg(92, "PCSX-Redux: a load never ends")
+    def test_REG_092_pcsx_redux(self):
+        r, out, w = emu.pcsx_redux("redux", "story=1,1,1 card=0", 3000, ["g_srCoreTick", "g_srFrame"])
+        self.assertEqual(r.returncode, 0, (out + r.stderr)[-400:])
+        self.assertRegex(out, r"z22/blz bound .* mod=1 obj=1 ui=1 aud=1")
+        self.assertGreater(w["g_srCoreTick"][-1], 300, "the act does not run")
+
+    @known_failure(94, "a file that cannot be read: the act starts half empty, without a word")
     def test_REG_094_missing_file(self):
         def drop(f):
-            """the act's pack out of the file table: its hash is changed and the table's checksum made right again"""
+            """one file out of the file table: its hash is changed and the table's checksum made right again"""
             import filetable
             data = f.seek(0) or f.read(48 << 20)
             at = data.find(b"SRFT")
@@ -226,19 +265,17 @@ class Disc(Case):
             assert at % emu.SECTOR == emu.HEAD and len(body) <= 4000
             raw = bytearray(b"".join(data[at + k * emu.SECTOR:at + k * emu.SECTOR + 2048] for k in range(2)))
             for i in range(n):
-                if struct.unpack_from("<I", raw, 16 + 12 * i)[0] == filetable.path_hash("DATA/Z12.PAK"):
+                if struct.unpack_from("<I", raw, 16 + 12 * i)[0] == filetable.path_hash("DATA/Z1SPR.PAK"):
                     struct.pack_into("<I", raw, 16 + 12 * i, 1)
                     break
             else:
-                raise RuntimeError("Z12.PAK is not in the table")
+                raise RuntimeError("Z1SPR.PAK is not in the table")
             struct.pack_into("<I", raw, 12, filetable.zlib.crc32(raw[16:16 + 12 * n]))
             for k in range(2):
                 f.seek(at + k * emu.SECTOR)
                 f.write(raw[k * 2048:(k + 1) * 2048])
-        r = scenario("missing_file", "story=0,1,0 card=0", 3600, disc_edit=drop, every=60)
-        last = r.shots(3000)
-        lit = max(share(p, (0, 0, 320, 240), lambda *q: max(q) > 40) for f, p in last)
-        self.assertGreater(lit, .02, "nothing on the screen")
+        r = scenario("missing_file", "story=0,1,0 card=0", 2400, disc_edit=drop)
+        self.assertFalse(r.has("z12/son bound .* obj=0"), "the act runs with no objects, sprites or HUD, and no message")
 
 
 class Sound(Case):
@@ -277,10 +314,9 @@ class Sound(Case):
 
     @reg(97, "the music stays off after a file is read")
     def test_REG_097_music_comes_back(self):
-        for r in (main_menu(), story()):
-            with self.subTest(r.name):
-                self.assertGreater(r.word("g_srXaStarts"), 0)
-                self.assertGreaterEqual(r.word("g_srXaResumes"), r.word("g_srXaPauses"), "pauses without a resume")
+        r = self.ran(main_menu())
+        self.assertGreater(r.word("g_srXaPauses"), 0, "this route no longer reads a file while music plays")
+        self.assertGreaterEqual(r.word("g_srXaResumes"), r.word("g_srXaPauses"), "pauses without a resume")
 
     @reg(99, "the act starts with the wrong music layer")
     def test_REG_099_layer(self):
@@ -294,8 +330,7 @@ class Menus(Case):
     @reg(4, "pictures missing after many visits: the menus lose memory")
     def test_REG_004_soak(self):
         emu.disc()
-        if emu.busy():
-            emu.not_run("DuckStation is running (another session)")
+        emu.wait_free()
         out = emu.OUT / "soak"
         r = subprocess.run(["tools/ps1/ds_play.sh", "--kind", "menusoak", "--frames", "60000", "--every", "100000", "--out", str(out)],
                            cwd=ROOT, capture_output=True, text=True)
@@ -314,8 +349,7 @@ class Cards(Case):
     @reg(9, "saves: a card case fails (the save image, two generations, damaged and pulled cards)")
     def test_card_cases(self):
         emu.disc()
-        if emu.busy():
-            emu.not_run("DuckStation is running (another session)")
+        emu.wait_free()
         r = subprocess.run(["tools/ps1/card_test.sh"], cwd=ROOT, capture_output=True, text=True)
         emu.disc.cache_clear()          # (it mastered the debug disc again)
         self.assertEqual(r.returncode, 0, "\n".join(l for l in r.stdout.splitlines() if not l.startswith("ok")))

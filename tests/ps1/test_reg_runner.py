@@ -55,7 +55,7 @@ class Runner(unittest.TestCase):
     @reg(127, ON_OLD)
     def test_REG_127_a_busy_emulator_is_not_a_pass(self):
         with mock.patch.object(emulib, "disc", lambda: (self.out, 0)), mock.patch.object(emulib, "busy", lambda: "DuckStation"), \
-                mock.patch.dict("os.environ", REGRESS_STRICT=""):
+                mock.patch.dict("os.environ", REGRESS_STRICT="", REGRESS_WAIT="0"):
             with self.assertRaisesRegex(unittest.SkipTest, "NOT RUN: DuckStation"):
                 emulib.scenario.__wrapped__("two", "", 60)
 

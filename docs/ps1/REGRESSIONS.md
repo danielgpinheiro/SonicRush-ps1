@@ -1,10 +1,10 @@
 # Sonic Rush PS1 — Regression list
 
-Status: active (phase 1: the bug history; no test was written for it yet)
+Status: active
 Scope: sonic-rush
 
 Every distinct problem found while building this port, with its evidence and the check that should catch it if it
-returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it cites are in `docs/ps1/review-2026-12.md`.
+returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were found by the tests themselves. IDs are never reused. The RV rows it cites are in `docs/ps1/review-2026-12.md`.
 
 ## How to read it
 
@@ -55,6 +55,8 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | REG-012 | All bosses failed to start | The boss got the raw file instead of its header, and the packs lacked `COLW` | `d1736d8a` (`ps1/game/core.cpp`, stage converter) | AG 12-07 | DS | fixed | high | L2: every stage pack has the sections its loader needs; L4: boss sweep |
 | REG-013 | A battle in zone 1 or 6 without room for objects or the rival's path | A race needs more memory than an act | `edf8e365` (`ps1/game/vs_ps1.cpp`) | CC 12-22; p17 report | DS | fixed | high | L4: Vs CPU start on all 14 acts, `obj=1`, no refusal |
 | REG-014 | A race or act leaves only 30–185 KiB | No real reserve was ever found | — | RV-13; p17 report | DS | open | high | L4: smallest free memory per scene against a baseline |
+| REG-136 | Debug build: a battle on Altitude Limit 1 has no room for the rival's path (`no room for Z61_0.RTP`); the computer drives by sight | The debug build's code leaves less memory (as REG-013) | — | the emulator test, 2026-12-23 | DS, debug disc; not seen in the release, which has no switch to start a race directly | open | medium | x |
+| REG-137 | **Story mode of Sonic: the zone map freezes with a white screen after the first boss** (also after the second). Blaze is not affected | `w->face.idx = calloc(...)` in `dreamcast/game/menus/mn_navi.c` gets no memory and is not checked: the navigator's face (about 10 KB) is written to address 0, over the BIOS tables. Blaze's face file never fits, so it stops earlier (REG-054) | — | the emulator test, 2026-12-23; the same in the release disc with a saved game | DS, debug and release | open | high | x |
 
 ### Video memory, texture edges, colours
 
@@ -80,7 +82,8 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | ID | Symptom | Root cause | Fix | Evidence | Environment | Status | Confidence | Check |
 |---|---|---|---|---|---|---|---|---|
 | REG-029 | Missing ground, black second view, lost backgrounds, invisible dialogue | The drawing list was full and the rest was dropped without a word | `d1736d8a`, `bff0f87a`, `edf8e365`, `326c61c4` (larger lists, drawing order; `ps1/gpu_chain.cpp` and its callers) | RV-84; AG 12-07; CC 12-09, 12-22 | DS | fixed then returned (4 times) | high | L4: overflow counter is 0 in every scene |
-| REG-030 | The final boss drops pieces (153 with Blaze, 2 with Sonic in 600 ticks) | Its 7,424-word list is too small | — | RV-80 | DS | open | high | L4: known failure, overflow counter on the final boss |
+| REG-030 | The final boss drops pieces (153 with Blaze, 2 with Sonic in 600 ticks); Water Palace's boss with Blaze too (1,088 in 6,000 frames) | The 7,424-word list is too small for these scenes | — | RV-80; the emulator test, 2026-12-23 | DS | open | high | L4: known failure, overflow counter on the final boss |
+| REG-135 | Water Palace's boss with Blaze: the upper part of the sky is black for moments (about a third of the pictures) | The same full list as REG-030: the sky's faces are dropped | — | the emulator test, 2026-12-23 | DS | open | high | x |
 | REG-031 | Freeze in the transform or just after a boss loads | The list arena was switched in the middle of a frame; the GPU was still reading the old one | `6be80ea4` (`chainBegin()` after every switch) | RV-70 | DS only, PX hides it | fixed | high | L4 on DS only: `story=6,2,0`, no `GPU stall`, reaches the boss |
 | REG-032 | Menus: blank pictures and half speed; possible freezes | psyqo's upload shares the GPU port with the port's own DMA | `9dc2d8f4` (direct upload), `6be80ea4` (`sr::gpuUploadVram`) | AG 12-07; RV-71 | DS, PX | fixed then returned | high | L1: no direct `uploadToVRAM` outside the listed boot files |
 | REG-033 | Test hung while loading video memory | GPUSTAT bit 26 is no wait inside an upload | `58099a67` | p04 report | DS only | fixed | high | L1: no wait on bit 26 in upload loops |
@@ -93,7 +96,7 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | ID | Symptom | Root cause | Fix | Evidence | Environment | Status | Confidence | Check |
 |---|---|---|---|---|---|---|---|---|
 | REG-037 | A green band at the top of act 1 | The view is 240 lines, the DS's 192; the extra rows wrapped to the bottom of the backdrop | `4d5b4db2` (`ps1/render/stage.cpp` `drawBg`) | RV-89; user 2026-12-22 (R5) | DS, PX | fixed | high | L3: backdrop row for every screen line and camera height, zones 1–7 |
-| REG-038 | A seam at x = 256 in the backdrops of zones 2 and 7 | The backdrop is 256 wide, the screen 320 | — | RV-81 | DS | open | high | L3: known failure on the same row / column function |
+| REG-038 | A seam at x = 256 in the backdrops of zones 2 and 7, a weak one in zone 5 | The backdrop is 256 wide, the screen 320 | — | RV-81 | DS | open | high | L3: known failure on the same row / column function |
 | REG-039 | HUD cut off or too close to the top and bottom | Margins of 0, then 12 lines | `216fc378` (`bossex_ps1.cpp`), `8746ed52` (`ps1/game/core.cpp`: 20 lines) | user 2026-12-07 and 2026-12-22 (R11); RV-97 | DS, PX | fixed then returned | high | has `test_hud_margin` |
 | REG-040 | Camera shakes up and down in the act intro | The 4-byte size header of a map section was read as data (`LAYA` / `LAYB` first, `SPLT` later); camera and title card also ran in the wrong order | `03b5ba1e`, `0ea9291c` (`ps1/game/core.cpp`) | user 2026-12-02; AG 12-01, 12-02 | DS | fixed then returned | high | L2: every reader of a section with a header starts at +4; L4: camera height constant in the intro |
 | REG-041 | Falls through the floor of Leaf Storm | Collision tables not remapped to the converted tiles, and the header above | `03b5ba1e` (`rushconv/stage.py`, `ps1/game/core.cpp`) | AG 12-01 | DS | fixed | high | has `test_probe.py` |
@@ -160,7 +163,7 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | REG-091 | About 8 s before the logo; 5–9 s between title, menu and act | Many small blocking reads | — | RV-12, RV-36 | DS | open | high | L4: load times against a baseline, so they cannot grow |
 | REG-092 | A big second read never finished | unknown; seen after a large upload | avoided in `d581ecb7` with a single file | p05 report | PX only | unclear | low | L4 on PX: boot to an act on the full disc |
 | REG-093 | The game missed files past the table's limit; the console BIOS may not find the boot file | File table capped at 96, later 192; root directory over one sector | `9dc2d8f4`, `bff0f87a` (`cdread.cpp`, `mkdisc.sh`) | p14 report; CC 12-09 | DS | fixed then returned | high | L1: file count below the cap; root directory in one sector |
-| REG-094 | A failed load leaves an empty screen | No error screen | — | RV-11 | code review | open | high | L4: known failure with a missing file |
+| REG-094 | A file that cannot be read gives no message. No act pack: back to the act select. No zone sprites: the act runs without objects and HUD. No menus overlay: a wrong scene starts | No error screen; most callers go on | — | RV-11; seen in the emulator with each file removed, 2026-12-23 | DS | open | high | L4: known failure with a missing file |
 
 ### Audio
 
@@ -177,6 +180,7 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | REG-103 | Two banks could overlap in Battle Play | A second bank had a fixed address | `326c61c4` | RV-64 | code review | fixed | high | L2: sound memory map without overlap, every bank under its cap |
 | REG-104 | Effects late or lost in 30 fps scenes | The sequencer moves a fixed step per update | — | RV-63 | code review | open | medium | L4: starts and stops against the host for a boss |
 | REG-105 | Low notes up to 17 cents off; restart of a jingle can be lost; a missing bank is silent | Loop size; stop and start in one sample; result ignored | — | RV-65, RV-67, RV-68 | code review | open | medium | L3: note pitch; L4: `no bank` line |
+| REG-139 | **Blaze's music in the acts with two layers: upside down in Dead Line a boss's music plays; in Water Palace nothing changes under water, and out of the water another track can start** | Blaze's music starts on layer 1, whose track is already on channel 1. `audio_music_play_layers` takes that as the base channel, so layer 1 becomes channel 2, which holds other music (`z3es__SEQ_boss`) | — | the emulator test, 2026-12-23 (channel 2 for 1,000 frames in `z72`); the channels in `MUSIC.TBL`. Not listened to | DS | open | high | x |
 
 ### Game flow and logic
 
@@ -196,6 +200,8 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | REG-117 | Different results on Mac and MIPS: shifts, float rounding, an out-of-range read | Undefined shifts; truncated floats; a DS table read past its end | `f7e4bce3`, `2ff3494c` | p01 report; CC 12-22 | host | fixed | high | has `host_tests.sh --san`, `mathcheck.c`, `twin_run.sh` |
 | REG-118 | Horizontal lines in the slides before the title | A picture cut on both sides was scaled the second time | `4d5b4db2` (`mn_titledemo.c`, `ovl2d.hh`) | RV-90; user 2026-12-22 (R3) | DS, PX | fixed | high | has `test_menu_quads.py` |
 | REG-132 | Boss 7 without its one-shot effects (boost, fire, smoke); Water Palace's boss without its water spray | The hooks `fx3d` and `water_fx` are set by the Dreamcast's `main.c` and never by the PS1 layer | — | found while writing the tests, 2026-12-23 | code review | open | high | L1: known failure, hooks set |
+| REG-138 | **Pause, Restart: the act runs again but the screen stays black** | The Dreamcast's `main.c` loads the stage again; the PS1's `core.cpp` only calls `ui_stage_restart()`, so the black cover of the pause menu is drawn for ever | — | the emulator test, 2026-12-23, zones 1 and 3 | DS, debug and release | open | high | x |
+| REG-134 | Debug and test discs: the attract demos never start (`demotab.bin missing`) | The 2,048 bytes for the table do not fit the debug build's resident heap (1,524 B left). The release plays them | — | the emulator test, 2026-12-23 | DS, debug disc | open | high | x |
 
 ### Speed
 

@@ -30,7 +30,7 @@ def reg(n, symptom):
                 return f(self, *a, **k)
             except AssertionError as e:
                 raise AssertionError(f"REG-{n:03d} failed: {symptom}: {e}") from None
-        run.reg = n
+        run.reg, run.symptom = n, symptom
         return run
     return deco
 

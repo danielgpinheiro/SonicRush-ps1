@@ -8,6 +8,7 @@ is counted in emulated frames, so a run always gives the same result. After it t
 The disc is built once with a padded SRDEBUG.TXT; each scenario runs on a copy-on-write clone with that one sector
 replaced. A run is used by several tests, and is made only once."""
 import array
+import contextlib
 import functools
 import json
 import os
@@ -16,6 +17,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import unittest
 import wave
 from pathlib import Path
@@ -53,6 +55,15 @@ def busy():
         if subprocess.run(["pgrep", "-x", name], capture_output=True).returncode == 0:
             return name
     return None
+
+
+def wait_free():
+    """One emulator at a time on this computer: wait for another session's run (REGRESS_WAIT seconds, 1,200 by default)"""
+    end = time.monotonic() + float(os.environ.get("REGRESS_WAIT", "1200"))
+    while busy():
+        if time.monotonic() >= end:
+            not_run(f"{busy() or 'the emulator'} is running (another session)")
+        time.sleep(5)
 
 
 def tools():
@@ -200,7 +211,7 @@ def address(name, elf=DEBUG / "srush.elf"):
 
 ALWAYS = ["g_srFrame", "g_srChainOverflows", "g_srBlockMisses", "g_srPerf", "g_srCoreX", "g_srCoreY", "g_srCoreTick",
           "g_srArena", "g_srCdSectors", "g_srXaTrack", "g_srXaChannel", "g_srXaPauses", "g_srXaResumes", "g_srXaStarts",
-          "g_srSndZoneLoaded", "g_srHeapSpillFails", "g_srCdVblanks", "g_srCdReads"]
+          "g_srSndZoneLoaded", "g_srHeapSpillFails", "g_srCdVblanks", "g_srCdReads", "g_srLogicTicks"]
 
 
 @functools.lru_cache(None)
@@ -211,9 +222,7 @@ def scenario(name, debug, frames, inputs="", watch="", card="", every=0, audio=F
     elf = (RELEASE if release else DEBUG) / "srush.elf"
     img, at = (release_disc(), 0) if release else disc()
     assert not (release and (debug or disc_edit)), "the release disc takes no SRDEBUG keys"
-    host = busy()
-    if host:
-        not_run(f"{host} is running (another session)")
+    wait_free()
     text = "\n".join(debug.split()).encode() + b"\n"
     assert len(text) <= PAD, "SRDEBUG text too long"
     folder = OUT / name
@@ -258,20 +267,53 @@ def scenario(name, debug, frames, inputs="", watch="", card="", every=0, audio=F
     return r
 
 
+def pcsx_redux(name, debug, frames, watch):
+    """The same disc on PCSX-Redux (no window): {global: [values, every 60 frames]}, for bugs seen only there"""
+    img, at = disc()
+    if subprocess.run(["pgrep", "-x", "PCSX-Redux"], capture_output=True).returncode == 0:
+        not_run("PCSX-Redux is running (another session)")
+    text = "\n".join(debug.split()).encode() + b"\n"
+    with open(img, "r+b") as f:
+        f.seek(at)
+        f.write(text + b"#" * (PAD - len(text)))
+    r = subprocess.run(["tools/ps1/headless.sh", "--no-build", "--kind", "playmenudbg", "--cue", OUT / "game.cue", "--frames",
+                        str(frames), "--watch", ",".join(watch), "--out", OUT / name, "--timeout", "400"], cwd=ROOT,
+                       capture_output=True, text=True)
+    out = r.stdout + "".join(p.read_text(errors="replace") for p in sorted((OUT / name).glob("*.log")))
+    if r.returncode in (2, 3) and "no emulator" in r.stderr:
+        not_run("PCSX-Redux is not installed")
+    return r, out, {w: [int(v, 0) for v in re.findall(rf"\b{w}=(0x[0-9a-fA-F]+|\d+)", out)] for w in watch}
+
+
+def chosen(scene):
+    """REGRESS_SCENES (a pattern) limits the tests that visit every scene. For prove.py: a run with it proves no fix"""
+    return re.search(os.environ.get("REGRESS_SCENES", ""), scene) is not None
+
+
 def tap(frame, button, hold=6):
     return f"{frame}:{button}:1 {frame + hold}:{button}:0 "
 
 
 class Case(unittest.TestCase):
+    @contextlib.contextmanager
+    def subTest(self, name):
+        """a part of a test that fails on its own: its message needs the entry's ID too"""
+        test = getattr(self, self._testMethodName)
+        with super().subTest(name):
+            try:
+                yield
+            except AssertionError as e:
+                raise AssertionError(f"REG-{test.reg:03d} failed: {getattr(test, 'symptom', '')}: {e}") from None
+
     def ran(self, r):
         """the run came to its end: no freeze, no crash, no refused memory, no lost packet line"""
         self.assertEqual(r.code, 0, f"{r.name}: the emulator run did not end ({'stopped by the time limit: a freeze' if r.code == 124 else r.code})")
         self.assertTrue(r.ram, f"{r.name}: no memory image")
-        bad = [l for l in r.log if BAD.search(l)]
+        bad = [l for l in r.log if BAD.search(l) and "navi/faces_" not in l]     # (the navigator's face: REG-054, open)
         self.assertFalse(bad, f"{r.name}: {bad[:3]}")
         self.assertTrue(r.has("SRUSH boot: pass 0000007f fail 00000000"), f"{r.name}: the boot checks did not all pass")
-        f = r.at("g_srFrame")
-        self.assertGreater(f[-1][1], f[-4][1], f"{r.name}: no new picture in the last three seconds (freeze), last line: {r.log[-1]}")
+        alive = any(r.at(n)[-1][1] != r.at(n)[-4][1] for n in ("g_srLogicTicks", "g_srCdSectors"))
+        self.assertTrue(alive, f"{r.name}: freeze: no logic step and no CD read in the last three seconds, last line: {r.log[-1]}")
         return r
 
 

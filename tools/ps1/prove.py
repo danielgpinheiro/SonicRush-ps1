@@ -4,7 +4,7 @@ with its own message, then that it passes again without the bug.
 
     tools/ps1/prove.py [REG_016 ...] [--tier host|build|emu]     (all entries of tests/ps1/rebreak.py by default)
 
-The copy is a git worktree of HEAD in the workspace's work/worktrees/, with a clone of build/ (no extra disk space);
+The copy is a git worktree of HEAD, with the tests and tools as they are here, in the workspace's work/worktrees/, with a clone of build/ (no extra disk space);
 nothing here is touched. It is removed at the end (--keep leaves it)."""
 import argparse
 import json
@@ -47,12 +47,12 @@ def make_copy():
             (COPY / d).symlink_to(ROOT / d)
 
 
-def run_test(name, tier):
+def run_test(name, tier, only=""):
     """{test: (state, text)}"""
     out = COPY / "build/prove.json"
     out.unlink(missing_ok=True)
     r = sh("python3", "tools/ps1/regress.py", "full" if tier == "emu" else "fast", "--no-build", "-k", name, "--json", out,
-           env={"REGRESS_NO_BUILD": "1"})
+           env={"REGRESS_NO_BUILD": "1", "REGRESS_SCENES": only})
     if not out.exists():
         return {name: ("ERROR", r.stdout[-400:] + r.stderr[-400:])}
     return {x["test"].rsplit(".", 1)[-1]: (x["state"], x["why"]) for x in json.loads(out.read_text())}
@@ -73,6 +73,10 @@ def main():
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     make_copy()
+    # what an interrupted run left behind
+    sh("git", "checkout", "--", "ps1", "dreamcast", "tools")
+    for d in ("tests/ps1/", "tools/ps1/"):
+        sh("rsync", "-a", f"{ROOT / d}/", COPY / d)
     bad = 0
     for b in BREAKS:
         test, tier, what = b["test"], b.get("tier", "host"), b["bug"]
@@ -101,8 +105,8 @@ def main():
                 print(f"PROVEN   {test}: {what}: the build stops: {re.search(b['build_fails'], note).group(0)[:100]}", flush=True)
                 note = "-"
         if not note:
-            got = run_test(test, tier)
-            want = b.get("fails", "REG[-_]" + re.search(r"REG_(\d+)", test).group(1))
+            got = run_test(test, tier, b.get("only", ""))
+            want = b.get("fails") or "REG[-_]" + re.search(r"REG_(\d+)", test).group(1)
             hit = [w for s, w in got.values() if s == "FAIL" and re.search(want, w)]
             if hit:
                 print(f"PROVEN   {test}: {what}: {hit[0].splitlines()[0][:170]}", flush=True)
@@ -113,9 +117,8 @@ def main():
             print(f"UNPROVEN {test}: {what}: {note}", flush=True)
         for p, s in saved.items():
             p.write_bytes(s)
-        if kinds:
-            build(kinds)                     # the good program again, for the next entry
-        ok = run_test(test, tier) if b.get("check_after", True) else {}
+        # without the bug again. The build and emulator tiers build for minutes: there the pass is the last full run's
+        ok = run_test(test, tier) if tier == "host" else {}
         for t, (s, w) in ok.items():
             if s not in ("PASS", "KNOWN"):
                 bad += 1

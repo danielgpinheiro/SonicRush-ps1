@@ -117,8 +117,13 @@ def main():
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--json", default="")
+    ap.add_argument("--list", action="store_true", help="only list the tests: tier, name")
     ap.add_argument("-v", action="store_true", help="also list the tests that pass")
     a = ap.parse_args()
+    if a.list:
+        for tier, folder, pat in (("fast", T, "test_*.py"), ("full", T / "emu", "test_emu_*.py")):
+            print("\n".join(f"{tier} {i}" for i in names(folder, pat) if a.k in i and tier in (a.tier, "fast")))
+        return 0
     t0 = time.monotonic()
     if a.strict:
         os.environ["REGRESS_STRICT"] = "1"

@@ -1,6 +1,6 @@
 {
  "reasons": [
-  "first measurement, 05a96f95"
+  "first measurement, 2026-12-23, playmenudbg of 7e2273da"
  ],
  "scenes": {
   "menus": {
@@ -78,7 +78,7 @@
   },
   "z12/blz": {
    "block_misses": 0,
-   "cd_vblanks": 830,
+   "cd_vblanks": 829,
    "free_kib": 73,
    "pictures_a_second": 56.1,
    "power_on_to_act_frames": 1300

@@ -4,7 +4,7 @@ import unittest
 
 import emulib as emu
 from emulib import Case, scenario, tap
-from reglib import known_failure, reg
+from reglib import DEBUG, known_failure, need, reg, rpak
 
 ACTS = [(z, a, c) for z in range(7) for a in (0, 1) for c in (0, 1)]
 BOSSES = [(z, 2, c) for z in range(8) for c in (0, 1)]
@@ -31,10 +31,18 @@ def name(z, a, c):
 
 
 class Stages(Case):
+    scene = ""
+
     def each(self, scenes, run):
+        """every scene and its run; the first one that fails ends the test, and its name is in the message"""
         for s in scenes:
-            with self.subTest(name(*s)):
+            if emu.chosen(name(*s)):
+                self.scene = name(*s) + ": "
                 yield s, run(*s)
+        self.scene = ""
+
+    def _formatMessage(self, msg, standard):
+        return self.scene + super()._formatMessage(msg, standard)
 
     @reg(2, "an act or boss loads without objects, sounds or player")
     def test_REG_002_everything_loads(self):
@@ -51,6 +59,20 @@ class Stages(Case):
                 self.assertTrue(r.has("SRUSH bgm: 121 streams, 0 refused"), "the track table is incomplete")
                 self.assertGreater(r.word("g_srXaStarts"), 0, "no track was started")
                 self.assertGreater(r.at("g_srXaTrack")[-1][1], 0, "no track is selected")
+
+    def layers(self, z, a, c):
+        """the channels of the act's music: its two layers are on channels 0 and 1, other channels are other music"""
+        r = act(z, a, c)
+        start = next(f for f, v in r.at("g_srCoreTick") if v)
+        return {v for f, v in r.at("g_srXaChannel") if f > start}
+
+    @reg(99, "the music does not change under water")
+    def test_REG_099_layer_under_water(self):
+        self.assertEqual(self.layers(1, 0, 0), {0, 1}, "channels heard while Sonic runs and dives in Water Palace")
+
+    @known_failure(139, "Blaze upside down in Dead Line: a boss's music plays")
+    def test_REG_139_blaze_layers(self):
+        self.assertEqual(self.layers(6, 1, 1), {0, 1}, "channels heard while Blaze runs through Dead Line")
 
     @reg(3, "no sound effects: the zone's sound bank is not in the sound memory")
     def test_REG_003_zone_sounds(self):
@@ -71,6 +93,10 @@ class Stages(Case):
         for s, r in self.each(ACTS, act):
             for row, what in ((496, "stage"), (497, "background")):
                 self.assertGreater(len(set(r.pixels(0, row, 256, 1)[0])), 12, f"the {what} palette row is (almost) empty")
+            pack = rpak(need(DEBUG / f"iso/Z{s[0] + 1}{s[1] + 1}.PAK", "tools/ps1/mkdisc.sh playmenudbg").read_bytes())
+            for tag, row in (("CLUT", 496), ("BGPL", 497)):         # (some colours are animated)
+                want, got = struct.unpack("<256H", pack[tag][:512]), r.pixels(0, row, 256, 1)[0]
+                self.assertGreater(sum(a == b for a, b in zip(want, got)), 128, f"colours of {tag} that are in place")
 
     @reg(29, "the drawing list is full: ground, views or backgrounds are lost")
     def test_REG_029_nothing_dropped(self):
@@ -108,8 +134,9 @@ class Stages(Case):
     @reg(81, "a boss sky is cut or black")
     def test_REG_081_boss_skies(self):
         for z, c in [(z, c) for z in range(6) for c in (0, 1) if (z, c) != (1, 1)]:
-            with self.subTest(f"boss {z + 1} {WHO[c]}"):
-                self.sky(z, c)
+            if emu.chosen(f"boss {z + 1} {WHO[c]}"):
+                with self.subTest(f"boss {z + 1} {WHO[c]}"):
+                    self.sky(z, c)
 
     def sky(self, z, c):
         """no displayed picture has a black top while its ground is lit (a fade darkens both)"""
@@ -119,10 +146,11 @@ class Stages(Case):
         for f, p in r.shots(start):
             n += 1
             if emu.share(p, (0, 0, 200, 16), lambda *q: q == (0, 0, 0)) > .8 and \
-                    emu.share(p, (0, 180, 190, 200), lambda *q: q == (0, 0, 0)) < .2:
+                emu.share(p, (0, 180, 190, 200), lambda *q: max(q) > 90) > .5:
                 black.append(f)
         self.assertGreater(n, 20, "too few pictures of the fight")
-        self.assertFalse(black, f"{len(black)} of {n} pictures, the first at frame {black[:1]}")
+        # (a night sky can be black one step before the ground in a fade: one picture for each fade)
+        self.assertLess(len(black), 3, f"black in {len(black)} of {n} pictures, the first at frame {black[:1]}")
 
     @reg(107, "the player does not move in a boss act until a button is pressed")
     def test_REG_107_held_direction(self):

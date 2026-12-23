@@ -167,7 +167,7 @@ class Sources(unittest.TestCase):
             for m in re.finditer(r"while \(([^{;]*)\)\s*(?:\{|;)", src):
                 cond = m.group(1)
                 if re.search(r"Status|Stat\b|Ctrl|STAT|CHCR|demuted|busy|Busy", cond):
-                    self.assertRegex(cond, r"<|--|hblSince|timeout", f"{p}: `while ({cond})` has no limit")
+                    self.assertRegex(cond.replace("<<", ""), r"<|--|hblSince|timeout", f"{p}: `while ({cond})` has no limit")
 
     @reg(102, "no voice on results, title card, navigator")
     def test_REG_102_hooks_are_set(self):
