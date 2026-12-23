@@ -26,14 +26,14 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | Memory: heap, arenas, overlay slot | 14 | 9 | 4 | 1 | 0 |
 | Video memory, texture edges, colours | 14 | 10 | 3 | 1 | 0 |
 | Drawing list, GPU and its DMA | 8 | 4 | 2 | 2 | 0 |
-| 2D stages, sprites, HUD and effects | 27 | 12 | 3 | 10 | 2 |
+| 2D stages, sprites, HUD and effects | 28 | 12 | 3 | 11 | 2 |
 | 3D models and animation | 24 | 16 | 4 | 4 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
 | Audio | 11 | 7 | 1 | 2 | 1 |
 | Game flow and logic | 14 | 11 | 0 | 2 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **132** | 78 | 20 | 29 | 5 |
+| **All** | **133** | 78 | 20 | 30 | 5 |
 
 ## Entries
 
@@ -108,7 +108,7 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | REG-050 | Title card and results without background | The code was a stub | `5f0e3c33` (`pack_uibg.py`, `ps1/render/ps1_spr.cpp`) | RV-20, RV-21 | DS | fixed | high | L1: no stub of a listed draw function; L4: picture region |
 | REG-051 | No 3D character on title card and results | Never called | `338a9e41` (`ps1/render/pm1.cpp`) | RV-34, RV-35 | DS | fixed | high | L4: model draws above 0 in both scenes |
 | REG-052 | Boss health bar without its grey box | The picture was not in the pack | `19c5e9c3` (`pack_zone_spr.py`) | user 2026-12-07 | DS | fixed | high | L2: `navi_t_eng`, `navi_c_eng` in the boss pack |
-| REG-053 | Black lines where wave strips are taller than 8 rows | `isWaveBand` assumes 8 rows | — | RV-30 | code review | open | medium | L3: known failure, strips cover every row |
+| REG-053 | Black lines where wave strips are taller than 8 rows | `isWaveBand` assumes 8 rows | — | RV-30; the test shows it with shorter waves too, in the last 24 lines of the screen | code review | open | medium | L3: known failure, strips cover every row |
 | REG-054 | Navigator face never drawn | `UI_TEX_FACE` is skipped | — | RV-31 | code review | open | high | L4: known failure |
 | REG-055 | Title card, navigator and demo label only in English | Only English art is packed | — | RV-38 | code review | open | high | L2: known failure, six languages in the packs |
 | REG-056 | Second, darker player image missing in fast moves | `dcp_model_afterimage` has no caller | — | RV-83 | code review | open | high | L4: known failure |
@@ -119,6 +119,7 @@ returns. Written 2026-12-23 at `c9402b7d`. IDs are never reused. The RV rows it 
 | REG-061 | Huge Crisis: crane drawn wrongly | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5, `z51` |
 | REG-062 | Water Palace: underwater lines and background wrong | unknown; parts of the water were fixed later in `276d7750` | — | user 2026-12-06; P19 brief WP7 | not recorded | unclear | medium | L5, `z21` |
 | REG-063 | Altitude Limit: white border on parachute and platform | unknown; mirrored edges were fixed later in `13eea128` | — | user 2026-12-06; P19 brief WP7 | not recorded | unclear | medium | L5, `z61`; L2: border texels once the cause is known |
+| REG-133 | Some mirrored backdrop tiles drawn stretched: Water Palace (28 cells, under water), Mirage Road (28), Dead Line (1) | A tile in the last column or row of its page, mirrored on the other axis only: its far edge is 256 and wraps to 0 (the cause of REG-016, still in `emitBgTileStrip`) | — | found while writing the tests, 2026-12-23; cells counted in the stage packs | host GPU; not looked at on screen | open | medium | L3: known failure, every pixel of a mirrored tile |
 
 ### 3D models and animation
 

@@ -131,3 +131,9 @@ def run_cpp(src, *args, std="c++17", flags=(), data=()):
         if r.returncode:
             raise AssertionError((r.stdout[-1500:] + r.stderr[:1500]).strip() or f"exit {r.returncode}")
         return r.stdout
+
+
+def run_render(*parts):
+    """compile renderer sources of ps1/ for this computer with the stand-ins of host/ and run the program"""
+    flags = ["-DSRUSH_PS1", f"-I{ROOT}/tests/ps1/host", "-iquote", f"{ROOT}/ps1", "-iquote", f"{ROOT}/dreamcast/game"]
+    return run_cpp("\n".join(parts), std="c++20", flags=flags)
