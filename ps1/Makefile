@@ -85,7 +85,7 @@ endif
 OUT := $(ROOT)/build/ps1/$(KIND)
 STAMP := $(shell git -C $(ROOT) rev-parse --short=8 HEAD 2>/dev/null || echo nogit)$(shell test -n "$$(git -C $(ROOT) status --porcelain -- ps1 tools/ps1 2>/dev/null)" && echo +)
 
-.PHONY: all disc dist check clean
+.PHONY: all disc dist check clean test test-full
 
 all:
 	@mkdir -p $(OUT)/demo $(OUT)/platform $(OUT)/render $(OUT)/game $(OUT)/player $(OUT)/camera $(OUT)/zonefx $(OUT)/objects $(OUT)/ui $(OUT)/audio $(OUT)/sound $(OUT)/boss $(OUT)/menus $(OUT)/save $(OUT)/cutscene $(OUT)/vs $(OUT)/special
@@ -121,6 +121,13 @@ dist:
 
 check:
 	@python3 $(ROOT)/../psxzam/tools/check_asm.py $(OUT)/srush.elf
+
+# the regression tests (docs/ps1/REGRESSIONS.md): `test` on this computer in about a minute, `test-full` with the emulator
+test:
+	@python3 $(ROOT)/tools/ps1/regress.py fast
+
+test-full:
+	@python3 $(ROOT)/tools/ps1/regress.py full
 
 clean:
 	rm -rf $(OUT)

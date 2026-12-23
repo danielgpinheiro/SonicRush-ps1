@@ -3,6 +3,65 @@
   "first measurement, 05a96f95"
  ],
  "scenes": {
+  "menus": {
+   "power_on_to_first_sound_s": 22.75
+  },
+  "race z11": {
+   "pictures_a_second": 27.9,
+   "worst_second": 21
+  },
+  "race z12": {
+   "pictures_a_second": 27.4,
+   "worst_second": 24
+  },
+  "race z21": {
+   "pictures_a_second": 26.4,
+   "worst_second": 24
+  },
+  "race z22": {
+   "pictures_a_second": 27.3,
+   "worst_second": 23
+  },
+  "race z31": {
+   "pictures_a_second": 28.6,
+   "worst_second": 26
+  },
+  "race z32": {
+   "pictures_a_second": 26.6,
+   "worst_second": 20
+  },
+  "race z41": {
+   "pictures_a_second": 29.6,
+   "worst_second": 25
+  },
+  "race z42": {
+   "pictures_a_second": 29.1,
+   "worst_second": 26
+  },
+  "race z51": {
+   "pictures_a_second": 26.8,
+   "worst_second": 19
+  },
+  "race z52": {
+   "pictures_a_second": 29.8,
+   "worst_second": 28
+  },
+  "race z61": {
+   "pictures_a_second": 29.9,
+   "worst_second": 27
+  },
+  "race z62": {
+   "pictures_a_second": 28.7,
+   "worst_second": 25
+  },
+  "race z71": {
+   "pictures_a_second": 29.8,
+   "worst_second": 27
+  },
+  "race z72": {
+   "pictures_a_second": 29.6,
+   "worst_second": 25
+  },
   "z11/blz": {
    "block_misses": 0,
    "cd_vblanks": 805,

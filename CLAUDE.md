@@ -31,3 +31,20 @@ them before that brief establishes them.
 - No runtime asset decoding: everything converts offline in `tools/ps1/rushconv`.
 - 2 MiB retail budget always; frame skip is not a performance strategy; `0` COP1 FPU instructions, `0` soft-float helpers, `0` COP2 hazards.
 - Report each phase in `docs/ps1/pNN-report.md`, then delete the run's dumps, captures and emulator state.
+
+## 4. Regression tests
+
+`docs/ps1/REGRESSIONS.md` lists every bug found so far (REG-nnn) with its cause, its fix and its test.
+
+```sh
+make -C ps1 test        # fast: build, data and unit checks on this computer, about half a minute
+make -C ps1 test-full   # the same plus the host suites and every emulator scenario
+python3 tools/ps1/regress.py full -k REG_031    # one entry
+```
+
+- Before changing a subsystem, read its entries in the list: most bugs that came back did so through a change elsewhere.
+- Run the fast suite before every commit, and the full one before saying that a feature is done.
+- Every new bug gets an entry and a test in the same commit as the fix. The test must fail before the fix and pass after it.
+- Never edit, weaken, skip or delete a test, or change `tests/ps1/emu/baseline.json`, to get a pass without asking the user.
+- `KNOWN` = the test of an open bug; it fails as expected. When it passes, turn it into a normal test and update the entry.
+- `NOT RUN` is never a pass: say it in the report. Checks by hand: `docs/ps1/regression-manual.md`.
