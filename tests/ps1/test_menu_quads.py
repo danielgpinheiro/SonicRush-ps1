@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from reglib import reg
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -68,6 +70,7 @@ int main() {
 
 
 class MenuQuads(unittest.TestCase):
+    @reg(118, "horizontal lines in the slides before the title")
     def test_one_texel_a_pixel(self):
         src = CPP.replace("@SPAN@", re.search(r"struct QuadSpan .*", (ROOT / "ps1/render/ovl2d.hh").read_text()).group(0))
         src = src.replace("@SPLIT@", body("ps1/render/ovl2d.hh", "int splitQuadAxis("))

@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from reglib import reg
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/ps1"))
 from pack_player import pack_dani  # noqa: E402
@@ -82,6 +84,7 @@ int main(int, char **v) {
 
 
 class DaniCompact(unittest.TestCase):
+    @reg(64, "stiff Sonic: the compact animation gives another pose")
     def test_same_pose(self):
         src = SRC.read_text()
         struct_ = re.search(r"struct LocalJnt \{.*?\n?\};", src, re.S).group(0)

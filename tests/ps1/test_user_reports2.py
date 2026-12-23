@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from reglib import reg
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/ps1"))
 import pack_vfs as pv  # noqa: E402
@@ -59,9 +61,11 @@ class Bundle(unittest.TestCase):
             px = bytes(b[28 + (c >> s & (1 << bpp) - 1)] for c in b[at + k * n:at + (k + 1) * n] for s in range(0, 8, bpp))
             self.assertEqual(px, msg[first + k][16:])
 
+    @reg(90, "the bundled dialogue pictures differ")
     def test_bundle_two_colours(self):
         self.check((238, 239), 1)
 
+    @reg(90, "the bundled dialogue pictures differ")
     def test_bundle_many_colours(self):
         self.check((225, 226, 227, 228, 229, 230, 231, 232, 233, 238, 239), 4)
 
@@ -103,6 +107,7 @@ int main() {
 
 
 class Sources(unittest.TestCase):
+    @reg(90, "long loads and silence around dialogues")
     def test_spu_stream(self):
         t = text("ps1/audio/snd_out_ps1.cpp")
         a = t.index("struct SpuStream {")
@@ -112,14 +117,17 @@ class Sources(unittest.TestCase):
             subprocess.run(["c++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-o", x, c], check=True)
             self.assertEqual(subprocess.run([x], check=True, capture_output=True, text=True).stdout.strip(), "0")
 
+    @reg(98, "no music in the main menu")
     def test_menu_music_is_not_paused_by_hand(self):
         """RV-92: the menus paused the music around their own reads and the pause could stay; the CD layer does it"""
         self.assertNotIn("PS1XaPause", text("ps1/render/mn_ps1.cpp"))
 
+    @reg(102, "no voice on the results screen")
     def test_results_voice(self):
         """RV-98: the results screen asks for the character's voice through g_ui_hooks.voice"""
         self.assertRegex(text("ps1/game/core.cpp"), r"g_ui_hooks\.voice\s*=\s*uiVoiceHook")
 
+    @reg(95, "results music is cut early")
     def test_music_clock(self):
         """RV-99: a track's position comes from the line counter (GPU::now stands still in a load and the results' music
         ended seconds early), at 839.16 lines a row: 15,734.27 lines / 18.75 rows a second"""
@@ -143,6 +151,7 @@ static uint32_t hblSince(uint32_t t0) { return (line - t0) & 0xFFFFu; }
             rows = int(subprocess.run([x], check=True, capture_output=True, text=True).stdout)
         self.assertAlmostEqual(rows, 7 + (15734 * 200 + 736) / (15734.27 / 18.75), delta=1.5)
 
+    @reg(39, "HUD cut off at the top or bottom")
     def test_hud_margin(self):
         """RV-97: the HUD stays 20 lines inside the 240 of the picture"""
         t = text("ps1/game/core.cpp")

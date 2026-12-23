@@ -5,10 +5,13 @@ import subprocess
 import tempfile
 import unittest
 
+from reglib import reg
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 class ProbeTest(unittest.TestCase):
+    @reg(41, "falls through the floor")
     def test_same_as_reference(self):
         levels = sorted(glob.glob(os.path.join(ROOT, "build/dreamcast/stages/z*/level.bin")))
         if not levels:
