@@ -109,12 +109,12 @@ BREAKS = [
     # ---- the tests that were there before this suite
     E("test_hud_margin", "a margin of 12 lines", (CORE, "kHudY0 = 20,", "kHudY0 = 12,"), fails="REG-039"),
     E("test_same_as_reference", "the solid top is not skipped", ("dreamcast/game/player/dcp_probe.c", "if ((flags & RLVL_Q_SKIP_TOP) && (m->attr[id] & 1)) return 0;", ""), fails="REG-041"),
-    E("test_one_texel_a_pixel", "a cut piece takes the whole length", ("ps1/render/ovl2d.hh", "q0 = flip ? hi - end : cur - lo", "q0 = flip ? hi - end : cur - lo + 64"), fails="REG-118"),
+    E("test_one_texel_a_pixel", "a cut piece takes the whole length", ("ps1/render/ovl2d.hh", "q0 = flip ? hi - end : cur - lo", "q0 = flip ? hi - end : cur - lo + 256"), fails="REG-118"),
     E("test_spu_stream", "the rest of a block is lost between two reads", ("ps1/audio/snd_out_ps1.cpp", "    s.left -= n;\n    if (s.have) {", "    s.left -= n;\n    if (false) {"), fails="REG-090"),
     E("test_music_clock", "the music clock runs too fast", ("ps1/audio/xa_music.cpp", "/ 4u * 100u / 20979u", "/ 4u * 100u / 9000u"), fails="REG-095"),
     E("test_menu_music_is_not", "the menus pause the music themselves", ("ps1/render/mn_ps1.cpp", '#include "render/mn_ps1.hh"', '#include "render/mn_ps1.hh"\nvoid PS1XaPause();'), fails="REG-098"),
     E("test_results_voice", "the results have no voice", (CORE, "g_ui_hooks.voice = uiVoiceHook;", ""), fails="REG-102"),
-    E("test_same_pose", "a compact key is read at the wrong scale", (BOSS, "<< tShift", "<< (tShift + 1)"), fails="REG-064"),
+    E("test_same_pose", "a compact offset is read as bytes", (BOSS, "ro = (uint32_t)le16(ch + 4) << 1;", "ro = (uint32_t)le16(ch + 4);"), fails="REG-064"),
     # ---- sources and tools whose test had no entry yet
     E("REG_033_no_command", "the upload loop waits for the wrong bit", ("ps1/render/loading.cpp", "while (!(stat() & 0x10000000u)) {", "while (!(stat() & (1u << 26))) {")),
     E("REG_089_audio_waits", "a wait without a limit", ("ps1/audio/spu.cpp", "for (uint32_t i = 0; (DMA_CTRL[DMA_SPU].CHCR & (1u << 24)) && i < 0x100000u; i++) {", "while (DMA_CTRL[DMA_SPU].CHCR & (1u << 24)) {")),
@@ -139,7 +139,7 @@ BREAKS = [
     E("REG_001_music", "no memory for the track table", ("dreamcast/game/sound/bgm.c", "    txt = (char *)ps1AudioReadTemp(path, &sz, &mark);", "    txt = 0;"), tier="emu", only="z11/son"),
     E("REG_002_everything", "a full heap refuses", ("ps1/libc.cpp", "    s_spill = on != 0;", "    s_spill = false;"), tier="emu", only="z62/blz"),
     E("REG_003_zone_sounds", "the zone's bank is not sent", ("ps1/audio/snd_out_ps1.cpp", "    const bool ok = sr_cdStream(", "    const bool ok = false && sr_cdStream("), tier="emu", only="z11/son"),
-    E("REG_004_soak", "the menus' heap is not emptied between two visits", ("ps1/render/mn_ps1.cpp", "    s_heapUsed = s_heapPeak = s_heapAllocs", "    s_heapPeak = s_heapAllocs"), tier="emu", build=["playmenudbg", "menusoak"]),
+    E("REG_004_soak", "less memory than the pictures need", ("ps1/render/mn_ps1.cpp", "    mnHeapInit(heapBase, heapBytes);", "    mnHeapInit(heapBase, 48u * 1024u);"), tier="emu", build=["playmenudbg", "menusoak"]),
     E("REG_005_113", "the 3D pack stays for the staff roll", ("ps1/render/cs3d_ps1.cpp", "    if (!s_res && !s_pack[0]) return;", "    return;"), tier="emu"),
     E("REG_007_two_3d", "a new work block for each pack", ("ps1/render/cs3d_ps1.cpp", "sr::bossPakResetKeepWork()", "sr::bossPakReset()"), tier="emu"),
     E("REG_013_all_races", "a race has no room beside its arenas", ("ps1/libc.cpp", "    s_spill = on != 0;", "    s_spill = false;"), tier="emu", only="z11"),
