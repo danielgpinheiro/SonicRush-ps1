@@ -1,4 +1,5 @@
 """Level 4: the order of events in the story, cutscenes, races, Special Stages, items, CD faults and sound."""
+import os
 import struct
 import subprocess
 import unittest
@@ -351,7 +352,10 @@ class Cards(Case):
         emu.disc()
         emu.wait_free()
         r = subprocess.run(["tools/ps1/card_test.sh"], cwd=ROOT, capture_output=True, text=True)
-        emu.disc.cache_clear()          # (it mastered the debug disc again)
+        # it mastered the debug disc again with its own SRDEBUG text: the next scenario must build ours, also after a
+        # runner that built the discs at its start
+        emu.disc.cache_clear()
+        os.environ.pop("REGRESS_NO_BUILD", None)
         self.assertEqual(r.returncode, 0, "\n".join(l for l in r.stdout.splitlines() if not l.startswith("ok")))
 
 
