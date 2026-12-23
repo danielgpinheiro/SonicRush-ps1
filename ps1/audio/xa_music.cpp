@@ -47,6 +47,7 @@ namespace {
 #define XA_MAX_FILES  16u
 #define XA_MAX_TRACKS 132u
 #define XA_WAIT_HBL   (3u * 15734u) /* ~3 s bounded CD wait */
+#define XA_END_ROWS   6u            /* a one-shot plays this much longer: the count starts before the drive's seek ends */
 #define SEAM_HBL      800u          /* 1 XA row (53 ms) */
 #define SEAM_HOLD_HBL 200u          /* ~1/4 row drive refill hold */
 
@@ -80,7 +81,6 @@ inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); 
 inline uint32_t le32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
-inline uint32_t nowUs() { return g_ps1GPU ? g_ps1GPU->now() : 0u; }
 inline uint32_t hblNow() { return sr::lines(); }
 inline uint32_t hblSince(uint32_t t0) { return (sr::lines() - t0) & 0xFFFFu; }
 
@@ -113,7 +113,8 @@ struct Xa {
     uint32_t loopEnd = 0;
     uint32_t resumeRow = 0;
     volatile uint32_t posBase = 0;
-    volatile uint32_t posT0 = 0;
+    volatile uint32_t posT0 = 0;    /* line counter at the last roll of posLines */
+    volatile uint32_t posLines = 0; /* lines played since posBase, up to posT0 */
     volatile uint32_t seamMode = 0;
     uint32_t seamT0 = 0;
     struct {
@@ -254,7 +255,8 @@ class XaAction : public psyqo::CDRomDevice::Action<XaState> {
                 break;
             case XaState::READS:
             case XaState::LOOP_READS:
-                s_xa.posT0 = nowUs();
+                s_xa.posLines = 0;
+                s_xa.posT0 = hblNow();
                 if (getState() == XaState::LOOP_READS) {
                     s_xa.seamMode = 2;
                     s_xa.seamT0 = hblNow();
@@ -334,8 +336,9 @@ void waitIdle() {
 uint32_t currentRows() {
     uint32_t rows = s_xa.posBase;
     if (s_xa.running && !s_xa.paused && !s_xa.ended && s_action.isPlaying()) {
-        /* 18.75 rows/s = 3 / 160 rows/ms (exact 32-bit math, zero 64-bit div). */
-        rows += (nowUs() - s_xa.posT0) / 1000u * 3u / 160u;
+        /* 15,734.27 lines/s over 18.75 rows/s = 839.16 lines a row. Not GPU::now(): it stands still in a load, so a
+         * track started after one counted the load as played and ended that much early (RV-99), and it runs 0.7 % fast */
+        rows += (s_xa.posLines + hblSince(s_xa.posT0)) / 4u * 100u / 20979u;
     }
     return rows;
 }
@@ -346,7 +349,8 @@ void startStreamAt(uint32_t rowOffset) {
     s_xa.stopping = false;
     s_xa.running = true;
     s_xa.posBase = rowOffset;
-    s_xa.posT0 = nowUs();
+    s_xa.posLines = 0;
+    s_xa.posT0 = hblNow();
     s_action.clearPauseRequest();
     s_action.clearAbort();
     eastl::atomic_signal_fence(eastl::memory_order_release);
@@ -574,19 +578,22 @@ void PS1XaService() {
     }
     if (s_xa.stopping || s_xa.paused || s_xa.ended || !s_action.isPlaying()) return;
 
+    /* every frame: the line counter is 16 bits (4.2 s). Playing: no command is pending, so its answer cannot write these */
+    const uint32_t line = hblNow();
+    s_xa.posLines = s_xa.posLines + ((line - s_xa.posT0) & 0xFFFFu);
+    s_xa.posT0 = line;
     const uint32_t rows = currentRows();
     if (s_xa.loop) {
         if (rows >= s_xa.loopEnd) {
             const uint32_t target = rowLba(s_xa.fileNo, s_xa.channel, s_xa.startRow + s_xa.loopStart);
             if (target && s_action.requestLoopJump(target)) {
                 s_xa.posBase = s_xa.loopStart;
-                s_xa.posT0 = nowUs();
                 s_xa.seamMode = 1;
                 s_xa.seamT0 = hblNow();
                 g_srXaLoops = g_srXaLoops + 1u;
             }
         }
-    } else if (s_xa.audioRows && rows >= s_xa.audioRows) {
+    } else if (s_xa.audioRows && rows >= s_xa.audioRows + XA_END_ROWS) {
         s_xa.ended = true;
         s_xa.stopping = true;
         s_action.requestPause();

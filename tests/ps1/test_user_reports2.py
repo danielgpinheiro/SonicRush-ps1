@@ -120,6 +120,29 @@ class Sources(unittest.TestCase):
         """RV-98: the results screen asks for the character's voice through g_ui_hooks.voice"""
         self.assertRegex(text("ps1/game/core.cpp"), r"g_ui_hooks\.voice\s*=\s*uiVoiceHook")
 
+    def test_music_clock(self):
+        """RV-99: a track's position comes from the line counter (GPU::now stands still in a load and the results' music
+        ended seconds early), at 839.16 lines a row: 15,734.27 lines / 18.75 rows a second"""
+        t = text("ps1/audio/xa_music.cpp")
+        self.assertNotRegex(t, r"->now\(\)")
+        a = t.index("uint32_t currentRows() {")
+        src = """#include <cstdint>
+#include <cstdio>
+static uint32_t line;
+struct { uint32_t posBase, posLines, posT0; bool running = true, paused = false, ended = false; } s_xa;
+struct { bool isPlaying() { return true; } } s_action;
+static uint32_t hblSince(uint32_t t0) { return (line - t0) & 0xFFFFu; }
+""" + t[a:t.index("\n}\n", a) + 3] + """int main() {
+    s_xa.posBase = 7; s_xa.posLines = 15734 * 200; s_xa.posT0 = 65000; line = 65536 + 200;
+    printf("%u", currentRows());
+}"""
+        with tempfile.TemporaryDirectory() as d:
+            c, x = Path(d) / "t.cpp", Path(d) / "t"
+            c.write_text(src)
+            subprocess.run(["c++", "-std=c++17", "-o", x, c], check=True)
+            rows = int(subprocess.run([x], check=True, capture_output=True, text=True).stdout)
+        self.assertAlmostEqual(rows, 7 + (15734 * 200 + 736) / (15734.27 / 18.75), delta=1.5)
+
     def test_hud_margin(self):
         """RV-97: the HUD stays 20 lines inside the 240 of the picture"""
         t = text("ps1/game/core.cpp")

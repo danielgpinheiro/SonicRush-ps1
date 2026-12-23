@@ -1,7 +1,7 @@
 # P18 Report — Problems the User Reports
 
 **Status:** OPEN, the list grows (first round 2026-12-22). In the emulators; not tried on a console.
-Brief: `docs/ports/sonic-rush/execution/p18-user-reports.md`. Ledger: RV-87 to RV-98 in `review-2026-12.md`.
+Brief: `docs/ports/sonic-rush/execution/p18-user-reports.md`. Ledger: RV-87 to RV-99 in `review-2026-12.md`.
 
 ## Round 1 (2026-12-22)
 
@@ -43,3 +43,9 @@ Causes and fixes: ledger RV-92 to RV-98. What was measured, on DuckStation SCPH-
 
 Gates: unit tests 32, host suites 15 + 15 (`--ps1sim`), `check_asm` 0, `floatcheck`, `ovlgraph`, menus soak of 31,000
 frames, card test 19 / 19, `make dist`; a Special Stage, a boss, Battle Play and a Japanese dialogue looked at.
+
+## Round 3 (2026-12-23): R14
+
+The results music stopped early (RV-99). DuckStation SCPH-101 capture of act 1: the music now plays from the results'
+start to its last note (6.9 s, into the total's roll), the rank and the voice come 3 s later, as the game's own frame counts
+place them. Before, 2.5 s were heard. The same clock timed every track, so loops are now on time too.
