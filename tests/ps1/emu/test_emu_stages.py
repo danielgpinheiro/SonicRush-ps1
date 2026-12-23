@@ -1,0 +1,175 @@
+"""Level 4: every act and boss with both characters from the full disc, on a fixed route (right, jumps, boost)."""
+import struct
+import unittest
+
+import emulib as emu
+from emulib import Case, scenario, tap
+from reglib import known_failure, reg
+
+ACTS = [(z, a, c) for z in range(7) for a in (0, 1) for c in (0, 1)]
+BOSSES = [(z, 2, c) for z in range(8) for c in (0, 1)]
+WHO = ("son", "blz")
+
+
+def route(frames):
+    s = "1200:Right:1 "
+    s += "".join(tap(f, "Cross", 12) for f in range(1300, frames, 90))
+    return s + "".join(tap(f, "Square", 100) for f in range(1330, frames, 300))
+
+
+def act(z, a, c):
+    return scenario(f"act_{z}{a}{c}", f"story={z},{a},{c} card=0", 4000, route(4000))
+
+
+def boss(z, a, c):
+    n = 11000 if z == 6 else 7000
+    return scenario(f"boss_{z}{c}", f"story={z},2,{c} card=0 autopress=40", n, watch="s_bossStarted", every=20 if z < 6 else 0)
+
+
+def name(z, a, c):
+    return f"z{'f' if z == 7 else z + 1}{a + 1}/{WHO[c]}"
+
+
+class Stages(Case):
+    def each(self, scenes, run):
+        for s in scenes:
+            with self.subTest(name(*s)):
+                yield s, run(*s)
+
+    @reg(2, "an act or boss loads without objects, sounds or player")
+    def test_REG_002_everything_loads(self):
+        for scenes, run in ((ACTS, act), (BOSSES, boss)):
+            for s, r in self.each(scenes, run):
+                self.ran(r)
+                self.assertTrue(r.has(rf"SRUSH core: {name(*s)} bound .* mod=1 obj=1 ui=1 aud=1 vcache=1"), "not all parts loaded")
+                self.assertEqual(r.word("g_srHeapSpillFails"), 0, "a request for memory was refused")
+
+    @reg(1, "no music")
+    def test_REG_001_music_plays(self):
+        for scenes, run in ((ACTS, act), (BOSSES, boss)):
+            for s, r in self.each(scenes, run):
+                self.assertTrue(r.has("SRUSH bgm: 121 streams, 0 refused"), "the track table is incomplete")
+                self.assertGreater(r.word("g_srXaStarts"), 0, "no track was started")
+                self.assertGreater(r.at("g_srXaTrack")[-1][1], 0, "no track is selected")
+
+    @reg(3, "no sound effects: the zone's sound bank is not in the sound memory")
+    def test_REG_003_zone_sounds(self):
+        for s, r in self.each(ACTS, act):
+            self.assertEqual(r.word("g_srSndZoneLoaded"), 1)
+            self.assertGreater(r.word("g_srSndSpuBytes"), 300000)
+
+    @reg(110, "a request loads another act's data")
+    def test_REG_110_right_pack(self):
+        for scenes, run in ((ACTS, act), (BOSSES, boss)):
+            for s, r in self.each(scenes, run):
+                first = r.find(r"SRUSH core: (z\w\d/\w+) bound")
+                self.assertTrue(first, "nothing was loaded")
+                self.assertEqual(first[0].group(1), name(*s))
+
+    @reg(24, "black stage or background palettes")
+    def test_REG_024_palettes(self):
+        for s, r in self.each(ACTS, act):
+            for row, what in ((496, "stage"), (497, "background")):
+                self.assertGreater(len(set(r.pixels(0, row, 256, 1)[0])), 12, f"the {what} palette row is (almost) empty")
+
+    @reg(29, "the drawing list is full: ground, views or backgrounds are lost")
+    def test_REG_029_nothing_dropped(self):
+        for scenes, run in ((ACTS, act), ([b for b in BOSSES if b[0] not in (1, 7)], boss)):
+            for s, r in self.each(scenes, run):
+                self.assertEqual(r.word("g_srChainOverflows"), 0, "packets were dropped")
+
+    @reg(22, "a command in the drawing list has the wrong length: shapes are cut, or the GPU waits for ever")
+    def test_REG_022_list_is_well_formed(self):
+        for scenes, run in ((ACTS, act), (BOSSES, boss)):
+            for s, r in self.each(scenes, run):
+                both = [emu.draw_list(r, k) for k in (0, 1)]
+                self.assertTrue(any(not f for c, f in both), str([f for _, f in both]))
+
+    @reg(34, "sprites drawn with the wrong texture page: a page inside the picture buffers")
+    def test_REG_034_texture_pages(self):
+        for scenes, run in ((ACTS, act), (BOSSES, boss)):
+            for s, r in self.each(scenes, run):
+                for k in (0, 1):
+                    cmds, fault = emu.draw_list(r, k)
+                    if fault:
+                        continue        # (the list being built when the run stopped)
+                    bad = {p: hex(w[0]) for p, w in emu.texture_pages(cmds).items() if p[0] < 320}
+                    self.assertFalse(bad, "page (x, y, depth): first command")
+
+    @known_failure(30, "the final boss and Water Palace's boss with Blaze lose pieces")
+    def test_REG_030_boss_lists(self):
+        lost = {name(*b): boss(*b).word("g_srChainOverflows") for b in BOSSES if b[0] in (1, 7)}
+        self.assertFalse(any(lost.values()), f"packets dropped: {lost}")
+
+    @known_failure(135, "Water Palace's boss with Blaze: the sky turns black for moments")
+    def test_REG_135_black_sky(self):
+        self.sky(1, 1)
+
+    @reg(81, "a boss sky is cut or black")
+    def test_REG_081_boss_skies(self):
+        for z, c in [(z, c) for z in range(6) for c in (0, 1) if (z, c) != (1, 1)]:
+            with self.subTest(f"boss {z + 1} {WHO[c]}"):
+                self.sky(z, c)
+
+    def sky(self, z, c):
+        """no displayed picture has a black top while its ground is lit (a fade darkens both)"""
+        r = boss(z, 2, c)
+        start = next(f for f, v in r.at("s_bossStarted") if v) + 60
+        black, n = [], 0
+        for f, p in r.shots(start):
+            n += 1
+            if emu.share(p, (0, 0, 200, 16), lambda *q: q == (0, 0, 0)) > .8 and \
+                    emu.share(p, (0, 180, 190, 200), lambda *q: q == (0, 0, 0)) < .2:
+                black.append(f)
+        self.assertGreater(n, 20, "too few pictures of the fight")
+        self.assertFalse(black, f"{len(black)} of {n} pictures, the first at frame {black[:1]}")
+
+    @reg(107, "the player does not move in a boss act until a button is pressed")
+    def test_REG_107_held_direction(self):
+        r = self.ran(scenario("boss_held", "story=0,2,0 card=0 autopress=40", 4200, "1200:Left:1", watch="s_bossStarted"))
+        self.assertTrue(r.has("z13/son bound"))
+        xs = {v for f, v in r.at("g_srCoreX") if v}
+        self.assertGreater(max(xs) - min(xs), 20 << 8, "the player stands still")
+
+    @reg(106, "a script plays although no button is pressed")
+    def test_REG_106_no_input(self):
+        r = self.ran(scenario("idle", "story=0,0,0 card=0", 3600))
+        xs = [v for f, v in r.at("g_srCoreX")][-15:]
+        self.assertEqual(len(set(xs)), 1, f"the player moves by himself: {[x >> 8 for x in xs]}")
+        self.assertEqual(r.word("g_dcp_world", 3) > 600, True, "the act does not run")
+
+    # ---- numbers against the stored baseline (debug build, DuckStation time: not a console's)
+    @reg(14, "less free memory than the baseline")
+    def test_REG_014_free_memory(self):
+        for scenes, run in ((ACTS, act), (BOSSES, boss)):
+            for s, r in self.each(scenes, run):
+                free = 2048 - max(p["peak"] for p in r.perf)
+                emu.baseline(self, name(*s), {"free_kib": free}, {"free_kib": ("-", 8)})
+                self.assertGreaterEqual(free, 48, "under the floor of 48 KiB")
+
+    @reg(119, "slower than the baseline")
+    def test_REG_119_120_121_speed(self):
+        for scenes, run in ((ACTS, act), (BOSSES, boss)):
+            for s, r in self.each(scenes, run):
+                t0 = next(f for f, v in r.at("g_srCoreTick") if v > 120)
+                p = [struct.unpack_from("<3I", b) for f, b in r.samples["g_srPerf"] if f >= t0]
+                seconds = [b[0] - a[0] for a, b in zip(p, p[1:])]
+                seconds = [n for n in seconds if n >= 0]
+                m = {"pictures_a_second": round(sum(seconds) / len(seconds), 1)}
+                emu.baseline(self, name(*s), m, {"pictures_a_second": ("-", 2.0)})
+
+    @reg(36, "more blocks are drawn from a lost cache cell than in the baseline")
+    def test_REG_036_block_cache(self):
+        for s, r in self.each(ACTS, act):
+            emu.baseline(self, name(*s), {"block_misses": r.word("g_srBlockMisses")}, {"block_misses": ("+", 12)})
+
+    @reg(91, "an act or a boss loads more slowly than the baseline")
+    def test_REG_091_load_times(self):
+        for s, r in self.each(ACTS, act):
+            t = next(f for f, v in r.at("g_srCoreTick") if v)
+            emu.baseline(self, name(*s), {"power_on_to_act_frames": t, "cd_vblanks": r.word("g_srCdVblanks")},
+                         {"power_on_to_act_frames": ("+", 60), "cd_vblanks": ("+", 40)})
+
+
+if __name__ == "__main__":
+    unittest.main()
