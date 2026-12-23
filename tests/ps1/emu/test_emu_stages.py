@@ -70,9 +70,39 @@ class Stages(Case):
     def test_REG_099_layer_under_water(self):
         self.assertEqual(self.layers(1, 0, 0), {0, 1}, "channels heard while Sonic runs and dives in Water Palace")
 
-    @known_failure(139, "Blaze upside down in Dead Line: a boss's music plays")
+    def first_layers(self, r):
+        """the channels in the first 20 seconds of an act"""
+        start = next(f for f, v in r.at("g_srCoreTick") if v)
+        return {v for f, v in r.at("g_srXaChannel") if start < f < start + 1200}
+
+    def upside_down(self, c):
+        """Dead Line act 2 with the act's start moved over the line where gravity turns"""
+        pak = need(DEBUG / "iso/Z72.PAK", "tools/ps1/mkdisc.sh playmenudbg").read_bytes()
+        rec = struct.pack("<HHHHHH", 128, 2176, 0x72, 0x4000, 0, 0)
+        at = pak.index(rec)
+
+        def move(f):
+            base, tail = 0, b""
+            f.seek(0)
+            while data := f.read(64 << 20):
+                k = (tail + data).find(pak[:2048])
+                if k >= 0:
+                    f.seek(base - len(tail) + k + at // 2048 * emu.SECTOR + at % 2048)
+                    assert f.read(12) == rec, "the act's start point is not where it was"
+                    f.seek(-10, 1)
+                    f.write(struct.pack("<H", 600))
+                    return
+                base, tail = base + len(data), data[-2048:]
+            raise RuntimeError("Z72.PAK is not on the disc")
+        r = self.ran(scenario(f"upside_down{c}", f"story=6,1,{c} card=0", 2400, disc_edit=move))
+        return self.first_layers(r)
+
+    @reg(139, "Blaze upside down in Dead Line, or under water: a boss's music plays, or the music does not change")
     def test_REG_139_blaze_layers(self):
-        self.assertEqual(self.layers(6, 1, 1), {0, 1}, "channels heard while Blaze runs through Dead Line")
+        self.assertEqual(self.layers(1, 0, 1), {0, 1}, "channels heard while Blaze runs and dives in Water Palace")
+        for c in (0, 1):
+            self.assertEqual(self.first_layers(act(6, 1, c)), {c}, f"channels in Dead Line, {WHO[c]}")
+            self.assertEqual(self.upside_down(c), {1 - c}, f"channels in Dead Line upside down, {WHO[c]}")
 
     @reg(3, "no sound effects: the zone's sound bank is not in the sound memory")
     def test_REG_003_zone_sounds(self):

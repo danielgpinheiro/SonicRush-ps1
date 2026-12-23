@@ -175,6 +175,9 @@ BREAKS = [
     E("REG_115_extra", "the pause menu is not started", (CORE, "                    ui_extra_pause_open();\n                    s_exPauseOpen = true;", ""), tier="emu"),
     E("REG_119_120", "each frame waits 100 lines more", (CORE, "        dcp_player_frame(&s_player, pKeys, pPr, pRl);", "        for (volatile int w = 0; w < 24000; w++) {}\n        dcp_player_frame(&s_player, pKeys, pPr, pRl);"), tier="emu", only="z11/son"),
     E("REG_122_speed", "each picture takes longer", ("ps1/game/vs_ps1.cpp", "static void drawPlayer(int view, int who, int camX, int camY) {", "static void drawPlayer(int view, int who, int camX, int camY) {\n    for (volatile int w = 0; w < 24000; w++) {}"), tier="emu", only="z11"),
+    E("REG_137_zone_map_freeze", "the face is expanded without its memory", ("dreamcast/game/menus/mn_navi.c", "if (!ps1_mn_file_fits(p, 64u * 1024u)) {", "if (0) {"), ("dreamcast/game/menus/mn_navi.c", "if (s_faces.blob && !(w->face.idx = (u8 *)calloc((size_t)s_faces.w * s_faces.h, 1))) {", "if (0) {"), ("dreamcast/game/menus/mn_navi.c", "!s_faces.blob || !w->face.idx || f < 0", "!s_faces.blob || f < 0"), tier="emu"),
+    E("REG_138_restart", "Restart does not load the act", (CORE, "                restartStage();\n                return;\n", "                ui_stage_restart();\n"), tier="emu"),
+    E("REG_139_blaze_layers", "Blaze's own channel is the base", ("ps1/audio/audio_ps1.cpp", "s_baseChannel = pair ? 0u : (uint8_t)channel;", "s_baseChannel = (uint8_t)channel;"), ("ps1/audio/audio_ps1.cpp", "vol1 > vol0 ? 1 : pair ? (channel & 1) : 0;", "vol1 > vol0 ? 1 : 0;"), ("ps1/audio/audio_ps1.cpp", "    if (pair && channel != s_activeLayer) PS1XaSetChannel((uint8_t)s_activeLayer);\n", ""), ("ps1/audio/audio_ps1.cpp", "t1 == t0 ? s_activeLayer : t1 > t0 ? 1 : 0;", "t1 > t0 ? 1 : 0;"), tier="emu"),
 ]
 
 

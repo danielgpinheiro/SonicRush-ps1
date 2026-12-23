@@ -14,7 +14,7 @@ def main_menu():
 
 
 def story():
-    """Blaze: with Sonic the zone map after the first boss freezes (REG-137)"""
+    """Blaze's story; Sonic's is test_REG_137"""
     return scenario("story", "story=0,0,1 card=0 autoclear=200 autopress=40", 20000)
 
 
@@ -39,16 +39,15 @@ class Story(Case):
                        r"SRUSH cutscene: 5/1 zone 0 ready", r"SRUSH cutscene: end", r"menus: ready! .*scene=ZoneMap")
         self.assertIsNone(lost, "this event did not come in its turn")
 
-    @known_failure(137, "the zone map freezes after the first boss (Sonic): the navigator's face is copied to address 0")
+    @reg(137, "the zone map freezes after the first boss (Sonic): the navigator's face is copied to address 0")
     def test_REG_137_zone_map_freeze(self):
-        r = scenario("story_sonic", "story=0,2,0 card=0 autoclear=200 autopress=40", 13500)
-        if not r.has(r"menus: ready! .*scene=ZoneMap"):
-            raise RuntimeError("the route no longer comes to the zone map")
-        ticks = [v for f, v in r.at("g_srLogicTicks")]
+        r = self.ran(scenario("story_sonic", "story=0,2,0 card=0 autoclear=200 autopress=40", 16000))
         self.assertNotEqual(r.ram[:12], bytes(12), "the console's memory at address 0 (exception and kernel tables) is wiped")
-        self.assertNotEqual(ticks[-1], ticks[-4], "no logic step in the last three seconds")
+        lost = r.order(r"SRUSH cutscene: 5/1 zone 0 ready", r"menus: ready! .*scene=ZoneMap", r"SRUSH core: z\d\d/son bound",
+                       r"menus: ready! .*scene=ZoneMap")
+        self.assertIsNone(lost, "boss, map, an act chosen on it, the map again: this did not come")
 
-    @known_failure(138, "Pause, Restart: the act runs but the screen stays black")
+    @reg(138, "Pause, Restart: the act runs but the screen stays black")
     def test_REG_138_restart(self):
         r = self.ran(scenario("restart", "story=0,0,0 card=0", 3600, tap(2000, "Start") + tap(2100, "Down") + tap(2200, "Cross"),
                               every=100))
@@ -57,6 +56,8 @@ class Story(Case):
         if lit[0] < .9:
             raise RuntimeError("the act is not visible before the pause")
         self.assertGreater(lit[1], .9, "share of the picture that is not black, 20 seconds after Restart")
+        self.assertEqual(len(r.find(r"SRUSH core: z11/son bound")), 2, "the act is loaded again, once")
+        self.assertEqual(r.word("g_srHeapSpillFails"), 0, "a request for memory was refused")
 
     @reg(31, "freeze in the transform, or just after the boss loads (shows only on DuckStation)")
     def test_REG_031_008_transform_then_boss(self):
