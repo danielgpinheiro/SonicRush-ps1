@@ -19,7 +19,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/ps1"))
 from rebreak import BREAKS  # noqa: E402
 
-COPY = ROOT.parents[1] / "work/worktrees/sonicrush-prove"
+WS = ROOT.parents[1]
+BASE = WS / "work/worktrees/sonicrush-prove"      # laid out like the workspace, so that ../nugget and ../../emu are found
+COPY = BASE / "ports/SonicRush-ps1"
 
 
 def sh(*cmd, cwd=COPY, env=None):
@@ -28,6 +30,11 @@ def sh(*cmd, cwd=COPY, env=None):
 
 def make_copy():
     if not COPY.exists():
+        COPY.parent.mkdir(parents=True, exist_ok=True)
+        for src in [*WS.iterdir(), *(WS / "ports").iterdir()]:
+            dst = BASE / src.relative_to(WS)
+            if src.name not in ("ports", "work", ".git", ROOT.name) and not dst.is_symlink():
+                dst.symlink_to(src.resolve())
         r = sh("git", "worktree", "add", "--detach", COPY, "HEAD", cwd=ROOT)
         if r.returncode:
             sys.exit(r.stderr)
@@ -117,6 +124,11 @@ def main():
             print(f"         {time.monotonic() - t0:.0f} s")
     if not a.keep:
         sh("git", "worktree", "remove", "--force", COPY, cwd=ROOT)
+        for d in (COPY.parent, BASE):
+            for p in d.iterdir():
+                if p.is_symlink():
+                    p.unlink()
+            d.rmdir()
     return 1 if bad else 0
 
 

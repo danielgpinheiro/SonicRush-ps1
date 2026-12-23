@@ -1,11 +1,13 @@
 """How to put each old bug back, for tools/ps1/prove.py. Each edit undoes the fix, or breaks the same condition again:
 {test, bug, edits: [(file, text, text with the bug)], data: (built file, function on its bytes), tier: host|build|emu}."""
 import struct
+from pathlib import Path
 
 SPR, STG, PM1, BOSS = "ps1/render/ps1_spr.cpp", "ps1/render/stage.cpp", "ps1/render/pm1.cpp", "ps1/render/boss_ps1.cpp"
 LIMB = "ps1/render/limb_hot.S"
 CORE = "ps1/game/core.cpp"
 PACKS = "build/ps1/playmenu/iso/"
+ISO = Path(__file__).resolve().parents[2] / PACKS
 
 
 def section(b, tag):
@@ -53,7 +55,7 @@ BREAKS = [
     E("REG_021_block_pixels", "a mirrored packed quad is drawn as one plain sprite", (STG, "                if (b0 & 0xC00) {", "                if (false) {")),
     E("REG_037_backdrop_rows", "rows above the backdrop wrap to its bottom", (STG, "return t < 0 ? t & 7 : t & (int)(bgH - 1u);", "return t & (int)(bgH - 1u);")),
     E("REG_053_short_waves", "strips are cut to the wrong height", (STG, "const int h = (syEnd - sy) > 8 ? 8 : (syEnd - sy);", "const int h = (syEnd - sy) > 7 ? 7 : (syEnd - sy);")),
-    E("REG_038_no_seam", "a colour jump at the backdrop's edge", data=(PACKS + "Z31.PAK", lambda b: poke("BGPL".encode(), 0, struct.pack("<256H", *[(i * 7919) & 0x7FFF for i in range(256)]))(b))),
+    E("REG_038_no_seam", "a colour jump at the backdrop's edge", data=(PACKS + "Z31.PAK", lambda b: (ISO / "Z21.PAK").read_bytes())),
     E("REG_027_panels", "a panel at 1.5", ("dreamcast/game/menus/mn_internal.h", "#define MN_PS1_PANEL MNF(2.0f)", "#define MN_PS1_PANEL MNF(1.5f)")),
     # ---- models
     E("REG_064_every_form", "positions read at half their size", (PM1, "        t[0] = (int32_t)p[0] << tShift;", "        t[0] = (int32_t)p[0] << (tShift - 1u);")),
@@ -67,7 +69,7 @@ BREAKS = [
     E("REG_074_assembly_equals_cpp", "the assembly uses another depth", (LIMB, "    addiu $t3, $t3, 160\n", "    addiu $t3, $t3, 150\n")),
     E("REG_076_size_check", "polygons over 512 pixels are dropped", (LIMB, "    sltiu $v0, $v0, 1020\n", "    sltiu $v0, $v0, 512\n")),
     E("REG_079_facing", "the quarter turn is made in the round arenas too", (PM1, "        if (bossArenaIsCircular()) {", "        if (false) {")),
-    E("REG_084_depth_with_the_cache", "the cached pose is drawn nearer", (PM1, "emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr, useCachedGte);", "emitCurrentModel(sx, sy, kStageH, zShift, useCachedGte ? cz - 300 : cz, nullptr, useCachedGte);")),
+    E("REG_084_depth_with_the_cache", "the cached pose is drawn nearer", (PM1, "(cf.ot - otBias)", "(cf.ot - (useCachedGtePal ? 6 : 0))")),
     E("REG_075_precision", "a fixed scale leaves four bits of rotation", (BOSS, "return rShift >= 0 ? (v >> rShift) : (v << -rShift);", "return rShift >= 0 ? ((v >> 8 >> rShift) << 8) : ((v >> 8 << 8) << -rShift);")),
     E("REG_078_joints_of_two_models", "the shared table is not calculated again", (BOSS, "if (s_w && mi < s_nmdls && s_w->worldOwner != m) {", "if (false) {")),
     E("REG_083_depth_steps", "arena depth steps in the small scene", ("ps1/render/cs3d_ps1.cpp", "while (s_depthFine < 7", "while (s_depthFine < 7 && false")),
@@ -81,9 +83,9 @@ BREAKS = [
     E("REG_077_full_width_faces", "the far edge wraps to 0", ("tools/ps1/pack_boss.py", "t = int(round(u * (size - 1)))", "t = int(round(u * size)) % size")),
     E("REG_101_noise", "noise read as unsigned", ("dreamcast/game/sound/snd_drv.c", "if (h->type == 2) v = v * 5 / 2;", "")),
     E("REG_012_stage_sections", "a boss without its colours", data=(PACKS + "Z73.PAK", without(b"CLUT"))),
-    E("REG_015_acts", "the gimmick colours on the stage's row", (PM1, "s_gmk.clutY = ", "s_gmk.clutY = 497; //")),
-    E("REG_015_bosses", "a boss page over the sprites", (BOSS, "kBossPageX[", "kBossPageX_[")),
-    E("REG_015_menus", "the models' base inside the picture area", (CORE, "pm1SetVramBase(832,", "pm1SetVramBase(832, 0 +"), fails="REG-015|Error"),
+    E("REG_015_acts", "the gimmick colours on the stage's row", (PM1, "s_gmk.clutY = 506;", "s_gmk.clutY = 497;")),
+    E("REG_015_bosses", "a boss page over the sprites", (BOSS, "        448, 768, 832, 448, 512,", "        384, 768, 832, 448, 512,")),
+    E("REG_015_menus", "the models' base inside the picture area", (CORE, "pm1SetVramBase(832, 0, 3, 240)", "pm1SetVramBase(832, 0, 3, 250)")),
     E("REG_016_sprite_rectangles", "a picture ends at column 255", data=(PACKS + "Z1SPR.PAK", lambda b: poke(b"STBL", 28 + 12 * struct.unpack_from("<I", b, section(b, b"STBL")[1])[0] + 1, bytes([240]))(b))),
     E("REG_026_semi", "colours without the transparency bit", data=(PACKS + "Z1SPR.PAK", poke(b"SPCL", 2, struct.pack("<H", 0x1234)))),
     E("REG_040_section_headers", "the size is read as data", (CORE, "reinterpret_cast<const uint16_t *>(laya + 4)", "reinterpret_cast<const uint16_t *>(laya)")),
@@ -93,7 +95,7 @@ BREAKS = [
     E("REG_052_boss_panel", "the panel is not in the pack", data=(PACKS + "BSPR.PAK", lambda b: b.replace(struct.pack("<I", fnv("navi_t_eng")), bytes(4)))),
     E("REG_043_player_effects", "the aura is not in the pack", data=(PACKS + "Z3SPR.PAK", lambda b: b.replace(struct.pack("<I", fnv("act__ac_eff_boost")), bytes(4)))),
     E("REG_100_music_table", "a track past its file", data=(PACKS + "MUSIC.TBL", lambda b: b[:72 + 36] + struct.pack("<I", 1 << 20) + b[72 + 40:])),
-    E("REG_103_sound_memory", "the zone bank over the loading picture", ("ps1/audio/spu.hh", "#define PS1_SPU_ZONE_CAP", "#define PS1_SPU_ZONE_CAP 0x70000 //")),
+    E("REG_103_sound_memory", "the zone bank over the loading picture", ("ps1/audio/spu.hh", "(PS1_SPU_ICON_BASE - PS1_SPU_ZONE_BASE)", "(PS1_SPU_ICON_BASE - PS1_SPU_ZONE_BASE + 0x1000u)")),
     E("REG_130_record_size", "records of 12 bytes", (STG, "off + 16 <= vram->size; off += 16", "off + 12 <= vram->size; off += 12")),
     E("REG_123_polls", "the second port every frame", ("ps1/platform/pad.cpp", "(++m_p2Probe & 31) == 0", "true")),
     # ---- sources
@@ -101,7 +103,7 @@ BREAKS = [
     E("REG_019_scratchpad", "a table in the scratchpad", (STG, "s_bgRunMap = nullptr; /* a", "*(volatile int *)0x1F800000 = 0; s_bgRunMap = nullptr; /* a")),
     E("REG_032_uploads", "an upload beside the list", (STG, "sr::gpuUploadVram(tmp,", "g_ps1GPU->uploadToVRAM(tmp,")),
     E("REG_032_uploads", "no wait before an upload", ("ps1/gpu_chain.cpp", "    chainWait();\n    g_ps1GPU->uploadToVRAM(data, rect);", "    g_ps1GPU->uploadToVRAM(data, rect);")),
-    E("REG_102_hooks", "the results voice is not connected", ("ps1/audio/audio.cpp", "g_ui_hooks.", "g_ui_hooks_.")),
+    E("REG_102_hooks", "the interface has no voices", (CORE, "g_ui_hooks.sfx = ", "g_ui_hooks_.sfx = ")),
     E("REG_128_bad_capture", "the list is not checked", ("tools/ps1/headless.sh", "bad --capture", "odd --capture")),
     E("REG_129_limb_switch", "the switch is ignored", ("tools/ps1/mkdisc.sh", 'LIMB_ASM="${LIMB_ASM:-1}"', "LIMB_ASM=1")),
 ]

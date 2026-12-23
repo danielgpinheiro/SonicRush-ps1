@@ -161,6 +161,7 @@ int main() {
         const int f[3] = {0, 2 * 255 / 31, 255}; int want = 0, got = 0;
         for (int k = 0; k < 2; k++) { want += (bright[k] - f[k]) * a / 31; got += bright[k] - c[k]; }
         CHECK(got * 10 >= want * 5, "level %d of 31 over a bright sky: darker by %d, the original by %d", a, got, want);
+        CHECK(got * 10 <= want * 14 + 240, "level %d of 31 is as strong as a full one: darker by %d, the original by %d", a, got, want);
         CHECK(got >= last - 24, "level %d is weaker than the one before", a);
         last = got;
     }
@@ -250,6 +251,10 @@ int main() {
     static uint8_t chr[65536]; static uint16_t blk[3 * 64], spr1[3 * 16];
     for (int i = 0; i < 65536; i++) chr[i] = 1 + (i * 31 + (i >> 8) * 7) % 255;
     for (int t = 0; t < 128; t++) blk[64 + t] = (uint16_t)(1 + (t * 37) % 1000 | (t % 4) << 10);
+    /* block 2: a plain packed 2x2 group, and one whose four tiles are mirrored */
+    const uint16_t plain[4] = {200, 201, 232, 233}, turned[4] = {300 | 1 << 10, 417 | 1 << 11, 35 | 3 << 10, 710 | 1 << 10};
+    for (int k = 0; k < 4; k++) { blk[128 + (k >> 1) * 8 + (k & 1)] = plain[k]; blk[128 + (k >> 1) * 8 + 2 + (k & 1)] = turned[k]; }
+    spr1[2] = 3;
     g_pack.numBlocks = 3; g_pack.count = 3;
     g_pack.sections[0] = {"BLKS", (uint8_t *)blk, sizeof blk}; g_pack.sections[1] = {"SPR1", (uint8_t *)spr1, sizeof spr1};
     g_pack.sections[2] = {"CHR0", chr, sizeof chr};
