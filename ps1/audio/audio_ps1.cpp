@@ -158,14 +158,16 @@ int audio_music_play_layers(const char *path, uint32_t loop_start, uint32_t loop
     s_musicDual = (vol0 > 0 || vol1 > 0);
     fadeSet(s_layerVol[0], vol0, 0);
     fadeSet(s_layerVol[1], vol1, 0);
-    s_activeLayer = (vol1 > vol0) ? 1 : 0;
 
     PS1XaPlay(tr, true);
     /* the new track's own channel, not g_srXaChannel (still the old track's while its start is deferred, RV-62) */
-    s_baseChannel = (uint8_t)PS1XaTrackChannel(tr);
-    if (s_activeLayer == 1 && s_baseChannel == 0) {
-        PS1XaSetChannel(1);
-    }
+    const int channel = PS1XaTrackChannel(tr);
+    /* layer 1 heard, or both: a pair of layers. A pair is always on channels 0 and 1, and Blaze's music is the pair's
+     * second one: its own channel is not the base (REG-139) */
+    const bool pair = vol1 > vol0 || (vol1 > 0 && vol1 == vol0);
+    s_baseChannel = pair ? 0u : (uint8_t)channel;
+    s_activeLayer = vol1 > vol0 ? 1 : pair ? (channel & 1) : 0;
+    if (pair && channel != s_activeLayer) PS1XaSetChannel((uint8_t)s_activeLayer);
     s_stats.starts++;
     applyCdVolume();
     return 0;
@@ -180,7 +182,8 @@ void audio_music_layer_volume(int layer, int vol, int frames) {
     fadeSet(s_layerVol[layer], vol, frames);
     /* Zero-seek dual-layer channel switch (Water Palace underwater / Dead Line gravity flip):
      * when one layer targets non-zero and the other targets zero, flip CdlSetfilter Ch0 <-> Ch1! */
-    const int newLayer = (s_layerVol[1].target > s_layerVol[0].target) ? 1 : 0;
+    const int t0 = s_layerVol[0].target, t1 = s_layerVol[1].target;
+    const int newLayer = t1 == t0 ? s_activeLayer : t1 > t0 ? 1 : 0; /* equal: between the two calls of a change */
     if (s_musicActive && newLayer != s_activeLayer && (s_layerVol[0].target > 0 || s_layerVol[1].target > 0)) {
         s_activeLayer = newLayer;
         PS1XaSetChannel((uint8_t)(s_baseChannel + (uint8_t)s_activeLayer));
