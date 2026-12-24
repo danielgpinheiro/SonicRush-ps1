@@ -59,11 +59,12 @@ def long_edge(b):
         p = [struct.unpack_from("<3h", b, vtx[1] + (fv + v0 + i) * 12) for i in range(nv)]
         for f in range(nf):
             o = fac[1] + (ff + f0 + f) * 8 + 4
-            i, j = b[o], b[o + 1]
-            for k in range(nv):
-                if p[i] != p[j] and all(abs(2 * m - x - y) <= 1 for x, m, y in zip(p[i], p[j], p[k])):
-                    b[o + 1] = k
-                    return bytes(b)
+            for c in (1, 2):
+                i, j = b[o], b[o + c]
+                for k in range(nv):
+                    if p[i] != p[j] and all(abs(2 * m - x - y) <= 2 for x, m, y in zip(p[i], p[j], p[k])):
+                        b[o + c] = k
+                        return bytes(b)
     raise ValueError("no row of faces")
 
 
