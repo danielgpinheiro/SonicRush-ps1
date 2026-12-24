@@ -120,7 +120,12 @@ int cs_data_load(void) {
     char path[160];
     if (s_data)
         return 0;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    /* a talk in a boss fight has little room: the tables a talk reads only (tools/ps1/pack_vfs.py) */
+    snprintf(path, sizeof(path), g_srCsTalkOnly ? "%s/cstalk.bin" : "%s/csdata.bin", g_cs_dir);
+#else
     snprintf(path, sizeof(path), "%s/csdata.bin", g_cs_dir);
+#endif
     s_data = (u8 *)cs_load_file(path, &s_data_size);
     if (!s_data || s_data_size < 8 || memcmp(s_data, "RCSD", 4) != 0 || rd16(s_data + 4) != 1) {
         free(s_data);

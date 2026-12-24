@@ -175,6 +175,18 @@ class Stages(Case):
                        for f, p in r.shots(2500))
             self.assertGreater(best[0], .25, f"{name(z, 2, c)}: no face in its box")
 
+    @reg(114, "boss 7 and the final boss without their talks")
+    def test_REG_114_talk_in_a_fight(self):
+        for z, c, opts, f in ((7, 0, "talkat=200", 4300), (6, 1, "lang=0 talkat=200", 11000)):
+            r = self.ran(scenario(f"talk_{z}{c}", f"progress=9 story={z},2,{c} card=0 autopress=40 {opts}", f, every=20))
+            said = [l for l in r.log if "SRUSH talk:" in l]
+            self.assertEqual(len(said), 2, f"{name(z, 2, c)}: {said}")
+            self.assertRegex(said[1], "read 1, code and variables same, pack same", name(z, 2, c))
+            self.assertFalse([l for l in r.log if "heap full" in l or "VRAM full" in l], name(z, 2, c))
+            # the talk's band across the frozen picture, one picture behind the next
+            band = [f for f, p in r.shots(2500) if emu.share(p, (0, 118, 320, 160), lambda r, g, b: 140 < r < 190 and 130 < g < 175 and b > 215) > .3]
+            self.assertGreater(len(band), 3, f"{name(z, 2, c)}: the talk is not on the screen")
+
     @reg(135, "Water Palace's boss with Blaze: the sky turns black for moments")
     def test_REG_135_black_sky(self):
         self.sky(1, 1)

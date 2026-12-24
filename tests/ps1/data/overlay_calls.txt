@@ -23,6 +23,7 @@ _ZN2sr9vsPs1LoadERK11MenuRequest
 _ZN2sr9vsPs1TickEPK10InputStatePKtS4_S4_
 _ZN2sr9vsPs1UiOkEv
 altitude_reset
+boss7_set_talk_hook
 boss_FX_Div
 boss_Model_Animate
 boss_Model_Init

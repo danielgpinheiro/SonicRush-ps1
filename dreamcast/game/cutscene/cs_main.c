@@ -88,10 +88,12 @@ int cutscene_zonemap_talk_id(int character, int step) {
 static void kill_all(void) {
     DemoScript_Kill();
     TalkDemo_Kill();
-    PlayerDemo_Kill();
-    TransformDemo_Kill();
-    Ending_Kill();
-    cs3d_reset();
+    if (!CS_TALK_ONLY) {
+        PlayerDemo_Kill();
+        TransformDemo_Kill();
+        Ending_Kill();
+        cs3d_reset();
+    }
     cs_quads_reset();
     BrightnessFade_Destroy();
     g_cs_freeze = g_cs_frozen = 0;
@@ -154,11 +156,15 @@ int cutscene_start(CsKind kind, int id, int character) {
 }
 
 int cutscene_active(void) {
+    if (CS_TALK_ONLY)
+        return TalkDemo_IsActive();
     return DemoScript_IsActive() || TalkDemo_IsActive() || PlayerDemo_IsActive() || TransformDemo_IsActive() ||
            Ending_IsActive();
 }
 
 int cutscene_is_fullscreen(void) {
+    if (CS_TALK_ONLY)
+        return 0;
     return PlayerDemo_IsActive() || TransformDemo_IsActive() || Ending_IsActive() ||
            (DemoScript_IsActive() && !TalkDemo_IsActive());
 }
@@ -183,6 +189,13 @@ int cutscene_run_frame(const InputState *in) {
     gPad.held = in ? pad_bits(in->held) : 0;
     gPad.trg = in ? pad_bits(in->pressed) : 0;
     cs_quads_reset();
+    if (CS_TALK_ONLY) {
+        BrightnessFade_Main();
+        TalkDemo_RunFrame();
+        cs_bgm_update();
+        TalkDemo_Draw();
+        goto drawn;
+    }
     if (!g_cs_frozen)
         cs3d_reset();   /* frozen: DisableSwapBuffersTask keeps the last 3D frame */
     /* task priority order (Task_RunList: while frozen, only group 7 tasks run) */
@@ -201,6 +214,7 @@ int cutscene_run_frame(const InputState *in) {
     TransformDemo_Draw();
     Ending_Draw();
     TalkDemo_Draw();
+drawn:
     s_frame++;
     if (!cutscene_active()) {
         s_running = 0;

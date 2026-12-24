@@ -36,7 +36,7 @@ void cs3d_shutdown(void);
 /* resident (ps1/game/core.cpp, ps1/demo.cpp): a zone map frame held at (448,256) for a CS_TALK_MAP; this frame's
  * draw buffer y */
 extern "C" void ps1_audio_set_temp_heap(void *(*alloc)(uint32_t), void (*release)(void *));
-extern "C" int g_srCsHeldFrame;
+extern "C" int g_srCsHeldFrame;   /* its x in VRAM (y 256), 0 = none */
 extern "C" int g_srFbY;
 
 namespace {
@@ -711,7 +711,7 @@ void csDraw() {
         /* GP0 80h: the held map frame into this frame's draw buffer, behind everything (no drawing offset) */
         if (uint32_t *w = sr::chainPrim(4, 1021)) {
             w[0] = 0x80000000u;
-            w[1] = (256u << 16) | 448u;
+            w[1] = (256u << 16) | (uint32_t)g_srCsHeldFrame;
             w[2] = ((uint32_t)g_srFbY << 16) | 0u;
             w[3] = (240u << 16) | 320u;
         }
@@ -747,7 +747,7 @@ void csDraw() {
     }
     /* the 3D scene (cs3d_ps1.cpp, boss runtime: OT 120..990), between the backdrop and the 2D in the OT; emitted after
      * the 2D so that a scene that fills the chain arena loses its own last faces, never a caption or a talk */
-    cs3d_draw_list(0);
+    if (!g_srCsTalkOnly) cs3d_draw_list(0);
     if (g_cs_bright != 0) emitBrightnessOverlay(4, 0, 0, 320, 240, g_cs_bright);
     s_frames++;
 }
@@ -768,12 +768,22 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, const CsStory *story, int k
         s_rects[2] = {448, 256, 384, 256, true};
     }
     /* a zone-map talk (D15-2): the map's last frame, held at (448,256) by the core, is the talk's background */
-    s_held = kind == CS_TALK_MAP && g_srCsHeldFrame;
-    if (s_held) s_rects[2] = {448, 256, 320, 240, true};
+    s_held = (kind == CS_TALK_MAP || g_srCsTalkOnly) && g_srCsHeldFrame;
+    if (s_held) s_rects[2] = {(int16_t)g_srCsHeldFrame, 256, 320, 240, true};
     /* the map step of a zone-map talk (the core passes -1 - step): ZoneMap_SelectTalkDemo's talk id */
     if (kind == CS_TALK_MAP && id < 0) id = cutscene_zonemap_talk_id(character, -1 - id);
     s_clut256Mask = 0;
     memset(s_clut16Mask, 0, sizeof(s_clut16Mask));
+    if (g_srCsTalkOnly) {
+        /* a talk in a boss fight: only what the core freed for it, the two pages right of the held frame and the
+         * CLUT rows 240..255 (core.cpp, bossTalk) */
+        const int16_t x1 = (int16_t)(g_srCsHeldFrame + 320);
+        s_rects[0] = {kVramX0, 0, 1024 - kVramX0, 256, true};
+        s_rects[1] = {kVramX0, 256, (int16_t)(x1 - kVramX0), 256, true};
+        s_rects[2] = {(int16_t)(x1 + 128), 256, (int16_t)(1024 - x1 - 128), 256, true};
+        s_clut256Mask = 0xFFFF0000u;
+        s_clut16Mask[2] = s_clut16Mask[3] = 0xFFFFFFFFu;
+    }
     s_vramFails = s_clutFails = s_frames = s_quadsMax = s_quadsLast = 0;
     constexpr uint32_t kTocBytes = 16 * 2048;
     s_toc = static_cast<uint8_t *>(heapAlloc(kTocBytes));
@@ -798,7 +808,7 @@ int opsRunFrame(const InputState *in) { return cutscene_run_frame(in); }
 void opsShutdown() {
     cutscene_shutdown();
     ps1_audio_set_temp_heap(nullptr, nullptr);
-    cs3d_shutdown();
+    if (!g_srCsTalkOnly) cs3d_shutdown();
     sr_vfs_unmount();
     printf("cutscene: end after %u frames, heap peak %u KiB fails %u, VRAM fails %u CLUT fails %u, quads max %u\n",
            (unsigned)s_frames, (unsigned)(s_heapPeak >> 10), (unsigned)s_heapFails, (unsigned)s_vramFails,

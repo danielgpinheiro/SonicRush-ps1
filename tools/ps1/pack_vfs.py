@@ -224,6 +224,17 @@ def csdata_sections(b: bytes) -> dict:
     return out
 
 
+def talk_tables(b: bytes) -> bytes:
+    """csdata.bin with only the sections a TalkDemo reads: a talk in a boss fight has little room (core.cpp, bossTalk)"""
+    sec = [(k, v) for k, v in csdata_sections(b).items() if k.startswith("td_") or k in ("sincos", "pd_bgm")]
+    head, body = b[:6] + struct.pack("<H", len(sec)), b""
+    at = (8 + 20 * len(sec) + 3) & ~3
+    for k, v in sec:
+        head += k.encode().ljust(12, b"\0") + struct.pack("<II", at + len(body), len(v))
+        body += v + b"\0" * (-len(v) % 4)
+    return head.ljust(at, b"\0") + body
+
+
 def csp_entries(b: bytes) -> list:
     n = struct.unpack_from("<I", b, 0)[0]
     ofs = list(struct.unpack_from(f"<{n}I", b, 4)) + [len(b)]
@@ -348,6 +359,7 @@ def main():
     files += extra
     if (src / "csdata.bin").exists() and (src / "talk/img.csp").exists():
         files += talk_bundles(src, prefix)
+        files.append((f"{prefix}/cstalk.bin", talk_tables((src / "csdata.bin").read_bytes())))
     toc = []
     seen = {}
     for key, p in files:

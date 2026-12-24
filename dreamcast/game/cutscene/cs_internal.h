@@ -40,6 +40,13 @@ typedef int BOOL;
 /* Screen / texel numbers of the 2D draw list (CsQuad, CsView): float on the Dreamcast; Q4 fixed point on the PS1
  * (R3000, no FPU: zero float ops, docs/ports/sonic-rush/execution/p15-cutscenes.md D15-8). CSN() takes a constant,
  * CSI() an integer. */
+/* PS1: a talk in a boss fight runs with only the talk's part of CUTSCENE.OVL in memory (ps1/game/core.cpp, bossTalk) */
+#if defined(SRUSH_PS1) && defined(__mips__)
+extern int g_srCsTalkOnly;
+#define CS_TALK_ONLY g_srCsTalkOnly
+#else
+#define CS_TALK_ONLY 0
+#endif
 #if defined(SRUSH_PS1) && defined(__mips__)
 #include "platform/vfs.h"
 /* the cutscene's allocations come from its own heap in the Pack + Pool arenas (ps1/render/cs_ps1.cpp) */

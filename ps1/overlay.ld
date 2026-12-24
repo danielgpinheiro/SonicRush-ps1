@@ -119,14 +119,19 @@ SECTIONS {
         .boss7ovl {
             __sru_boss7ovl_start = .;
             KEEP(*boss_ovl.o(.boss7ovl.reg .boss7ovl.ro))
-            *boss7.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            /* code first, then what the fight changes: a talk in the fight borrows the code's place (core.cpp, bossTalk) */
+            *boss7.o(.text* .rodata*)
+            __sru_boss7_vars = .;
+            *boss7.o(.data* .sdata* .bss* .sbss* COMMON)
             . = ALIGN(4);
             __sru_boss7ovl_end = .;
         }
         .bossfovl {
             __sru_bossfovl_start = .;
             KEEP(*boss_ovl.o(.bossfovl.reg .bossfovl.ro))
-            *boss_final.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            *boss_final.o(.text* .rodata*)
+            __sru_bossf_vars = .;
+            *boss_final.o(.data* .sdata* .bss* .sbss* COMMON)
             . = ALIGN(4);
             __sru_bossfovl_end = .;
         }
@@ -170,14 +175,26 @@ SECTIONS {
         }
         .cutsceneovl {
             __sru_cutsceneovl_start = .;
-            *cs_ps1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
+            /* The part a talk needs, first and by itself: a talk in a boss fight reads only this (core.cpp, bossTalk) */
+            *cs_ps1.o(.text* .rodata* .data* .sdata*)
+            *vfs.o(.text* .rodata* .data* .sdata*)
+            *cs_core.o(.text* .rodata* .data* .sdata*)
+            *cs_main.o(.text* .rodata* .data* .sdata*)
+            *cs_script.o(.text* .rodata* .data* .sdata*)
+            *cs_talk.o(.text* .rodata* .data* .sdata*)
+            *cs_sound.o(.text* .rodata* .data* .sdata*)
+            . = ALIGN(4);
+            __sru_cstalk_bss = .;
+            *cs_ps1.o(.bss* .sbss* COMMON)
+            *vfs.o(.bss* .sbss* COMMON)
+            *cs_core.o(.bss* .sbss* COMMON)
+            *cs_main.o(.bss* .sbss* COMMON)
+            *cs_script.o(.bss* .sbss* COMMON)
+            *cs_talk.o(.bss* .sbss* COMMON)
+            *cs_sound.o(.bss* .sbss* COMMON)
+            . = ALIGN(4);
+            __sru_cstalk_end = .;
             *cs_ending.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
-            *vfs.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
-            *cs_core.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
-            *cs_main.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
-            *cs_script.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
-            *cs_talk.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
-            *cs_sound.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *cs_player.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *cs_trans.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)
             *cs3d_ps1.o(.text* .rodata* .data* .sdata* .bss* .sbss* COMMON)

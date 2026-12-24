@@ -3,7 +3,7 @@
 #include "game/core.hh"
 #include <stdlib.h>
 extern "C" char __bss_end;
-extern "C" char __sru_specialovl_end[], __sru_cutsceneovl_end[], __sru_overlay_slot[], __sru_vs_start[], __sru_zonesovl_end[];
+extern "C" char __sru_specialovl_end[], __sru_cutsceneovl_end[], __sru_cstalk_bss[], __sru_cstalk_end[], __sru_boss7_vars[], __sru_bossf_vars[], __sru_overlay_slot[], __sru_vs_start[], __sru_zonesovl_end[];
 extern "C" void sr_heapSpill(int on);
 extern volatile uint32_t g_srHeapSpillBytes, g_srHeapSpillFails; /* the heap runs from here to the overlay slot (ps1/heapcap.ld) */
 #include "srbuild.h"
@@ -52,6 +52,7 @@ extern "C" {
 #include "ui/ui.h"
 #include "boss/boss.h"
 #include "boss/boss_extra.h"
+#include "boss/boss7.h"
 #include "engine/input.h"
 extern "C" {
 #include "demo/demo.h"
@@ -248,7 +249,7 @@ static dcp_bool gravityFlippedHook(void *, s32 x, s32 y) {
 static bool s_audioInited = false, s_saveBackendInited = false;
 static bool s_soakMode = false;
 /* P15: a full-screen cutscene (CUTSCENE.OVL) runs alone, then the core goes on with s_csAfter */
-enum class CsAfter { Menus, Stage, MenusCleared, ZoneMapResume, MenusEnding };
+enum class CsAfter { Menus, Stage, MenusCleared, ZoneMapResume, MenusEnding, BossFight };
 static MenuZoneMapResume s_zmResume;   /* CsAfter::ZoneMapResume: where the zone map goes on after its talk */
 static CsNext s_csNext = CS_NEXT_NONE; /* the finished cutscene's CsResult.next */
 static uint32_t s_csScore = 0, s_csTime = 0; /* CsAfter::MenusCleared: the act results the menus get */
@@ -290,6 +291,7 @@ extern "C" void *ps1_event_state_room(u32 bytes) {
 }
 static bool startSpecialInternal(int stage);
 static int s_spProfAt = 1500;
+static int32_t s_dbgTalkAt = 0;     /* SRDEBUG talkat=N: the fight's talk (Zone 7, Final Zone) at stage frame N */
 static uint16_t s_dbgProgress = 0;  /* SRDEBUG progress=N: the story progress the stage sees (the navigator speaks from 4) */
 static int s_dbgSpecial[3] = {-1, 0, 0};  /* SRDEBUG special=stage 0..6,quota,player: a Special Stage at boot */
 static int s_dbgCutscene[3] = {-1, 0, 0}; /* SRDEBUG cutscene=kind,id,character: run once before the menus */
@@ -298,7 +300,9 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
 extern "C" int g_srCsHeldFrame;
 extern "C" int g_srFbY;
 int g_srCsHeldFrame = 0;
-static void holdDisplayedFrame();
+extern "C" int g_srCsTalkOnly;
+int g_srCsTalkOnly = 0; /* CUTSCENE.OVL: only the talk's part is in memory (a talk in a boss fight) */
+static void holdDisplayedFrame(uint32_t x);
 static void startAfterCutscene();
 static uint32_t s_soakBaseHeap = 0, s_soakBaseSpu = 0, s_soakStepTick = 0;
 static int s_soakPhase = 0; /* 0=Title, 1=Stage, 2=ZoneMap */
@@ -378,7 +382,24 @@ static void ensureAudioInit() {
 static bool startStageInternal(const char *forcePak, int forceChara, int forceMode, int forceDiff, int forceLang,
                                bool isDemo);
 
+/* a talk inside a boss fight: see bossTalkStart */
+struct BossTalk {
+    uint32_t ovlLba, pakLba, pakBytes;
+    uint8_t *vars, *pak;      /* the overlay's variables start here; the boss pack in the arena */
+    uint32_t *list1, words;   /* the second drawing list (chainEnableBossDoubleBuf) */
+    int lang, want;           /* the talk asked for by the fight, 0 = none */
+    uint8_t *arenaMark, *heap, *keep;
+    uint32_t keepBytes;
+#if SR_DEBUG_OVERLAY || SR_TEST
+    uint32_t sum[2];
+#endif
+};
+static BossTalk s_bt;
+static void bossTalkHook(void *, s32 id) { s_bt.want = (int)id; }
+
 static void teardownStage() {
+    s_bt.want = 0;
+    s_bt.pak = nullptr;
     rumbleReset();
     if (demo_active()) demo_stop();
     sr_heapSpill(0);
@@ -984,6 +1005,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         syscall_flushCache();
         if (!lowSlotBoss()) { printf("SRUSH core: BOSSRT.OVL load fail\n"); return false; }
         bossSpec->regFn();
+        s_bt.ovlLba = lba;
     } else if (sr_ftbFind("ZONES.OVL", &lba, &sz) && sz > 0) {
         /* the battle code at its end only for a race (overlay.ld: at a sector) */
         const uint32_t full = (uint32_t)(__sru_zonesovl_end - __sru_overlay_slot);
@@ -1241,6 +1263,10 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             chainBegin();
             if (bossOk) {
                 g_arena[kArPack].alloc(bResUsed, 64);
+                s_bt.pak = bDst;
+                s_bt.pakLba = lba; s_bt.pakBytes = bResUsed;
+                s_bt.list1 = nullptr;
+                s_bt.lang = forceLang >= 0 && forceLang < 6 ? forceLang : 1;
                 printf("SRUSH core: %s ok (%uK, room=%uK)\n", bossSpec->bossPak,
                        (unsigned)(bResUsed >> 10), (unsigned)(g_arena[kArPack].room() >> 10));
                 /* The built-in pair (58 KiB) becomes one frame's list, a block here the other's: up to 14,848 words, as
@@ -1250,7 +1276,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
                 if (words > 14848u) words = 14848u;
                 if (words > 7424u)
                     if (uint32_t *b1 = reinterpret_cast<uint32_t *>(g_arena[kArPack].alloc(words * 4u, 64)))
-                        chainEnableBossDoubleBuf(b1, words);
+                        chainEnableBossDoubleBuf(s_bt.list1 = b1, s_bt.words = words);
                 printf("SRUSH core: drawing list %u words\n", (unsigned)words);
             } else {
                 printf("SRUSH core: %s load fail (cap=%u, free: Pack %u Pool %u Overlay %u)\n", bossSpec->bossPak,
@@ -1384,6 +1410,15 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             g_boss_hooks.sfx_stop = sound_boss_sfx_stop;
             g_boss_hooks.sfx_volume = sound_boss_sfx_volume;
 #endif
+            s_bt.want = 0;
+            s_bt.vars = nullptr;
+            if (!strcmp(bossSpec->name, "z73")) {
+                s_bt.vars = reinterpret_cast<uint8_t *>(__sru_boss7_vars);
+                boss7_set_talk_hook(bossTalkHook, nullptr);
+            } else if (!strcmp(bossSpec->name, "zf3")) {
+                s_bt.vars = reinterpret_cast<uint8_t *>(__sru_bossf_vars);
+                g_boss_hooks.talk = bossTalkHook;
+            }
             boss_set_difficulty(1);
             printf("SRUSH core: calling boss_init(%d)\n", (int)s_hdr->stage);
             int br = boss_init(s_hdr->stage, reinterpret_cast<const uint8_t *>(s_hdr), &s_player, 1);
@@ -1563,6 +1598,8 @@ static void readDebugTxt() {
         }
 #if SR_DEBUG_OVERLAY
         if (strncmp(c, "lang=", 5) == 0) s_menuLang = c[5] - '0';  /* 0..5: jpn eng fra deu ita spa */
+        if (strncmp(c, "talkat=", 7) == 0)
+            for (s_dbgTalkAt = 0, c += 7; *c >= '0' && *c <= '9'; c++) s_dbgTalkAt = s_dbgTalkAt * 10 + (*c - '0');
         if (strncmp(c, "progress=", 9) == 0) {
             for (s_dbgProgress = 0, c += 9; *c >= '0' && *c <= '9'; c++) s_dbgProgress = (uint16_t)(s_dbgProgress * 10 + (*c - '0'));
             c--;
@@ -1966,9 +2003,9 @@ static void finishSpecial() {
     startMenusInternal(false, MENU_EXIT_QUIT, 0, 3, 0, 0);
 }
 
-/* the frame on screen (the last one the menus drew) into (448,256) with GP0 80h, once the GPU is idle: CUTSCENE.OVL
+/* the frame on screen (the last one the menus drew) into (x,256) with GP0 80h, once the GPU is idle: CUTSCENE.OVL
  * keeps that rectangle for a CS_TALK_MAP and copies it behind the talk every frame */
-static void holdDisplayedFrame() {
+static void holdDisplayedFrame(uint32_t x) {
     loadingEnd(); /* never the loading picture in the kept frame */
     chainWait();
     /* coreTick runs after this frame's chainBegin: the menus' last drawn frame is in the other buffer */
@@ -1978,14 +2015,137 @@ static void holdDisplayedFrame() {
     while ((psyqo::Hardware::GPU::Ctrl & (1u << 26)) == 0) {}
     psyqo::Hardware::GPU::Data = 0x80000000u;
     psyqo::Hardware::GPU::Data = srcY << 16;
-    psyqo::Hardware::GPU::Data = (256u << 16) | 448u;
+    psyqo::Hardware::GPU::Data = (256u << 16) | x;
     psyqo::Hardware::GPU::Data = (240u << 16) | 320u;
     while ((psyqo::Hardware::GPU::Ctrl & (1u << 26)) == 0) {}
-    g_srCsHeldFrame = 1;
+    g_srCsHeldFrame = (int)x;
+}
+
+/* ============================================================================
+ * REG-114: the talks inside the fights of Zone 7 (ids 0xa / 0xb) and the Final Zone (0xf / 0x10). The Dreamcast draws
+ * the talk over the frozen fight (System_Freeze). Here the fight's last frame is kept in VRAM as the talk's background
+ * and the talk's part of CUTSCENE.OVL takes the place of the boss code; its heap is the end of the boss pack. Both are
+ * read again afterwards, only what the fight changed (the overlay's variables, whatever lies behind it) is kept in RAM.
+ * VRAM: boss pages 4..10, x 512..959 of y 256: five hold the frame, two the talk's pictures. The CLUT rows 240..255 the
+ * talk uses are kept in the 16 rows under the held frame.
+ * ============================================================================ */
+constexpr uint32_t kTalkHeap = 200u * 1024u;     /* 97 KiB of talk (Blaze, Japanese), 24 of tables, 32 of directory */
+constexpr uint32_t kTalkX = 512;
+
+static void vramCopy(uint32_t from, uint32_t to, uint32_t size) {
+    while ((psyqo::Hardware::GPU::Ctrl & (1u << 26)) == 0) {}
+    psyqo::Hardware::GPU::Data = 0x80000000u;
+    psyqo::Hardware::GPU::Data = from;
+    psyqo::Hardware::GPU::Data = to;
+    psyqo::Hardware::GPU::Data = size;
+    while ((psyqo::Hardware::GPU::Ctrl & (1u << 26)) == 0) {}
+}
+#if SR_DEBUG_OVERLAY || SR_TEST
+static uint32_t wordSum(const uint8_t *p, const uint8_t *end) {
+    uint32_t v = 0;
+    for (; p < end; p += 4) v = (v << 5 | v >> 27) ^ *reinterpret_cast<const uint32_t *>(p);
+    return v;
+}
+#endif
+
+__attribute__((optimize("Os"))) static void bossTalkEnd() {
+    BossTalk &b = s_bt;
+    uint8_t *slot = reinterpret_cast<uint8_t *>(__sru_overlay_slot);
+    chainWait();
+    g_srCsTalkOnly = g_srCsHeldFrame = 0;
+    vramCopy((496u << 16) | kTalkX, 240u << 16, (16u << 16) | 320u);
+    /* the boss's pages under the talk, through the heap the talk has left, then the navigator's */
+    bool ok = sr_cdReadBlocking(b.pakLba, 1, b.heap);
+    uint32_t at = 0, pages = 0;
+    for (unsigned i = 0; ok && i < le16(b.heap + 6); i++) {
+        const uint8_t *e = b.heap + 32u + i * 16u;
+        if (memcmp(e, "MTPG", 4) == 0) { at = le32(e + 4) >> 11; pages = le32(e + 8) >> 15; }
+    }
+    uint16_t x[8], y[8];
+    for (unsigned i = 0; i < 8; i++) { x[i] = (uint16_t)(kTalkX + 64u * i); y[i] = 256; }
+    if (pages > 4) ok = cdPagesToVram(b.pakLba + at + 4u * 16u, pages - 4u, b.heap, x, y) && ok;
+    ps1NaviFromCd(s_chara, b.lang, x, y, bossPakFreePages(x, y, 4), b.heap);
+    /* the RAM: the pack's end, the overlay's code, what the fight had changed */
+    const uint32_t from = (uint32_t)(b.heap - b.pak);
+    if (from < b.pakBytes) ok = sr_cdReadBlocking(b.pakLba + (from >> 11), (b.pakBytes - from) >> 11, b.heap) && ok;
+    ok = sr_cdReadBlocking(b.ovlLba, ((uint32_t)(b.vars - slot) + 2047u) >> 11, slot) && ok;
+    memcpy(b.vars, b.keep, b.keepBytes);
+    syscall_flushCache();
+    g_arena[kArPack].release(b.arenaMark);
+    if (b.list1) chainEnableBossDoubleBuf(b.list1, b.words);
+    else chainBegin();
+#if SR_DEBUG_OVERLAY || SR_TEST
+    printf("SRUSH talk: fight back, read %d, code and variables %s, pack %s\n", (int)ok,
+           wordSum(slot, b.vars + b.keepBytes) == b.sum[0] ? "same" : "CHANGED",
+           wordSum(b.heap, b.pak + b.pakBytes) == b.sum[1] ? "same" : "CHANGED");
+#else
+    if (!ok) printf("SRUSH talk: the fight could not be read again\n");
+#endif
+}
+
+__attribute__((optimize("Os"))) static void bossTalkStart() {
+    BossTalk &b = s_bt;
+    const int id = b.want;
+    b.want = 0;
+    uint32_t lba = 0, sz = 0;
+    uint8_t *slot = reinterpret_cast<uint8_t *>(__sru_overlay_slot);
+    uint8_t *codeEnd = reinterpret_cast<uint8_t *>(__sru_cstalk_bss), *end = reinterpret_cast<uint8_t *>(__sru_cstalk_end);
+    if (!b.pak || !b.vars || !sr_ftbFind("CUTSCENE.OVL", &lba, &sz)) return;
+    end = reinterpret_cast<uint8_t *>(((uintptr_t)end + 3u) & ~3u);
+    b.keepBytes = end > b.vars ? (uint32_t)(end - b.vars) : 0u;
+    Arena &a = g_arena[kArPack];
+    b.arenaMark = a.mark();
+    uint8_t *top = reinterpret_cast<uint8_t *>((uintptr_t)(a.mark() + a.room()) & ~63u);
+    /* the second drawing list is free too: its frame is drawn, and the talk builds into the built-in pair */
+    uint8_t *low = b.list1 ? reinterpret_cast<uint8_t *>(b.list1) : a.mark();
+    b.keep = top - ((b.keepBytes + 63u) & ~63u);
+    if (b.keep < low || b.keep < b.pak + kTalkHeap) {
+        printf("SRUSH talk: no room (%u B to keep)\n", (unsigned)b.keepBytes);
+        return;
+    }
+    b.heap = b.pak + ((uint32_t)(b.keep - b.pak - kTalkHeap) & ~2047u);
+    loadingScene();
+    holdDisplayedFrame(kTalkX);
+    vramCopy(240u << 16, (496u << 16) | kTalkX, (16u << 16) | 320u);
+    chainSetExternalArena(nullptr, nullptr, 0);
+    a.alloc(a.room() - 64u, 64);   /* nobody else takes from it meanwhile */
+#if SR_DEBUG_OVERLAY || SR_TEST
+    b.sum[0] = wordSum(slot, b.vars + b.keepBytes);
+    b.sum[1] = wordSum(b.heap, b.pak + b.pakBytes);
+#endif
+    memcpy(b.keep, b.vars, b.keepBytes);
+    g_ps1CutsceneOps = nullptr;
+    const uint32_t code = (uint32_t)(codeEnd - slot);
+    bool ok = sr_cdReadBlocking(lba, (code + 2047u) >> 11, slot);
+    if (ok) {
+        memset(codeEnd, 0, (size_t)(end - codeEnd));
+        syscall_flushCache();
+        cutscene_ovl_register();
+        CsStory st;
+        memset(&st, 0, sizeof(st));
+        st.character = s_chara;
+        st.zone = g_dcp_world.zone;
+        st.save_flags = gSaveData.unk8;
+        st.language = b.lang;
+        g_srCsTalkOnly = 1;
+        ok = g_ps1CutsceneOps && g_ps1CutsceneOps->start(b.heap, (uint32_t)(b.keep - b.heap), &st, CS_TALK, id, s_chara, nullptr);
+    }
+    if (!ok) {
+        printf("SRUSH talk: %#x not started\n", (unsigned)id);
+        g_ps1CutsceneOps = nullptr;
+        bossTalkEnd();
+        return;
+    }
+    printf("SRUSH talk: %#x, %u B kept, heap %uK, %uK of the pack to read again\n", (unsigned)id, (unsigned)b.keepBytes,
+           (unsigned)((uint32_t)(b.keep - b.heap) >> 10), (unsigned)((b.pak + b.pakBytes - b.heap) >> 10));
+    s_csAfter = CsAfter::BossFight;
+    s_csReq.character = s_chara;
+    s_inCutscene = true;
 }
 
 /* DC main.c cs_finish: DemoScript_Finish / TalkDemo_MarkSeen / StaffRoll_State_Finish write the save */
 static void startAfterCutscene() {
+    if (s_csAfter == CsAfter::BossFight) { bossTalkEnd(); return; }
     g_srCsHeldFrame = 0;
     if (s_csAfter == CsAfter::ZoneMapResume) {
         /* the talk over the zone map ended: the map again, at the step after the talk */
@@ -2110,6 +2270,13 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
     const uint32_t tick = g_srCoreTick;
 
 #if SR_MODEL_BENCH
+#if SR_DEBUG_OVERLAY
+    if (s_dbgTalkAt && s_isBoss && g_dcp_world.frame == (u32)s_dbgTalkAt) {
+        s_dbgTalkAt = 0;
+        s_bt.want = (g_dcp_world.zone == 6 ? 0xa : 0xf) + s_chara;
+    }
+#endif
+    if (s_bt.want) bossTalkStart();
     if (s_inCutscene && g_ps1CutsceneOps) {
         InputState in{};
         in.held = mapPs1ToInputState(padButtons);
@@ -2261,7 +2428,7 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
                 k = CS_SCRIPT; id = 4; zone = 6;
             }
             if (k != CS_NONE) {
-                if (k == CS_TALK_MAP) holdDisplayedFrame();
+                if (k == CS_TALK_MAP) holdDisplayedFrame(448);
                 g_ps1MenusOps->shutdown();
                 s_inMenus = false;
                 s_csReq = req;

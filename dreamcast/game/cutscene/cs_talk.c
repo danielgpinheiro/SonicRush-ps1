@@ -1349,7 +1349,7 @@ static void TalkDemo_InitSkippable(void) {
         break;
     case 0xe:
         if (f & 0x1000) {
-            u32 *pf = PlayerDemo_Flags();
+            u32 *pf = CS_TALK_ONLY ? NULL : PlayerDemo_Flags();
             TalkDemo_SetFlags(0, 0x100);
             if (pf)
                 *pf |= 0x100000;
@@ -1358,7 +1358,7 @@ static void TalkDemo_InitSkippable(void) {
     }
 }
 static void TalkDemo_MarkSeen(void) {
-    u32 *pf = PlayerDemo_Flags();
+    u32 *pf = CS_TALK_ONLY ? NULL : PlayerDemo_Flags();
     switch (gTalkDemoId) {
     case 0xa: g_cs_result.set_save_flags |= 0x20000; break;
     case 0xb: g_cs_result.set_save_flags |= 0x40000; break;

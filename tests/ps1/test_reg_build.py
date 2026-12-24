@@ -204,10 +204,24 @@ class Sources(unittest.TestCase):
             have = {f for f in fields(path, end) for t in src.values() if re.search(rf"{var}\.{f}\s*=\s*\w", t)}
             self.assertEqual(set(fields(path, end)) - have - unset, set(), f"{var}: never set")
 
-    @known_failure(114, "boss 7 and the final boss without their talks")
+    @reg(114, "boss 7 and the final boss without their talks")
     def test_REG_114_boss_talks(self):
-        self.assertTrue(any(re.search(r"g_boss_hooks\.talk\s*=\s*\w", code(p)) for p in ps1_sources(".cpp")),
-                        "g_boss_hooks.talk is never set")
+        src = "".join(code(p) for p in ps1_sources(".cpp"))
+        self.assertRegex(src, r"g_boss_hooks\.talk\s*=\s*\w", "the final boss's talk is never asked for")
+        self.assertRegex(src, r"boss7_set_talk_hook\(\s*\w", "boss 7's talk is never asked for")
+
+    @reg(114, "boss 7 and the final boss without their talks")
+    def test_REG_114_talk_part_stands_alone(self):
+        """in a fight only the talk's part of CUTSCENE.OVL is read: what it calls behind that part must be guarded"""
+        elf = release("srush.elf")
+        s = symbols(elf)
+        a, b, end = (s[n][0][0] for n in ("__sru_cstalk_bss", "__sru_cstalk_end", "__sru_cutsceneovl_end"))
+        self.assertLessEqual(b - SLOT, 128 * KIB, "the talk's part has grown: is there room to keep what it covers?")
+        dis = tool("objdump", "-d", "-j", ".cutsceneovl", f"--stop-address={a:#x}", elf)
+        out = {m[2] for m in re.finditer(r"\tjal?\t([0-9a-f]{8}) <([^>+]+)", dis) if b <= int(m[1], 16) < end}
+        # called only for whole cutscenes: CS_TALK_ONLY in cs_main.c / cs_talk.c, g_srCsTalkOnly in cs_ps1.cpp, scripts
+        ok = set(text("tests/ps1/data/talk_calls.txt").split())
+        self.assertEqual(sorted(out - ok), [], "new calls out of the talk's part: guard each, then add it to talk_calls.txt")
 
     @reg(132, "boss 7 without its one-shot effects, the water boss without its spray")
     def test_REG_132_boss_effect_hooks(self):
