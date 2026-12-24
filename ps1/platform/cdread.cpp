@@ -143,11 +143,15 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
         }
         psyqo::Hardware::CDRom::DataRequest = 0x80;
         psyqo::Hardware::SBus::Dev5Ctrl = 0x20943;
-        psyqo::Hardware::SBus::ComCtrl = 0x132c;
+        /* as psyqo since nugget def3aede: 32 cycles a word instead of the BIOS setting's 68; the CPU is stopped for the
+         * transfer in both cases. Put back at once: with 0x1323 the SPU loses half of the 32-bit writes. */
+        psyqo::Hardware::SBus::ComCtrl = 0x1323;
         DMA_CTRL[DMA_CDROM].MADR = reinterpret_cast<uintptr_t>(to);
         DMA_CTRL[DMA_CDROM].BCR = 512 | 0x10000;
         psyqo::Kernel::dmaReleaseBarrier();
         DMA_CTRL[DMA_CDROM].CHCR = 0x11000000;
+        dmaDrained();
+        psyqo::Hardware::SBus::ComCtrl = 0x132c;
         m_got = idx + 1;
         if (--m_count == 0) {
             setState(SrReadState::PAUSE);
