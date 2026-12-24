@@ -719,6 +719,19 @@ __attribute__((noinline, optimize("Os"))) static int skyClipTri(const SkyV &a, c
         if (pin != qin) out[n++] = pin ? skyLerpNear(p, q) : skyLerpNear(q, p); /* the same point from both faces */
     }
     if (n < 3) return 0;
+    if (!s_splitSky && s_splitCull) { /* facing away: before it is split, where no point is past the GTE's screen range */
+        int x[3], y[3], most = 0;
+        for (int i = 0; i < 3; i++) {
+            x[i] = (int16_t)out[i].sxy;
+            y[i] = out[i].sxy >> 16;
+            const int m = (x[i] < 0 ? -x[i] : x[i]) | (y[i] < 0 ? -y[i] : y[i]);
+            if (m > most) most = m;
+        }
+        if (most < 1023) {
+            const int cross = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+            if (s_splitCull == 1 ? cross > 0 : cross < 0) return 0;
+        }
+    }
     int d = skyTri(out[0], out[1], out[2], 7, cmd, untextured, pageHi, clutHi);
     if (n == 4) d += skyTri(out[0], out[2], out[3], 7, cmd, untextured, pageHi, clutHi);
     return d;
@@ -746,31 +759,49 @@ static inline bool limbIsNear(const uint32_t g[8]) {
 }
 /* The faces of a limb that srLimbDraw has just left out: one that passes the camera's plane, one larger than the GPU can
  * draw. The limb's matrix is still loaded. */
-__attribute__((noinline, optimize("Os"))) static int nearFaces(const SrLimbDrawArgs &da, int zScale) {
+__attribute__((noinline, optimize("O2"))) static int nearFaces(const SrLimbDrawArgs &da, int zScale) {
+    /* What each point says about its faces: outside one side of the view (all of a face's points: it cannot be seen), or
+     * behind / far enough out that a face may be left out. Most limbs have none of the last two, most faces the first. */
+    enum { kLeft = 1, kRight = 2, kUp = 4, kDown = 8, kSides = 15, kBehind = 16, kWide = 32 };
+    uint8_t code[64];
+    const unsigned nv = da.nv > 64 ? 64 : da.nv;
+    const unsigned all = srLimbCodes(nv, code);
+    if (!(all & (kBehind | kWide))) return 0;
+    if (all & kBehind)
+        for (unsigned i = 0; i < nv; i++) {
+            if (!(code[i] & kBehind)) continue;
+            /* no place on the screen: the view's side planes */
+            const uint8_t *v = da.verts + i * kVtxBytes;
+            write<Register::VXY0, Unsafe>(le32(v));
+            write<Register::VZ0, Safe>(le32(v + 4));
+            Kernels::rtps();
+            const int32_t vx = (int32_t)readRaw<Register::MAC1>() * s_camH, vy = (int32_t)readRaw<Register::MAC2>() * s_camH,
+                          vz = (int32_t)readRaw<Register::MAC3>();
+            if (vx + s_camOfx * vz < 0) code[i] |= kLeft;
+            if (vx - (320 - s_camOfx) * vz > 0) code[i] |= kRight;
+            if (vy + s_camOfy * vz < 0) code[i] |= kUp;
+            if (vy - (240 - s_camOfy) * vz > 0) code[i] |= kDown;
+        }
     s_splitSky = false;
     s_splitZShift = kBossZScaleBits - zScale;
     s_splitCull = da.cullMode;
     s_splitNear = modelNear();
     int drawn = 0;
-    for (unsigned f = 0; f < da.nf; f++) {
-        const uint8_t *fe = da.faces + f * 8;
-        const unsigned n = fe[0];
-        unsigned front = 0;
+    const uint8_t *fe = da.faces;
+    for (unsigned f = 0; f < da.nf; f++, fe += 8) {
+        const unsigned n = fe[0], c0 = code[fe[4]], c1 = code[fe[5]], c2 = code[fe[6]], c3 = n == 4 ? code[fe[7]] : c2;
+        const unsigned any = c0 | c1 | c2 | c3, both = c0 & c1 & c2 & c3;
+        if (!(any & (kBehind | kWide)) || (both & (kSides | kBehind))) continue;
         int x0 = 32767, x1 = -32768, y0 = 32767, y1 = -32768;
         for (unsigned k = 0; k < n; k++) {
             const uint8_t *r = SR_LIMB_PAD + fe[4 + k] * 8u;
             const int x = (int16_t)le16(r), y = (int16_t)le16(r + 2);
-            front += le16(r + 4) >= 16u;
             if (x < x0) x0 = x;
             if (x > x1) x1 = x;
             if (y < y0) y0 = y;
             if (y > y1) y1 = y;
         }
-        if (front == 0) continue;
-        if (front == n) {
-            if (x1 < 0 || x0 >= 320 || y1 < 0 || y0 >= 240) continue;
-            if (x1 - x0 < 1020 && y1 - y0 < 508 && x0 >= -1020 && x1 <= 1020 && y0 >= -510 && y1 <= 510) continue;
-        }
+        if (!(any & kBehind) && x1 - x0 < 1020 && y1 - y0 < 508 && x0 >= -1020 && x1 <= 1020 && y0 >= -510 && y1 <= 510) continue;
         drawn += skySplitFace(da.verts, fe, 0x24000000u | (da.tintRgb & 0xffffffu), false, da.pageHi, da.clutHi);
     }
     return drawn;

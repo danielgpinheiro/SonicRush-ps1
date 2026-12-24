@@ -6,14 +6,16 @@ namespace psyqo::GTE {
 enum class Safety { Safe, Unsafe };
 using enum Safety;
 enum class Register {
-    VXY0 = 0, VZ0 = 1, SXY0 = 12, SXY1 = 13, SXY2 = 14, SZ0 = 16, SZ3 = 19, MAC0 = 24, MAC3 = 27,
+    VXY0 = 0, VZ0 = 1, SXY0 = 12, SXY1 = 13, SXY2 = 14, SZ0 = 16, SZ3 = 19, MAC0 = 24, MAC1, MAC2, MAC3,
     R11R12 = 32, R13R21, R22R23, R31R32, R33, TRX, TRY, TRZ, OFX = 56, OFY, H, ZSF3 = 61, ZSF4
 };
 inline int32_t g_gte[64];
 template <Register R, Safety S = Safe> void write(uint32_t v) { g_gte[(int)R] = (int32_t)v; }
 template <Register R, Safety S = Safe> uint32_t readRaw() { return (uint32_t)g_gte[(int)R]; }
 namespace Kernels {
+inline long g_points; /* points transformed */
 inline void rtp(int v) {
+    g_points++;
     const int32_t *g = g_gte, *c = g_gte + 32;
     auto lo = [](int32_t x) { return (int64_t)(int16_t)x; };
     auto hi = [](int32_t x) { return (int64_t)(int16_t)(x >> 16); };

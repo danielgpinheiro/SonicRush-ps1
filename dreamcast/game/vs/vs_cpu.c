@@ -37,6 +37,10 @@
 typedef struct RvKnot { u16 f, x, y; } RvKnot;
 typedef struct RvRun { u16 f, pad; } RvRun;
 typedef struct RvPath { RvKnot k[RV_N]; RvRun r[RV_N]; } RvPath;
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* PS1: player 2's, in the block the race shares with the boss renderer (ps1/overlay.ld); free() leaves it alone */
+static RvPath s_rv __attribute__((section(".bss.stagework"), aligned(4)));
+#endif
 
 /* where a path was read last (the readers go by frames near each other) */
 typedef struct Cur {
@@ -307,7 +311,11 @@ int vs_cpu_begin(int who, const void *route, u32 route_size, u32 seed, int skill
     }
     c->incomplete = c->nl && ((c->pl ? ((const VsrpHeader *)route)->flags : h->flags) & VSR_INCOMPLETE);
     c->rvcap = RV_MAX;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    c->rv = who & 1 ? &s_rv : (RvPath *)malloc(sizeof(RvPath));
+#else
     c->rv = (RvPath *)malloc(sizeof(RvPath));
+#endif
     if (!c->rv) c->rvcap = 0;
     c->st.line_len = c->nl ? l_count(c, 0) : 0;
     return c->nl ? 0 : -1;

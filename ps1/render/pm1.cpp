@@ -1312,12 +1312,35 @@ __attribute__((optimize("Os"))) uint32_t pm1LitTint(const uint16_t light[3], uns
 /* Where pm1PlayerDraw's last packets are: a battle's second view repeats them (pm1PlayerRepeat). */
 static Pm1Drawn s_lastDraw;
 Pm1Drawn pm1PlayerLast() { return s_lastDraw; }
+/* The second image of a fast player (REG-056) is one more model, up to 3,000 words: it waits here until the rest of the
+ * picture is in the list, and is left out when it does not fit (REG-029: it took the place of the ground and the HUD). */
+static struct Image { uint32_t from, to, tint; int16_t dx, dy; bool own; } s_image[2];
+static unsigned s_images;
+#if SR_DEBUG_OVERLAY || SR_TEST
+volatile uint32_t g_srImages, g_srImagesLeftOut;
+#define IMAGE_COUNT(v) (v = v + 1)
+#else
+#define IMAGE_COUNT(v) ((void)0)
+#endif
+__attribute__((optimize("Os"))) void pm1PlayerImages(uint32_t keep) {
+    for (unsigned i = 0; i < s_images; i++) {
+        const Image &m = s_image[i];
+        if (chainRoom() >= m.to - m.from + keep) {
+            chainReplay(m.from, m.to, 160, 860, m.dx, m.dy, m.tint, m.own);
+            IMAGE_COUNT(g_srImages);
+        } else IMAGE_COUNT(g_srImagesLeftOut);
+    }
+    s_images = 0;
+}
 bool pm1PlayerRepeat(const Pm1Drawn &d, int32_t camDx, int32_t camDy) {
     /* whole packets off the screen were dropped: only a model that was well inside it can be repeated */
     constexpr int kR = 64;
     const int x = d.sx + 160, y = d.sy + 120;
     if (d.to <= d.from || x < kR || x > 319 - kR || y < kR || y > 239 - kR) return false;
-    return chainReplay(d.from, d.to, 160, 860, (int)camDx, (int)camDy);
+    if (!chainReplay(d.from, d.to, 160, 860, (int)camDx, (int)camDy)) return false;
+    if (d.tint && s_images < 2)
+        s_image[s_images++] = {d.from, d.to, d.tint, (int16_t)(d.dx + camDx), (int16_t)(d.dy + camDy), false};
+    return true;
 }
 
 /* s_palette at (sx, sy) from the middle of a 240-line view and z px towards the camera, which looks from the view's middle */
@@ -1422,10 +1445,13 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
     emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr, useCachedGte, 0, nullptr, 0, playerTint(p));
     /* Player_Draw: in fast moves the same model at the last frame's place, in one dark colour (0x6182 / 0x1a98) */
     s32 ax, ay, az;
-    if (dcp_model_afterimage(p, &ax, &ay, &az))
-        chainReplay(from, chainUsed(), 160, 860, (int)((ax >> 8) - (p->x >> 8)), (int)((ay >> 8) - (p->y >> 8)),
-                    p->chara == 1 ? 0x002e8484u : 0x00915d0fu);
-    s_lastDraw = {from, chainUsed(), (int16_t)sx, (int16_t)sy};
+    s_lastDraw = {from, chainUsed(), (int16_t)sx, (int16_t)sy, 0, 0, 0};
+    if (dcp_model_afterimage(p, &ax, &ay, &az)) {
+        s_lastDraw.dx = (int16_t)((ax >> 8) - (p->x >> 8));
+        s_lastDraw.dy = (int16_t)((ay >> 8) - (p->y >> 8));
+        s_lastDraw.tint = p->chara == 1 ? 0x002e8484u : 0x00915d0fu;
+        if (s_images < 2) s_image[s_images++] = {from, s_lastDraw.to, s_lastDraw.tint, s_lastDraw.dx, s_lastDraw.dy, true};
+    }
 }
 
 /* The posed player (s_world + visibility ready) through a camera: model = v * S(scaleQ12) * rot + trans (Q12 DS px,
@@ -2448,6 +2474,7 @@ void pm1PlayerSetSpeed(int32_t) {}
 void pm1PlayerSetSlotSpeed(int32_t) {}
 void pm1PlayerStep(DcPlayer *, int) {}
 void pm1PlayerDraw(const DcPlayer *, int32_t, int32_t) {}
+void pm1PlayerImages(uint32_t) {}
 void pm1PlayerDrawBoss(const DcPlayer *) {}
 void pm1GetPlayerDani(const uint8_t **out, uint32_t *outSz) { if (out) *out = nullptr; if (outSz) *outSz = 0; }
 void pm1GetPlayerDvis(const uint8_t **out, uint32_t *outSz) { if (out) *out = nullptr; if (outSz) *outSz = 0; }

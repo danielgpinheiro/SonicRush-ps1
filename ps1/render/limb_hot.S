@@ -687,3 +687,54 @@ srLimbDrawMixed:
     sw $s6, 0($s5)
     b .Lfaces_init
     nop
+
+/*
+ * unsigned srLimbCodes(unsigned nv, uint8_t *code): what srLimbDraw's points in the scratchpad say about their faces
+ * (boss_ps1.cpp nearFaces), one byte a point, all of them together returned:
+ *   1 left of the view, 2 right, 4 above, 8 below; 32 x outside -340..679 or y outside -133..373: a face can be larger
+ *   than the GPU draws; 16 alone: sz below 16, the point has no place on the screen.
+ */
+    .section .text.srLimbDraw, "ax", @progbits
+    .global srLimbCodes
+    .type srLimbCodes, @function
+
+srLimbCodes:
+    lui $a2, 0x1f80
+    li $a3, 319
+    li $t8, 239
+    li $v0, 0
+    li $t7, 16
+1:
+    lw $t0, 0($a2)
+    lhu $t1, 4($a2)
+    addiu $a0, $a0, -1
+    sll $t2, $t0, 16
+    sra $t2, $t2, 16            /* x */
+    sra $t3, $t0, 16            /* y */
+    li $t4, 16
+    slt $t5, $t1, $t7
+    bnez $t5, 2f
+    srl $t4, $t2, 31
+    slt $t5, $a3, $t2
+    sll $t5, $t5, 1
+    or $t4, $t4, $t5
+    srl $t5, $t3, 31
+    sll $t5, $t5, 2
+    or $t4, $t4, $t5
+    slt $t5, $t8, $t3
+    sll $t5, $t5, 3
+    or $t4, $t4, $t5
+    addiu $t5, $t2, 340
+    sltiu $t5, $t5, 1020
+    addiu $t6, $t3, 133
+    sltiu $t6, $t6, 507
+    and $t5, $t5, $t6
+    bnez $t5, 2f
+    ori $t4, $t4, 32
+2:
+    sb $t4, 0($a1)
+    or $v0, $v0, $t4
+    addiu $a1, $a1, 1
+    addiu $a2, $a2, 8
+    bgtz $a0, 1b
+    jr $ra

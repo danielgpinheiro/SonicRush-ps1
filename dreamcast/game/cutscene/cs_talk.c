@@ -256,15 +256,14 @@ static int bundle_img(CsPic *p, s32 v) {
     }
     return -1;
 }
+/* straight into the message layer: the extra ending's scene leaves no 7 KiB for a copy (REG-153) */
+static u8 s_msg_idx[128 * 56];
 static int bundle_msg(CsPic *p, s32 n) {
     u32 bpp, size, i, k;
     const u8 *src;
     if (!s_tb.b || n < (s32)tb32(4) || (u32)n >= tb32(4) + tb32(3))
         return -1;
     memset(p, 0, sizeof(*p));
-    p->blob = (u8 *)malloc(128 * 56);
-    if (!p->blob)
-        return -1;
     bpp = tb32(5);
     size = 128 * 56 * bpp / 8;
     {   /* the messages follow the script and the pictures */
@@ -278,10 +277,10 @@ static int bundle_msg(CsPic *p, s32 n) {
     }
     for (i = 0; i < size; i++)
         for (k = 0; k < 8 / bpp; k++)
-            p->blob[i * (8 / bpp) + k] = s_tb.b[28 + (src[i] >> (k * bpp) & ((1u << bpp) - 1))];
+            s_msg_idx[i * (8 / bpp) + k] = s_tb.b[28 + (src[i] >> (k * bpp) & ((1u << bpp) - 1))];
     p->img.w = 128;
     p->img.h = 56;
-    p->img.px = p->blob;
+    p->img.px = s_msg_idx;   /* blob NULL: nothing to free */
     return 0;
 }
 #endif
@@ -394,13 +393,16 @@ static void TalkDemo_FlipImage22x10(void) {
     }
 }
 /* message page (TalkDemo_LoadMessageBg): 16x7 tiles at (3,1) of BG1 */
+#if !(defined(SRUSH_PS1) && defined(__mips__))
 static u8 s_msg_idx[128 * 56];
+#endif
 static int s_msg_on;
 static void TalkDemo_LoadMessageBg(CsPic *p) {
     int y;
-    memset(s_msg_idx, 0, sizeof(s_msg_idx));
     s_msg_on = p != NULL;
-    if (p)
+    if (!p || p->img.px != s_msg_idx)
+        memset(s_msg_idx, 0, sizeof(s_msg_idx));
+    if (p && p->img.px != s_msg_idx)
         for (y = 0; y < 56 && y < p->img.h; y++)
             memcpy(s_msg_idx + y * 128, p->img.px + y * p->img.w, p->img.w < 128 ? p->img.w : 128);
     compose_box();

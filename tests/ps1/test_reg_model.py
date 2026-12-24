@@ -146,7 +146,8 @@ void bossCamGet(int32_t r[9], int32_t e[3], int *h, int *x, int *y) {
 }
 static uint16_t g_lights[3]; static bool g_lit; const uint16_t *bossLights() { return g_lit ? g_lights : nullptr; }
 static int g_replay[4], g_replays;
-bool chainReplay(uint32_t from, uint32_t to, int, int, int dx, int dy, uint32_t tint) {
+static uint32_t g_room = 7000; uint32_t chainRoom() { return g_room; }
+bool chainReplay(uint32_t from, uint32_t to, int, int, int dx, int dy, uint32_t tint, bool) {
     g_replay[0] = (int)(to - from); g_replay[1] = dx; g_replay[2] = dy; g_replay[3] = (int)tint; g_replays++; return true;
 }
 bool cdPagesToVram(uint32_t, uint32_t, uint8_t *, const uint16_t *, const uint16_t *) { return false; }
@@ -703,12 +704,21 @@ int main() {
     for (int c = 0; c < 2; c++) {
         p.chara = c; g_replays = 0;
         sr::pm1PlayerDraw(&p, 0, 0);
+        CHECK(g_replays == 0, "the image takes its room before the rest of the picture");
+        sr::pm1PlayerImages(100);
         CHECK(g_replays == 1 && g_replay[0] > 0, "fast: %d second images", g_replays);
         CHECK(g_replay[1] == -10 && g_replay[2] == -3, "it is %d, %d away, not at the last frame's place", g_replay[1], g_replay[2]);
         /* a light of the DS colour 0x6182 on Sonic (blue), 0x1a98 on Blaze (yellow), clipped as the DS does */
         const int t = g_replay[3], r = t & 255, g = t >> 8 & 255, b = t >> 16;
         CHECK(c ? r >= g && g > 2 * b : b > g && g > 2 * r, "character %d: colour %06x", c, t);
     }
+    g_replays = 0; g_room = g_replay[0] + 99;
+    sr::pm1PlayerDraw(&p, 0, 0);
+    sr::pm1PlayerImages(100);
+    CHECK(g_replays == 0, "REG-029: an image that does not fit is drawn");
+    g_room = 7000;
+    sr::pm1PlayerImages(100);
+    CHECK(g_replays == 0, "an image of the picture before");
 }
 """, m.pak(player_sections(raw)), asm=True)
 
@@ -964,6 +974,33 @@ int main() {
         self.assertTrue(floor(-200, 200), "a floor that passes under the camera is not drawn at all")
         self.assertFalse(floor(150, 200), "a floor behind the camera is drawn")
         self.assertEqual(len(floor(-200, -100)), 1, "a floor in front of the camera is one packet, drawn once")
+
+    @reg(152, "cutscenes and boss fights are slow: floors out of sight are clipped")
+    def test_REG_152_hidden_faces(self):
+        # the arena's floor passes under the camera: what is to the side or behind costs its points once, no clipping
+        def points(x, z0, z1):
+            v, f = [], []
+            for i in range(12):
+                y = -20 - i
+                v += [(x - 5, y, z0, 0), (x + 5, y, z0, 0), (x - 5, y, z1, 0), (x + 5, y, z1, 0)]
+                f.append((i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3))
+            m = Mesh(6, [(-1, (0, 0, 0))]).limb(v, f)
+            out = boss(r"""
+int main() {
+    load();
+    s_camEye[2] = 100 << 12;
+    boss_model_pose(&g_m[0], nullptr);
+    psyqo::GTE::Kernels::g_points = 0;
+    boss_model_draw(&g_m[0], 0);
+    printf("%ld %d\n", psyqo::GTE::Kernels::g_points, (int)g_list.size());
+}
+""", m.pak())
+            return [int(q) for q in out.split()]
+        for where in ((450, -200, 200), (-450, -200, 200), (0, 120, 200)):
+            n, drawn = points(*where)
+            self.assertEqual(drawn, 0, "it is in sight")
+            self.assertLessEqual(n, 2 * 48, f"points transformed for 48 out of sight at {where}")
+        self.assertGreater(points(0, -200, 200)[1], 12, "the floor under the camera is not repaired")
 
     @reg(150, "the final boss's sky is in bands of colour")
     def test_REG_150_eight_bit_page(self):

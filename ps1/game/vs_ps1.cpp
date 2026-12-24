@@ -44,7 +44,9 @@ constexpr uint32_t kTagBytes = 28; /* "VTAG" + the letters C P U, 1 bit a pixel,
 int s_cur, s_hudCur;          /* whose camera and zone effects, and whose HUD, the modules hold */
 uint8_t *s_route[2];
 uint32_t s_routeSize[2];
-uint32_t *s_otMem;
+/* view 1's tables, beside the stage's work arrays: the block the two share with the boss renderer has the room in a race,
+ * the arenas do not (REG-136: Altitude Limit 1 then had none for the rival's path) */
+__attribute__((section(".bss.stagework"), aligned(4))) uint32_t s_otMem[kViewOtWords];
 bool s_go, s_paused, s_pauseFresh, s_restart, s_uiPending;
 int s_pausePad;
 InputState s_in[2];           /* the frame's pads, for the pause menu (stepped with the UI) */
@@ -140,6 +142,8 @@ void loadRoute(int who, int chara) {
     if (!sr_ftbNeed(name, &lba, &sz) || !sz) { printf("SRUSH vs: %s missing\n", name); return; }
     uint8_t *p = arenaAny((sz + 2047u) & ~2047u);
     if (!p || !sr_cdReadBlocking(lba, (sz + 2047u) >> 11, p)) { printf("SRUSH vs: no room for %s\n", name); return; }
+    for (const ArenaKind k : {kArPool, kArPack}) /* the last sector's rest */
+        if (g_arena[k].mark() == p + ((sz + 2047u) & ~2047u)) g_arena[k].release(p + ((sz + 3u) & ~3u));
     s_route[who] = p;
     s_routeSize[who] = sz;
 }
@@ -176,8 +180,6 @@ void uiSkip() {
 
 bool vsPs1Load(const MenuRequest &r) {
     s_req = r;
-    s_otMem = reinterpret_cast<uint32_t *>(arenaAny(kViewOtWords * 4u));
-    if (!s_otMem) { printf("SRUSH vs: no room for the second view\n"); return false; }
     if (r.cpu) loadRoute(1, r.character2);
     /* tests: player 1 a CPU too, on its line where that leaves the heap its room */
     if (r.cpu == 2 && g_arena[kArPack].room() + g_arena[kArPool].room() > 96u * 1024u) loadRoute(0, r.character);
@@ -428,6 +430,7 @@ static void drawPlayer(int view, int who, int camX, int camY) {
 #endif
 }
 
+static uint32_t s_afterView0, s_restWords = 5000u;
 void vsPs1Draw(const StagePack &stage, int fbY) {
     secStart();
 #if SR_DEBUG_OVERLAY || SR_TEST
@@ -457,6 +460,9 @@ void vsPs1Draw(const StagePack &stage, int fbY) {
             ps1UiEmit(0);
         }
         if (const int fl = vs_fade_level(i)) ps1SprMasterBright(2, (int16_t)-fl);
+        /* view 0's images leave the room that all after them took in the last picture (the overlay: 1,200 words) */
+        pm1PlayerImages(i ? 1200u : s_restWords + (s_restWords >> 3) + 256u);
+        if (i == 0) s_afterView0 = chainUsed();
         chainViewEnd(fbY + (i ? kVsView1Y : 0), kVsViewH);
         sec(kSecHud);
     }
@@ -486,6 +492,7 @@ void vsPs1Draw(const StagePack &stage, int fbY) {
         ps1SprTileFlat(18, 0, 0, 320, 240, 0x000000u, true);
     }
     chainViewEnd(fbY, 240);
+    s_restWords = chainUsed() - s_afterView0;
     chainViewsLink();
     s_uiPending = false;
     sec(kSecOver);

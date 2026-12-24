@@ -26,5 +26,6 @@ void srLimbTransform(SrLimbRec *out, const void *verts, unsigned count);
 void srLimbDraw(SrLimbDrawArgs *args);
 void srLimbDrawMixed(SrLimbDrawArgs *args, const uint32_t *gtePal, uint32_t *lastPiPtr);
 void srLimbFaces(SrLimbDrawArgs *args);
+unsigned srLimbCodes(unsigned nv, uint8_t *code); /* after srLimbDraw */
 int srFaceClip(const SrLimbRec *rec, const uint8_t *idx, unsigned n);
 }

@@ -36,7 +36,11 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY);
 struct Pm1Drawn {
     uint32_t from, to;
     int16_t sx, sy;
+    int16_t dx, dy;   /* its second image (tint 0: none) */
+    uint32_t tint;
 };
+/* the second images of the players drawn in this view, when they leave `keep` words of the list free: after all else */
+void pm1PlayerImages(uint32_t keep);
 Pm1Drawn pm1PlayerLast(); /* what the last pm1PlayerDraw queued */
 /* the same model for a battle's second view, moved on the screen; false: draw it (it was cut by the first view's edge) */
 bool pm1PlayerRepeat(const Pm1Drawn &d, int32_t camDx, int32_t camDy);

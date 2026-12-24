@@ -66,6 +66,7 @@ static void run(uint32_t entry, uint32_t a0, uint32_t a1, uint32_t a2) {
         case 35: r[t] = rd<uint32_t>(ea); break;
         case 36: r[t] = rd<uint8_t>(ea); break;
         case 37: r[t] = rd<uint16_t>(ea); break;
+        case 40: wr<uint8_t>(ea, (uint8_t)r[t]); break;
         case 41: wr<uint16_t>(ea, (uint16_t)r[t]); break;
         case 43: wr<uint32_t>(ea, r[t]); break;
         case 50: cop[t] = rd<int32_t>(ea); break;
@@ -133,5 +134,10 @@ void srLimbTransform(SrLimbRec *out, const void *verts, unsigned n) {
 }
 void srLimbDraw(SrLimbDrawArgs *a) { limbCall(LIMB_DRAW, a, nullptr, nullptr); }
 void srLimbDrawMixed(SrLimbDrawArgs *a, const uint32_t *pal, uint32_t *last) { limbCall(LIMB_MIXED, a, pal, last); }
+unsigned srLimbCodes(unsigned nv, uint8_t *code) {
+    mips::run(LIMB_CODES, nv, 0x80020000, 0);
+    memcpy(code, mips::ram + 0x20000, nv);
+    return mips::r[2];
+}
 void srLimbFaces(SrLimbDrawArgs *a) { a->nv = 0; limbCall(LIMB_FACES, a, nullptr, nullptr); }
 }

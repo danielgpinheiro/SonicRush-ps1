@@ -52,6 +52,17 @@ class Runner(unittest.TestCase):
         with self.assertRaises(AssertionError):
             emulib.Case().ran(r)
 
+    @reg(154, "a message inside the debug build's performance line is lost")
+    def test_REG_154_cut_performance_line(self):
+        old = self.out / "cut"
+        old.mkdir()
+        (old / "run.log").write_text("".join(f"[ 1.0] I/TTY: {l}\n" for l in (
+            "PSYQo Application", "[PERF] t=1 fps=60/60 stackfree=5240B overlay_lines=4/8/5/1",
+            "[PERF] t=2 fps=60/60 SRUSH core: z12/son bound", "SRUSH after")))
+        r = emulib.Run("cut", old, [], 60, 0)
+        self.assertEqual(r.log, ["PSYQo Application", "SRUSH core: z12/son bound", "SRUSH after"])
+        self.assertEqual(len(r.perf), 1, "a line that was cut has no full set of numbers")
+
     @reg(127, ON_OLD)
     def test_REG_127_a_busy_emulator_is_not_a_pass(self):
         with mock.patch.object(emulib, "disc", lambda: (self.out, 0)), mock.patch.object(emulib, "busy", lambda: "DuckStation"), \

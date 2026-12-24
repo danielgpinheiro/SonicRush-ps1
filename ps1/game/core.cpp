@@ -1279,8 +1279,8 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
                 printf("SRUSH core: %s ok (%uK, room=%uK)\n", bossSpec->bossPak,
                        (unsigned)(bResUsed >> 10), (unsigned)(g_arena[kArPack].room() >> 10));
                 /* The built-in pair (58 KiB) becomes one frame's list, a block here the other's: up to 14,848 words, as
-                 * many as leave 24 KiB (no boss was seen to allocate here later). Water Palace with Blaze gets fewer. */
-                const uint32_t left = g_arena[kArPack].room(), keep = 24u * 1024u;
+                 * many as leave 20 KiB (no boss was seen to allocate here later). Water Palace with Blaze gets fewer. */
+                const uint32_t left = g_arena[kArPack].room(), keep = 20u * 1024u;
                 uint32_t words = left > keep ? ((left - keep) / 4u) & ~255u : 0u;
                 if (words > 14848u) words = 14848u;
                 if (words > 7424u)
@@ -1525,7 +1525,7 @@ static int32_t s_dbgRingAt = -1;     /* SRDEBUG ssring=N */
 static int32_t s_dbgAt[2] = {-1, 0};   /* SRDEBUG at=X,Y: the act starts there */
 static int32_t s_dbgItem[2] = {-1, 0}; /* SRDEBUG item=K,N: the contents of item box K at stage frame N */
 static bool s_dbgRumble = false;     /* SRDEBUG rumble=1: each change of the motor bytes on the TTY */
-static void readDebugTxt() {
+__attribute__((section(".testovl.start"), noinline)) static void readDebugTxt() {
     uint32_t lba = 0, sz = 0;
     if (!sr_ftbFind("SRDEBUG.TXT", &lba, &sz) || sz == 0 || sz > 2047) return;
     uint8_t *sec = g_srSector2k;
@@ -1701,13 +1701,13 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     g_arena[kArPool].reset();
     g_arena[kArOverlay].reset();
     if (vcacheSelfTest()) g_srCoreVcacheOk = 1;
+#if SR_DEBUG_OVERLAY || SR_TEST
+    readDebugTxt(); /* first: it lies in TEST.OVL, and every load after it uses that memory */
+#endif
 #if SR_AUDIO
     loadingEnable(ps1AudioLoadIcon());
 #endif
     readVersionTxt();
-#if SR_DEBUG_OVERLAY || SR_TEST
-    readDebugTxt();
-#endif
 
 #if SR_MODEL_BENCH
     uint32_t lba = 0, sz = 0;
@@ -3009,6 +3009,7 @@ bool coreDraw() {
     }
     uint16_t t5 = lines();
     if (s_hasUi) ps1UiDraw(s_screenFlash);
+    pm1PlayerImages(1000u); /* (the loading picture and the debug overlay come later) */
     g_srDrawSplit[4] = (uint16_t)(lines() - t5);
 #endif
 #else
@@ -3020,6 +3021,7 @@ bool coreDraw() {
         pm1DrawObjectModels(&s_player, s_camX, s_camY);
     }
     if (s_hasUi) ps1UiDraw(s_screenFlash);
+    pm1PlayerImages(1000u); /* (the loading picture and the debug overlay come later) */
 #endif
 #endif
     return true;

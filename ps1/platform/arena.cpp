@@ -60,7 +60,7 @@ bool arenaOwns(const void *p) {
     const uint8_t *b = reinterpret_cast<const uint8_t *>(&s_pools);
     const uint8_t *q = static_cast<const uint8_t *>(p);
     if (q >= b && q < b + sizeof(s_pools)) return true;
-    return q >= __sru_overlay_slot && q < __sru_overlay_slot + kArenaBytes[kArOverlay];
+    return q >= __sru_low_slot && q < __sru_overlay_slot + kArenaBytes[kArOverlay];
 }
 
 uint8_t *arenaTakeTop(ArenaKind kind, uint32_t bytes, uint32_t keep) {

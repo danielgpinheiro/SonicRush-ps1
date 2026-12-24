@@ -123,6 +123,8 @@ class Run:
         data = folder / "game"
         raw = (folder / "run.log").read_text(errors="replace") if (folder / "run.log").exists() else ""
         lines = [re.sub(r"\x1b\[[0-9;]*m", "", l.split("I/TTY: ", 1)[1]) for l in raw.splitlines() if "I/TTY: " in l]
+        # the debug build writes its [PERF] line in pieces, one a picture: another message can come between two of them
+        lines = [p for l in lines for p in (re.split(r"(?=SRUSH |cs: |cutscene: )", l, maxsplit=1) if l.startswith("[PERF]") else [l])]
         start = next((i for i, l in enumerate(lines) if "PSYQo Application" in l), 0)      # (the BIOS's own lines before it)
         self.log = [l for l in lines[start:] if not l.startswith("[PERF]")]
         self.perf = [dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", l)) for l in lines if l.startswith("[PERF]")]

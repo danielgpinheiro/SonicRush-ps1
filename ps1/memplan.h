@@ -35,7 +35,7 @@
 #if SR_DEBUG_OVERLAY
 #define SR_ARENA_POOL_BYTES (348u * 1024) /* the debug build's own code */
 #else
-#define SR_ARENA_POOL_BYTES (360u * 1024)
+#define SR_ARENA_POOL_BYTES (356u * 1024) /* 4 KiB to the heap: the menus and the demos need 23 KiB there (REG-109) */
 #endif
 #else
 #define SR_ARENA_PACK_BYTES (544u * 1024)
