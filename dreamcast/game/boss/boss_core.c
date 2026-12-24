@@ -118,6 +118,11 @@ void boss_ps1_set_data(const u8 *buf, u32 sz) {
     s_nchunks = s_njoints = s_neffs = s_nalens = s_nmatfiles = s_neffmats = 0;
 }
 void boss_ps1_register(const BossPs1Ops *ops) { s_ps1_ops = ops; }
+void boss_ps1_blend(s32 *mode, s32 *evy) {
+    *mode = *evy = 0;
+    if (s_ps1_ops && s_ps1_ops->blend)
+        s_ps1_ops->blend(mode, evy);
+}
 #endif
 
 static int boss_data_load(void) {

@@ -27,14 +27,14 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | Memory: heap, arenas, overlay slot | 16 | 10 | 4 | 2 | 0 |
 | Video memory, texture edges, colours | 14 | 10 | 3 | 1 | 0 |
 | Drawing list, GPU and its DMA | 9 | 5 | 2 | 2 | 0 |
-| 2D stages, sprites, HUD and effects | 29 | 23 | 3 | 3 | 0 |
-| 3D models and animation | 28 | 20 | 4 | 4 | 0 |
+| 2D stages, sprites, HUD and effects | 29 | 24 | 3 | 2 | 0 |
+| 3D models and animation | 29 | 22 | 4 | 3 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
 | Audio | 13 | 9 | 1 | 2 | 1 |
-| Game flow and logic | 16 | 12 | 0 | 3 | 1 |
+| Game flow and logic | 16 | 13 | 0 | 2 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **145** | 98 | 20 | 24 | 3 |
+| **All** | **146** | 102 | 20 | 21 | 3 |
 
 How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
 9 only by hand (`docs/ps1/regression-manual.md`), 3 not at all (the reason is in the entry).
@@ -118,7 +118,7 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-053 | Black lines between or inside the wave strips | A strip could be taller than the 8 rows that were drawn | `ps1/render/stage.cpp` `drawBg` | RV-30; the test shows it with shorter waves too, in the last 24 lines of the screen | code review | fixed | high | L3: `test_REG_053_short_waves`, `test_REG_053_tall_waves`; proven |
 | REG-054 | Navigator face never drawn, in the boss fights and on the zone map | Bosses: `UI_TEX_FACE` is skipped. Zone map: the face files (360 and 406 KB) do not fit in the menus' memory (425 KB with everything else) | — | RV-31 | code review | open | high | L1: `test_REG_054_navigator_face`, known failure |
 | REG-055 | Title card, navigator and demo label only in English | Only English art is packed | — | RV-38 | code review | open | high | L2: `test_REG_055_languages`, known failure |
-| REG-056 | Second, darker player image missing in fast moves | `dcp_model_afterimage` has no caller | — | RV-83 | code review | open | high | L1: `test_REG_056_afterimage`, known failure |
+| REG-056 | Second, darker player image missing in fast moves | `dcp_model_afterimage` has no caller | `ps1/render/pm1.cpp` `pm1PlayerDraw` (the packets once more, in one colour, at the last frame's place: `chainReplay` with a tint) | RV-83 | DS | fixed | high | L3: `test_REG_056_afterimage`; proven |
 | REG-057 | Leaf Storm: rope animation wrong | While he hangs on the rope the game moves the player in depth and shows him in perspective from the middle of the view (0x200 clear); `pm1PlayerDraw` drew him flat, so he left the rope | `ps1/render/pm1.cpp` `emitInDepth` | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L3: `test_REG_057_player_in_depth`; L5; proven |
 | REG-058 | Mirage Road: heat haze background wrong | The haze strips began at a whole tile row whatever the scroll said, so the picture jumped by up to 7 rows and moved in blocks; 28 of its mirrored tiles were stretched (REG-133) | `ps1/render/stage.cpp` `drawBg` | user 2026-12-06; P19 brief WP7 | DS, frames 2026-12-24 | fixed | high | L3: `test_REG_058_haze`; L5; proven |
 | REG-059 | Night Carnival: post lights wrong | Not found; the 20 lamps of act 1 are drawn at their posts, lit and dark, since the zone sprites carry their own colours (`13981712`) | not known | user 2026-12-06; P19 brief WP7 | DS, frames 2026-12-24 | fixed | medium | L5: by hand only |
@@ -155,12 +155,13 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-083 | Hands and feet through the body before a boss | Depth steps made for arenas in a shallow scene | `8746ed52` (`ps1/render/boss_ps1.cpp`, `cs3d_ps1.cpp`) | RV-93; user 2026-12-22 (R7) | DS | fixed | high | L3: `test_REG_083_depth_steps`; proven. L5: by hand |
 | REG-084 | Animations jump; player depth jumps | No blending; the pose cache also meant "boss" | `0991361b`, `338a9e41` (`ps1/render/pm1.cpp`) | RV-40, RV-41 | code review, DS | fixed | high | L3: `test_REG_084_depth_with_the_cache`; proven |
 | REG-085 | A half-blended pose for two pictures after a change | State kept for one draw too long | `edf8e365` (`ps1/render/pm1.cpp`) | p17 report | DS | fixed | medium | L3: `test_REG_085_pose_after_a_blend`; proven |
-| REG-086 | Player and effects without light or water tint | Never written; boss tint is a constant | — | RV-44 | code review | open | medium | L5: by hand only |
+| REG-086 | Player and effects without light or water tint | Never written; boss tint was a constant | `ps1/render/pm1.cpp` `playerTint` / `pm1LitTint` (the mean colour of the DS's lights, one per model); bosses 2, 3 and 7 set their own lights: `boss_ps1_set_lights` | RV-44 | DS | fixed | medium | L3: `test_REG_086_light`; proven. L5: the look |
 | REG-087 | Limb and pose limits unchecked: over 64 points, full arena, stale cache, visibility guess, one animation slot | Checks missing in packers and renderer | — | RV-45 to RV-49 | code review, never seen | open | medium | L2: `test_REG_087_limb_size`; proven |
 | REG-141 | Blaze's bosses have the colours of Sonic's (bosses 2 to 6 and F; in boss 1 the colours are the same) | The pack gave Blaze's palette files (`*_2p`) the colours of Sonic's (`*_1p`); boss 1 asked for fixed file numbers | `pack_boss.py` `_build_mpls`, `boss1.c` | Dreamcast port `6d32489e`, 2026-12-23 | pack compared with the game's files | fixed | medium | L2: `test_REG_141_blaze_boss_colours`; proven |
 | REG-142 | A boss's defeat has no radial lines and no white flash at the cuts | Never drawn (the Dreamcast port had not drawn them either) | `boss_ps1.cpp` `bossPs1DrawScreenFx`, `pack_boss.py` `_defeat_lines` | Dreamcast port `6d32489e`, 2026-12-23 | DS | fixed | medium | L3: `test_REG_142_defeat_screen`; proven |
 | REG-144 | The 3D objects of zones 2 to 6 (wheel, hand, table, hook, crane, glider) are not drawn at all | The linker merged the strings of `ZONES.OVL` into its last part, which is read only for a race: the objects had no model name | `ps1/build.mk` (`-fno-merge-constants` for the overlay's files) | found while fixing REG-060, 2026-12-24; since P17 | DS | fixed | high | L1: `test_REG_144_overlay_parts_keep_their_strings`; proven |
 | REG-145 | The 3D objects of all zones are drawn in one flat colour | The vertices were cut to 12 bytes in P17 and this packer never wrote the place in the texture page; the crane's mirrored textures were never made | `tools/ps1/pack_zone_gmk.py` | found while fixing REG-060, 2026-12-24; since P17 | DS | fixed | high | L2: `test_REG_145_objects_have_texture_places`; proven |
+| REG-146 | The final boss's white-out of the arena (between its phases) is missing | `bossf_blend` had no caller on the PS1 | `ps1/render/boss_ps1.cpp` `bossPs1DrawScreenFx`, `boss_ps1_blend` | found while fixing REG-132, 2026-12-24 | code review | fixed | high | L3: `test_REG_146_final_boss_white_out`; proven |
 
 ### CD and loading
 
@@ -209,7 +210,7 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-116 | Dead Line battles: players face left | Player created before the split line was known | `edf8e365` (`ps1/game/core.cpp`) | RV-82 | DS against host | fixed | high | L4: `test_REG_116_same_as_host`; proven |
 | REG-117 | Different results on Mac and MIPS: shifts, float rounding, an out-of-range read | Undefined shifts; truncated floats; a DS table read past its end | `f7e4bce3`, `2ff3494c` | p01 report; CC 12-22 | host | fixed | high | has the host suites (`tools/ps1/host_tests.sh`, `--san`, `twin_run.sh`) in `test-full`; unproven here |
 | REG-118 | Horizontal lines in the slides before the title | A picture cut on both sides was scaled the second time | `4d5b4db2` (`mn_titledemo.c`, `ovl2d.hh`) | RV-90; user 2026-12-22 (R3) | DS, PX | fixed | high | L3: `test_one_texel_a_pixel`; proven |
-| REG-132 | Boss 7 without its one-shot effects (boost, fire, smoke); Water Palace's boss without its water spray | The hooks `fx3d` and `water_fx` are set by the Dreamcast's `main.c` and never by the PS1 layer | — | found while writing the tests, 2026-12-23 | code review | open | high | L1: `test_REG_132_boss_effect_hooks`, known failure |
+| REG-132 | Boss 7 without its one-shot effects (boost, fire, smoke); Water Palace's boss without its water spray | The hooks `fx3d` and `water_fx` are set by the Dreamcast's `main.c` and never by the PS1 layer | `ps1/render/ps1_spr.cpp` `ps1SprFx3dSpawn` / `ps1SprFx3dWater`, set in `ps1/game/core.cpp` | found while writing the tests, 2026-12-23 | code review | fixed | high | L1: `test_REG_132_boss_effect_hooks`; L3: `test_REG_132_effects_in_the_arena`; proven |
 | REG-138 | **Pause, Restart: the act runs again but the screen stays black** | The Dreamcast's `main.c` loads the stage again; the PS1's `core.cpp` only calls `ui_stage_restart()`, so the black cover of the pause menu is drawn for ever | `385c83ed` (`ps1/game/core.cpp`): the act is loaded again from its start, with the lives as they are | the emulator test, 2026-12-23, zones 1 and 3 | DS, debug and release | fixed | high | L4: `test_REG_138_restart`; proven |
 | REG-134 | Debug and test discs: the attract demos never start (`demotab.bin missing`) | The 2,048 bytes for the table do not fit the debug build's resident heap (1,524 B left). The release plays them | — | the emulator test, 2026-12-23 | DS, debug disc | open | high | L4: `test_REG_134_debug_demos`, known failure |
 

@@ -18,7 +18,7 @@ SCPH-101 BIOS; the Dreamcast version of the same act is the reference picture. W
 | REG-063 | Altitude Limit act 1 (`story=5,0,0`): use the parachute and the lift platforms | Clean edges | A white line round them | fixed |
 | REG-045 | Leaf Storm act 1: boost for two seconds with the bright sky behind | A trail that gets thinner and fainter to its end | It ends early or has a hard edge | fixed |
 | REG-083 | `story=0,2,0`: watch Sonic in the talk before the boss, hands and feet above all | Hands stay in front of or behind the body | They flicker through the body | fixed |
-| REG-086 | Water Palace act 1: look at the player under water | Tinted like the scene | Full bright colours | open |
+| REG-086 | Water Palace act 1: look at the player under water | Tinted like the scene | Full bright colours | fixed 2026-12-24, not yet seen by the user |
 | REG-080 | Any boss: hit it once | It blinks; weak parts blink | No change of colour | fixed |
 | REG-104 | Water Palace's boss: listen while the picture rate is low | Each hit is heard with its picture | Sounds late or lost | open |
 

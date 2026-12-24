@@ -137,7 +137,11 @@ void bossCamGet(int32_t r[9], int32_t e[3], int *h, int *x, int *y) {
     for (int i = 0; i < 9; i++) r[i] = i % 4 ? 0 : 4096;
     memcpy(e, g_eye, 12); *h = 208; *x = 160; *y = 120;
 }
-bool chainReplay(uint32_t, uint32_t, int, int, int, int) { return false; }
+static uint16_t g_lights[3]; static bool g_lit; const uint16_t *bossLights() { return g_lit ? g_lights : nullptr; }
+static int g_replay[4], g_replays;
+bool chainReplay(uint32_t from, uint32_t to, int, int, int dx, int dy, uint32_t tint) {
+    g_replay[0] = (int)(to - from); g_replay[1] = dx; g_replay[2] = dy; g_replay[3] = (int)tint; g_replays++; return true;
+}
 bool cdPagesToVram(uint32_t, uint32_t, uint8_t *, const uint16_t *, const uint16_t *) { return false; }
 uint32_t *chainSubOtBegin(unsigned) { return g_ot + 160; }
 void chainSubOtEnd(uint32_t *, unsigned, int) {}
@@ -147,6 +151,7 @@ extern "C" {
 DcpHooks g_dcp_hooks; DcpWorld g_dcp_world;
 s16 dcp_sin(u16 a) { return (s16)lrint(sin(a * M_PI / 32768) * 4096); }
 s16 dcp_cos(u16 a) { return (s16)lrint(cos(a * M_PI / 32768) * 4096); }
+static int g_after; int dcp_model_afterimage(const DcPlayer *, s32 *x, s32 *y, s32 *z) { *x = 90 << 8; *y = 47 << 8; *z = 0; return g_after; }
 void dcp_model_palette_shift(const DcPlayer *, int *s) { s[0] = s[1] = s[2] = 0; }
 int boss_player_model(s32 *t, s32 *r) { /* the bosses' MTX_RotY33 */
     const s32 s = dcp_sin(g_turn), c = dcp_cos(g_turn), m[9] = {c, 0, -s, 0, 4096, 0, s, 0, c};
@@ -180,6 +185,7 @@ namespace sr {
 bool cdPagesToVram(uint32_t, uint32_t, uint8_t *, const uint16_t *, const uint16_t *) { return false; }
 void pm1GetPlayerDani(const uint8_t **, uint32_t *) {}
 void pm1GetPlayerDvis(const uint8_t **, uint32_t *) {}
+uint32_t pm1LitTint(const uint16_t l[3], unsigned d, unsigned a) { return 0x010203u + l[0] + (d << 8) + a; }
 }
 @STUBS@
 static std::vector<uint8_t> slurp(const char *n) {
@@ -244,6 +250,7 @@ s16 dcp_sin(u16 a) { return (s16)lrint(sin(a * M_PI / 32768) * 4096); }
 s16 dcp_cos(u16 a) { return (s16)lrint(cos(a * M_PI / 32768) * 4096); }
 BossGame g_boss_game; BossCamera data_ov000_0236a444;
 int boss_draw(int) { return 0; }
+static int g_blendMode, g_blendEvy; void boss_ps1_blend(int *m, int *e) { *m = g_blendMode; *e = g_blendEvy; }
 static int g_exc, g_white, g_flash;
 s32 boss_exc_background(void) { return g_exc; }
 s32 boss_brightness(void) { return g_white; }
@@ -252,7 +259,8 @@ void BossArena_ArcToCirclePos(s32, s32, s32, s32 *, s32 *, u16 *) {}
 }
 sr::Arena sr::g_arena[sr::kArCount];
 uint8_t *sr::Arena::alloc(uint32_t, uint32_t) { return nullptr; }
-namespace sr { void ps1SprMasterBright(int, int16_t br) { g_flash = br; } }
+static int g_flashAt, g_flashMost;
+namespace sr { void ps1SprMasterBright(int z, int16_t br) { g_flash = br; if (br > g_flashMost) { g_flashMost = br; g_flashAt = z; } } }
 """
 
 
@@ -624,7 +632,78 @@ int main() {
             self.assertAlmostEqual(wide, 2 * 3.2998 * k, delta=1.5, msg=f"size at {x, y, z}")
 
 
+    @reg(56, "the second, darker player image is missing in fast moves")
+    def test_REG_056_afterimage(self):
+        m = Mesh(9, [(-1, (0, 0, 0))]).limb([(-1, -1, 0, 0), (1, -1, 0, 0), (0, 2, 0, 0)], [(0, 1, 2)])
+        raw = dca([1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        pm1("""
+int main() {
+    load();
+    static DcPlayer p; p.x = 100 << 8; p.y = 50 << 8; p.disp_flags = 0x200;
+    CHECK(sr::pm1PlayerAttach(&p), "attach");
+    sr::pm1PlayerDraw(&p, 0, 0);
+    CHECK(!g_list.empty() && g_replays == 0, "slow: %d second images", g_replays);
+    g_after = 1;
+    for (int c = 0; c < 2; c++) {
+        p.chara = c; g_replays = 0;
+        sr::pm1PlayerDraw(&p, 0, 0);
+        CHECK(g_replays == 1 && g_replay[0] > 0, "fast: %d second images", g_replays);
+        CHECK(g_replay[1] == -10 && g_replay[2] == -3, "it is %d, %d away, not at the last frame's place", g_replay[1], g_replay[2]);
+        /* a light of the DS colour 0x6182 on Sonic (blue), 0x1a98 on Blaze (yellow), clipped as the DS does */
+        const int t = g_replay[3], r = t & 255, g = t >> 8 & 255, b = t >> 16;
+        CHECK(c ? r >= g && g > 2 * b : b > g && g > 2 * r, "character %d: colour %06x", c, t);
+    }
+}
+""", m.pak(player_sections(raw)), asm=True)
+
+    @reg(86, "the player has no light or water tint")
+    def test_REG_086_light(self):
+        m = Mesh(9, [(-1, (0, 0, 0))]).limb([(-1, -1, 0, 0), (1, -1, 0, 0), (0, 2, 0, 0)], [(0, 1, 2)])
+        raw = dca([1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        pm1("""
+static DcPlayer p;
+static uint32_t colour() { gpuClear(); sr::pm1PlayerDraw(&p, 0, 0); CHECK(!g_list.empty(), "not drawn"); return g_list[0]->w[0] & 0xffffff; }
+int main() {
+    load();
+    p.x = 100 << 8; p.y = 50 << 8; p.disp_flags = 0x200;
+    CHECK(sr::pm1PlayerAttach(&p), "attach");
+    g_dcp_world.zone = 2; g_dcp_world.act = 0;
+    CHECK(colour() == 0x808080, "dry: %06x", colour());
+    p.pf |= 0x4000000;
+    const uint32_t w = colour();
+    CHECK((w >> 16) > (w >> 8 & 255) && (w >> 8 & 255) > (w & 255), "under water: %06x is not blue", w);
+    p.pf = 0; g_dcp_world.zone = 3; g_dcp_world.act = 2;
+    CHECK(colour() != 0x808080, "the lights of boss 3 change nothing");
+    g_dcp_world.zone = 6;
+    const uint32_t b = colour();
+    CHECK(b != 0x808080, "the lights of boss 7 change nothing");
+    static const uint16_t white[3] = {0x7fff, 0x7fff, 0x7fff}, none[3] = {0, 0, 0}, red[3] = {31, 31, 31};
+    CHECK(sr::pm1LitTint(none, sr::kPlayerDiff, sr::kPlayerAmb) == 0, "no light: not black");
+    const uint32_t r = sr::pm1LitTint(red, sr::kPlayerDiff, sr::kPlayerAmb), f = sr::pm1LitTint(white, sr::kPlayerDiff, sr::kPlayerAmb);
+    CHECK(r > 0x60 && r < 0x100 && f == r * 0x10101u, "red light %06x, white light %06x", r, f);
+}
+""", m.pak(player_sections(raw)), asm=True)
+
+
 class Bosses(unittest.TestCase):
+    @reg(146, "the final boss's white-out of the arena is missing")
+    def test_REG_146_final_boss_white_out(self):
+        boss(r"""
+
+int main() {
+    s_pakReady = true;
+    g_white = 0;
+    for (int mode = 0; mode < 3; mode++) for (int evy : {0, 5, 16}) {
+        g_flash = 0; g_flashAt = 0; g_blendMode = mode; g_blendEvy = evy;
+        bossPs1DrawScreenFx();
+        const int want = mode == 2 ? evy : 0;
+        CHECK(g_flashMost == want, "mode %d, level %d: white %d", mode, evy, g_flashMost);
+        CHECK(!want || (g_flashAt > 16 && g_flashAt < 120), "bucket %d is not between the arena and the HUD", g_flashAt);
+        g_flashMost = 0;
+    }
+}
+""")
+
     @reg(142, "a boss's defeat has no radial lines and no white flash")
     def test_REG_142_defeat_screen(self):
         # every screen pixel of both pictures shows the texel that the DS's 256 x 192 picture has there

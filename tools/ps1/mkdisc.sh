@@ -530,6 +530,18 @@ if [ "$IS_CORE" = 1 ] || [ "$IS_MENU" = 1 ] || [ "$IS_BOSS" = 1 ]; then
 $AID_LINE" ;;
     esac
 fi
+# The 3D boss runtime (overlay.ld's shared region): boss acts, 3D cutscenes, Special Stages
+if [ "$IS_BOSS" = 1 ] || [ "$IS_MENU" = 1 ]; then
+    [ -s "$BIN_OUT/Overlay.bossrtovl" ] || { echo "mkdisc.sh: Overlay.bossrtovl missing" >&2; exit 1; }
+    cp "$BIN_OUT/Overlay.bossrtovl" "$ISO/BOSSRT.OVL"
+    RT_LINE="<file name=\"BOSSRT.OVL\" type=\"data\" source=\"$ROOT/$ISO/BOSSRT.OVL\" date=\"$DATE\"/>"
+    case "$PAK_LINE" in
+    "<dir name=\"DATA\">"*) PAK_LINE="${PAK_LINE%</dir>}$RT_LINE
+</dir>" ;;
+    *) PAK_LINE="$PAK_LINE
+$RT_LINE" ;;
+    esac
+fi
 python3 -I tools/ps1/filetable.py blank "$ISO/FILES.TBL"
 python3 - "$ISO/PAD.BIN" <<'PY'
 import sys

@@ -25,11 +25,15 @@ static DsprImage g_img[1]; const DsprImage *spr_image(const ObjSprite *) { retur
 void spr_init(ObjSprite *s, const ObjRes *r, u16 anim, u32 fl) { memset(s, 0, sizeof *s); s->res = r; s->anim = anim; s->flags = fl; }
 void spr_process(ObjSprite *, void (*)(void *, const HboxEvent *), void *) {}
 int ui_debug_sorted(const UiQuad ***) { return 0; } void ui_draw_tr(void) {}
+static int g_resLoads, g_resFrees; static ObjRes *g_fxRes;
+int obj_res_load(ObjRes *r, const char *, const char *, const char *) { g_resLoads++; if (!g_fxRes) return 1; *r = *g_fxRes; return 0; }
+void obj_res_free(ObjRes *r) { g_resFrees++; r->loaded = 0; }
 }
 uint8_t g_srSector2k[2048];
 bool sr_cdReadBlocking(uint32_t, uint32_t, void *) { return false; } bool sr_ftbFind(const char *, uint32_t *, uint32_t *) { return false; }
 namespace sr { bool cdPagesToVram(uint32_t, uint32_t, uint8_t *, const uint16_t *, const uint16_t *) { return false; }
-void stageLendUiPage(bool) {} bool bossCamProject24_8(int, int, int, int *, int *, int *, int *) { return false; } }
+void stageLendUiPage(bool) {} static bool g_cam;
+bool bossCamProject24_8(int32_t x, int32_t y, int32_t z, int *sx, int *sy, int *otz, int32_t *sc) { *sx = x >> 8; *sy = y >> 8; *otz = 200 + (z >> 8); *sc = 4096; return g_cam; } }
 
 static SprImgRec g_rec{}; static SprResRec g_res{}; static ObjRes g_ores{};
 static ObjSprite sprite(int page, int u, int v, int w, int h, int ox, int oy) {
@@ -50,6 +54,7 @@ STAGE = r"""
 extern "C" {
 ObjCamera g_obj_camera[3]; static ZfxLine g_lines[192];
 int zonefx_bldy_level(void) { return 0; }
+} namespace sr { void lowSlotStage() {} bool lowSlotIsBoss() { return false; } } extern "C" {
 void zonefx_host_palettes(const uint16_t *, const uint16_t *, int) {} void zonefx_host_reinit_palettes(void) {}
 void zonefx_init(struct Level *, int, int) {} void zonefx_update(void) {}
 const ZfxLine *zonefx_lines(void) { return g_lines; } static int g_sky; int zonefx_sky_rows(void) { return g_sky; } const uint16_t *zonefx_palette(int) { return nullptr; }
@@ -132,6 +137,26 @@ int main() {
     static uint16_t m[2 + 600 * 2]; m[0] = 600; m[1] = 2; m[2 + 600 + 540] = 77;      /* block at x 34,560 */
     StageSection s{"LAYA", (const uint8_t *)m, sizeof m};
     CHECK(layerId(s, 600, 2, 540, 1) == 77 && layerId(s, 600, 2, 600, 0) == 0 && layerId(s, 600, 2, -1, 0) == 0, "block lookup");
+}""")
+
+    @reg(132, "the bosses' one-shot effects are missing")
+    def test_REG_132_effects_in_the_arena(self):
+        run_render(SPRITES, r"""
+int main() {
+    sprite(0, 0, 0, 16, 16, 0, 0); g_ores.n_anims = 3; g_fxRes = &g_ores; g_cam = true;
+    ps1ObjectsDrawBoss(); CHECK(g_list.empty(), "something is drawn before the first effect");
+    CHECK(ps1SprFx3dSpawn(nullptr, "fire", 3, 0, 0, 0, 0, 0) < 0, "an animation the sprite does not have");
+    CHECK(ps1SprFx3dSpawn(nullptr, "fire", 1, 50 << 8, 60 << 8, 0, 0, 0) >= 0, "the effect is refused");
+    ps1SprFx3dWater(nullptr, 100 << 8, 120 << 8, 0);
+    ps1SprFx3dTick();
+    gpuClear(); memset(g_px, 0, sizeof g_px); ps1ObjectsDrawBoss(); gpuRun();
+    CHECK(g_list.size() == 2 && g_px[62][52].drawn && g_px[122][102].drawn, "%d effects drawn", (int)g_list.size());
+    s_fx3d[0].spr.flags |= SPR_STOPPED; ps1SprFx3dTick();                          /* its animation has ended */
+    gpuClear(); ps1ObjectsDrawBoss(); CHECK(g_list.size() == 1, "an ended effect stays");
+    int n = 0; while (ps1SprFx3dSpawn(nullptr, "fire", 0, 0, 0, 0, 0, 0) >= 0 && n < 99) n++;
+    CHECK(n < 99, "no limit");
+    ps1SprFx3dFree(); gpuClear(); ps1ObjectsDrawBoss();
+    CHECK(g_list.empty() && g_resFrees == g_resLoads - 0 && g_resFrees > 0, "after the act: %d drawn, %d of %d freed", (int)g_list.size(), g_resFrees, g_resLoads);
 }""")
 
     @reg(45, "boost trail flat or too short")

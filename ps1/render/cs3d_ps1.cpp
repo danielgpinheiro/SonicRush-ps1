@@ -12,6 +12,7 @@
 
 #include <psyqo/xprintf.h>
 
+#include "platform/arena.hh"
 #include "platform/cdread.hh"
 #include "gpu_chain.hh"
 #include "render/boss_ps1.hh"
@@ -174,6 +175,7 @@ extern "C" {
 void cs3d_scene(const char *pack) {
     uint32_t lba = 0, size = 0;
     if (!pack || !pack[0] || strcmp(pack, s_pack) == 0) return;
+    if (!sr::lowSlotBoss()) return;
     chainBig(false);
     /* the work block is this cutscene's only after its first pack (s_res): before that it may be the stage boss
      * runtime's, in an arena the cutscene's start reset (the overlay slot now holds CUTSCENE.OVL) */
@@ -259,7 +261,7 @@ void cs3d_shutdown(void) {
     if (s_chainBuf || s_chainSingle) sr::chainSetExternalArena(nullptr, nullptr, 0);   /* the heap goes with the cutscene */
     s_chainBuf = nullptr;
     s_chainSingle = false;
-    sr::bossPakReset();
+    if (sr::lowSlotIsBoss()) sr::bossPakReset();
     s_pack[0] = 0;
     s_res = nullptr;
     s_scratch = nullptr;

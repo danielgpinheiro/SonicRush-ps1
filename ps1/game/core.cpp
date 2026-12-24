@@ -399,6 +399,7 @@ static void teardownStage() {
         s_hasUi = false;
     }
     if (s_hasObj) {
+        ps1SprFx3dFree();
         objects_shutdown();
         s_hasObj = false;
     }
@@ -831,6 +832,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         g_arena[kArPack].reset();
         g_arena[kArOverlay].reset();
         uint32_t bLba = lba, bSz = sz;
+        if (!lowSlotBoss()) { printf("SRUSH core: BOSSRT.OVL load fail\n"); return false; }
         if (!sr_ftbFind("BOSSEX.OVL", &lba, &sz) || sz == 0) { printf("SRUSH core: BOSSEX.OVL missing\n"); return false; }
         const uint32_t ovlAligned = (sz + 2047u) & ~2047u;
         uint8_t *ovlDst = g_arena[kArOverlay].alloc(ovlAligned, 64);
@@ -979,6 +981,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             return false;
         }
         syscall_flushCache();
+        if (!lowSlotBoss()) { printf("SRUSH core: BOSSRT.OVL load fail\n"); return false; }
         bossSpec->regFn();
     } else if (sr_ftbFind("ZONES.OVL", &lba, &sz) && sz > 0) {
         /* the battle code at its end only for a race (overlay.ld: at a sector) */
@@ -1357,6 +1360,8 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             g_boss_hooks.navi = ui_boss_navi;
             g_boss_hooks.help = bossHelpHook;
             g_boss_hooks.cleared = bossClearedHook;
+            g_boss_hooks.fx3d = ps1SprFx3dSpawn;
+            g_boss_hooks.water_fx = ps1SprFx3dWater;
 #if SR_AUDIO
             g_boss_hooks.music = bgm_boss_music_hook;
             g_boss_hooks.music_stop = bgm_boss_music_stop_hook;
@@ -2486,7 +2491,10 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
         if (s_hasObj) {
             objects_update(&s_player);
         }
-        if (s_isBoss) boss_update(&s_player);
+        if (s_isBoss) {
+            boss_update(&s_player);
+            ps1SprFx3dTick();
+        }
         if (s_hasObj) camera_frame_end();
         rumbleStage(&s_player);
 #if SR_DEBUG_OVERLAY || SR_TEST

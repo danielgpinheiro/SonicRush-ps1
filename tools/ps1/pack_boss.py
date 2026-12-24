@@ -56,6 +56,11 @@ MAX_BOSS_PAGES = 12
 MAX_BOSS_CLUTS = 138
 
 
+def _lit_word(light: int, ambient: int) -> int:
+    """MMAT's last word: light mask << 16 | ambient colour (DS 15-bit); 0 for a material without lights."""
+    return 0 if not light & 7 else (light & 7) << 16 | (ambient >> 19 & 31) | (ambient >> 6 & 0x3E0) | (ambient << 7 & 0x7C00)
+
+
 def _fnv1a(s: str) -> int:
     h = 2166136261
     for b in s.encode("latin-1"):
@@ -659,7 +664,8 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         for (texture, flags, alpha, light, poly, _pad, diffuse, ambient, specular,
              emission, uva, uvd, uve, uvf) in model["materials"]:
             m_mats.append(struct.pack(rcm.MAT_FMT, texture, flags, diffuse,
-                                      rcm._q12(uva), rcm._q12(uvd), rcm._q12(uve), rcm._q12(uvf), 0))
+                                      rcm._q12(uva), rcm._q12(uvd), rcm._q12(uve), rcm._q12(uvf),
+                                      _lit_word(light, ambient)))
             if (flags & 0x10) and texture < len(model["textures"]):
                 trans_tex_idxs.add(texture)
         m_texs = []

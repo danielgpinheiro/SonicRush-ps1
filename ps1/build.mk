@@ -80,7 +80,7 @@ OVERLAYSCRIPT := $(ROOT)/ps1/overlay.ld
 EXTRA_LDSCRIPT := $(ROOT)/ps1/heapcap.ld
 ifeq ($(CORE),1)
 ifeq ($(MODEL_BENCH),1)
-OVERLAYSECTION := .testovl .zonesovl .boss1ovl .boss2ovl .boss3ovl .boss4ovl .boss6ovl .boss7ovl .bossfovl .bossexovl .menusovl .cutsceneovl .specialovl
+OVERLAYSECTION := .testovl .bossrtovl .zonesovl .boss1ovl .boss2ovl .boss3ovl .boss4ovl .boss6ovl .boss7ovl .bossfovl .bossexovl .menusovl .cutsceneovl .specialovl
 else
 OVERLAYSECTION := .testovl
 endif

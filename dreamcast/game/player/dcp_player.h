@@ -423,5 +423,6 @@ void dcp_update_ride_max(DcPlayer *p);     /* Player_Unk_ov000_023460ec */
 
 /* ModelPalette_ShiftColor of the player model this frame: (r, g, b) in 5-bit steps (dcp_player.c) */
 void dcp_model_palette_shift(const DcPlayer *p, int out[3]);
+int dcp_model_afterimage(const DcPlayer *p, s32 *x, s32 *y, s32 *z);   /* Player_Draw: 1 + its place in fast moves */
 
 #endif

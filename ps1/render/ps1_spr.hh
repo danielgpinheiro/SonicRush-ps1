@@ -22,6 +22,11 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY, int view = -1);
 
 /* Draw boss-arena rings, ring sparkles, and 3D FX projected through the active 3D boss camera. */
 void ps1ObjectsDrawBoss();
+/* The bosses' one-shot 3D BAC effects (objects_fx3d_spawn, obj_draw.c): g_boss_hooks.fx3d and .water_fx */
+int ps1SprFx3dSpawn(void *, const char *bac, int32_t anim, int32_t x, int32_t y, int32_t z, uint32_t flags, int32_t scale);
+void ps1SprFx3dWater(void *, int32_t x, int32_t y, int32_t z);
+void ps1SprFx3dTick();
+void ps1SprFx3dFree();
 
 /* Draw a sprite image from the bound BAC pack (used by Extra Boss HUD, rings, and VS splash). */
 void ps1SprDrawByName(const char *bacId, int imgIdx, int scrX, int scrY, int ox, int oy,

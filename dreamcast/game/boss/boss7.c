@@ -818,8 +818,15 @@ static void boss7_pose(BossModel *m, const fx32 *trans2, u8 *vis, int vis_on) {
 static int boss7_model_draw(const BossModel *m, const dcm_mtx_t *pal, const dcm_mtx_t *mtx, const u8 *vis,
                             const dcm_lights_t *lights, int list) {
 #ifdef BOSS_PS1_HW
-    (void)lights;
-    return boss_ps1_model_draw_ex(m, pal, mtx, vis, list);
+    int n;
+    if (lights == &s_lights_after) {
+        const u16 col[3] = {s_after_col, s_after_col, s_after_col};
+        boss_ps1_set_lights(col);
+    }
+    n = boss_ps1_model_draw_ex(m, pal, mtx, vis, list);
+    if (lights == &s_lights_after)
+        boss_ps1_set_lights(data_02074960[6][2]);
+    return n;
 #else
     dcm_camera_t cam;
     dcm_draw_opts_t o;
@@ -4056,6 +4063,7 @@ static const Boss7Ops s_ops_d7 = {Boss7PartD7_Draw, NULL, Boss7PartD7_Destructor
 static void boss7_build_lights(void) {
 #ifdef BOSS_PS1_HW
     g_boss_lights = NULL;
+    boss_ps1_set_lights(data_02074960[6][2]);
     return;
 #else
     dcm_camera_t cam;

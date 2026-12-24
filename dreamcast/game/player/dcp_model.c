@@ -557,20 +557,7 @@ void dcp_model_titlecard_view(const DcPlayer *p, const s32 eye[3], const s32 at[
 }
 
 /* ------------------------------------------------------ Player_Draw */
-int dcp_model_afterimage(const DcPlayer *p, s32 *x, s32 *y, s32 *z) {
-    s32 dx, dy;
-    if (!(p->air_lock != 0 || ((p->state == dcp_state_homing || (p->pf & 0x100)) && !(p->pf & 0x80))))
-        return 0;
-    /* gGameState.unk24 & 1 (frame skip) is never set in this port: the previous position @0x1C */
-    dx = p->x - p->px;
-    dy = p->y - p->py;
-    if ((dx < 0 ? -dx : dx) < 0x200 && (dy < 0 ? -dy : dy) < 0x200)
-        return 0;
-    *x = p->px;
-    *y = p->py;
-    *z = p->pz;
-    return 1;
-}
+/* dcp_model_afterimage: dcp_player.c (the PS1 build has no dcp_model.c) */
 
 /* dcp_model_palette_shift: dcp_player.c (the PS1 build has no dcp_model.c) */
 int dcp_model_draw(const DcpModel *m, const DcPlayer *p, int list, const dcm_mtx_t *mdl, const dcm_camera_t *cam,

@@ -928,6 +928,17 @@ __attribute__((optimize("Os"))) void applyPaletteShift(const int sh[3]) {
     s_shiftNow[slot] = want;
 }
 
+/* dcp_model_lights: under water, else the stage's colours (lights.bin: only the boss acts differ from the usual ones) */
+__attribute__((optimize("Os"))) uint32_t playerTint(const DcPlayer *p) {
+    static const uint16_t water[3] = {0x7ef5, 0x4548, 0x2040};
+    static const uint16_t boss[6][3] = {{0x7daa, 0x7daa, 0x7daa}, {0x73ff, 0x00c9, 0x1e19}, {0x7fff, 0x75ed, 0x2c39},
+                                        {0x7fff, 0x08a6, 0x1064}, {0x7fff, 0x4e73, 0x4210}, {0x7fff, 0x2108, 0x0c64}};
+    if (p->pf & 0x4000000) return pm1LitTint(water, kPlayerDiff, kPlayerAmb);
+    const unsigned z = (unsigned)g_dcp_world.zone - 1u;
+    if (g_dcp_world.act != 2 || z >= 6) return 0x00808080u;
+    return pm1LitTint(boss[z], kPlayerDiff, kPlayerAmb);
+}
+
 void applyPlayerShift(const DcPlayer *p) {
     int sh[3] = {0, 0, 0};
     if (p) dcp_model_palette_shift(p, sh);
@@ -1270,6 +1281,19 @@ static void plVisibility() {
     s_visCacheFrame = visFrameInt;
 }
 
+__attribute__((optimize("Os"))) uint32_t pm1LitTint(const uint16_t light[3], unsigned d, unsigned a) {
+    static const uint8_t lambert[3] = {54, 158, 55}; /* Q8: mean of max(0, -N.L) for the vectors of Stage_Create */
+    uint32_t out = 0;
+    for (unsigned s = 0; s < 15; s += 5) {
+        uint32_t v = 0;
+        for (unsigned i = 0; i < 3; i++) v += (light[i] >> s & 31u) * (lambert[i] * (d >> s & 31u) + 256u * (a >> s & 31u));
+        v /= 1658u;
+        if (v > 112u) v = 112u + (v - 112u) * 5u / 9u; /* the DS clips each normal's colour */
+        out |= (v > 148u ? 148u : v) << (s / 5 * 8);
+    }
+    return out;
+}
+
 /* Where pm1PlayerDraw's last packets are: a battle's second view repeats them (pm1PlayerRepeat). */
 static Pm1Drawn s_lastDraw;
 Pm1Drawn pm1PlayerLast() { return s_lastDraw; }
@@ -1282,7 +1306,8 @@ bool pm1PlayerRepeat(const Pm1Drawn &d, int32_t camDx, int32_t camDy) {
 }
 
 /* s_palette at (sx, sy) from the middle of a 240-line view and z px towards the camera, which looks from the view's middle */
-__attribute__((noinline, optimize("Os"))) static void emitInDepth(int sx, int sy, int z, int zShift, int32_t cz) {
+__attribute__((noinline, optimize("Os"))) static void emitInDepth(int sx, int sy, int z, int zShift, int32_t cz,
+                                                                    uint32_t tint) {
     constexpr int32_t kPx = 1241; /* 1 px in model units, Q12 (4096 / 0x34cc) */
     const int effShift = (int)s_h.shift - zShift, midY = g_srViewH / 2;
     const int32_t at[3] = {toVtxScale(sx * kPx, effShift), toVtxScale((sy + 120 - midY) * kPx, effShift),
@@ -1294,7 +1319,7 @@ __attribute__((noinline, optimize("Os"))) static void emitInDepth(int sx, int sy
         for (int k = 0; k < 3; k++) s_gtePal[i][5 + k] += (uint32_t)at[k];
     }
     s_gteCacheValid = false;
-    emitCurrentModel(0, midY - 120, kStageH, zShift, cz + at[2], nullptr, true);
+    emitCurrentModel(0, midY - 120, kStageH, zShift, cz + at[2], nullptr, true, 0, nullptr, 0, tint);
 }
 
 void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
@@ -1375,11 +1400,16 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
     const int32_t cz = (int32_t)(((uint32_t)kStageZMilli << effShift) / 1000u);
     applyPlayerShift(p);
     if (inDepth) { /* pm1PlayerRepeat moves flat pictures only: s_lastDraw stays empty */
-        emitInDepth(sx, sy, (p->z >> 8) + ((-16 * r[5]) >> 12), zShift, cz);
+        emitInDepth(sx, sy, (p->z >> 8) + ((-16 * r[5]) >> 12), zShift, cz, playerTint(p));
         return;
     }
     const uint32_t from = chainUsed();
-    emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr, useCachedGte);
+    emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr, useCachedGte, 0, nullptr, 0, playerTint(p));
+    /* Player_Draw: in fast moves the same model at the last frame's place, in one dark colour (0x6182 / 0x1a98) */
+    s32 ax, ay, az;
+    if (dcp_model_afterimage(p, &ax, &ay, &az))
+        chainReplay(from, chainUsed(), 160, 860, (int)((ax >> 8) - (p->x >> 8)), (int)((ay >> 8) - (p->y >> 8)),
+                    p->chara == 1 ? 0x002e8484u : 0x00915d0fu);
     s_lastDraw = {from, chainUsed(), (int16_t)sx, (int16_t)sy};
 }
 
@@ -1578,9 +1608,9 @@ __attribute__((optimize("Os"))) void pm1PlayerDrawTitleCard(const DcPlayer *p, c
     lookAtRot(eye, at, camRot);
     uint32_t *sub = chainSubOtBegin(kSubOtNodes);
     if (!sub) return;
-    int32_t lv = (0x80 * lightQ12) >> 12;
-    if (lv < 0) lv = 0; else if (lv > 0x80) lv = 0x80;
-    const uint32_t tint = (uint32_t)lv | ((uint32_t)lv << 8) | ((uint32_t)lv << 16);
+    const uint32_t full = playerTint(p), lv = lightQ12 < 0 ? 0 : lightQ12 > 4096 ? 4096 : (uint32_t)lightQ12;
+    uint32_t tint = 0;
+    for (unsigned s = 0; s < 24; s += 8) tint |= (((full >> s & 0xffu) * lv) >> 12) << s;
     drawPoseInView(rot, 0x34cc, trans, camRot, eye, kTcH, ofx, ofy, sub - 160, 0, tint);
     chainSubOtEnd(sub, kSubOtNodes, bucket);
 }
@@ -1669,7 +1699,8 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
     int32_t camRot[9], camEye[3];
     int camH = 208, camOfx = 160, camOfy = 120;
     bossCamGet(camRot, camEye, &camH, &camOfx, &camOfy);
-    drawPoseInView(rot, 0x34cc, trans, camRot, camEye, camH, camOfx, camOfy, nullptr, 6, 0x00808080u);
+    drawPoseInView(rot, 0x34cc, trans, camRot, camEye, camH, camOfx, camOfy, nullptr, 6,
+                   bossLights() ? pm1LitTint(bossLights(), kPlayerDiff, kPlayerAmb) : playerTint(p));
 #else
     (void)p;
 #endif

@@ -83,8 +83,9 @@ void chainViewsMemory(uint32_t *mem);   /* kViewOtWords words for view 1's table
 void chainViewBegin(int view);          /* 0, 1: a view, 2: the overlay; the primitives go to its table */
 void chainViewEnd(int y, int h);        /* the view's drawing area and offset: frame-buffer lines y .. y + h - 1 */
 /* The packets [from, to) of this frame's arena, linked into buckets lo..hi of view 0's table, once more for the view
- * being drawn, every vertex moved by (dx, dy): POLY_FT4 / FT3 only. false: no room, nothing drawn. */
-bool chainReplay(uint32_t from, uint32_t to, int lo, int hi, int dx, int dy);
+ * being drawn, every vertex moved by (dx, dy): POLY_FT4 / FT3 only, behind the originals of the same bucket; tint: their
+ * new colour (0: unchanged). false: no room, nothing drawn. */
+bool chainReplay(uint32_t from, uint32_t to, int lo, int hi, int dx, int dy, uint32_t tint = 0);
 uint32_t chainUsed();
 void chainViewsLink();                  /* after the overlay: one list */
 

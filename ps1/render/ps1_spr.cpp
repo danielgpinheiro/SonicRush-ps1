@@ -622,6 +622,51 @@ void ps1ObjectsDraw(int32_t camX, int32_t camY, int view) {
     }
 }
 
+namespace {
+constexpr unsigned kFx3dRes = 5, kFx3dMax = 8; /* Boss 7 uses 4 of them, Water Palace's boss 1 */
+struct Fx3d {
+    ObjSprite spr; /* res: used */
+    s32 x, y, z;
+};
+ObjRes s_fxRes[kFx3dRes];
+Fx3d s_fx3d[kFx3dMax];
+}  // namespace
+
+__attribute__((optimize("Os"))) int ps1SprFx3dSpawn(void *, const char *bac, s32 anim, s32 x, s32 y, s32 z, u32 flags, s32) {
+    ObjRes *r = s_fxRes;
+    while (r < s_fxRes + kFx3dRes && r->loaded && strcmp(r->id, bac)) r++;
+    if (r == s_fxRes + kFx3dRes) return -1;
+    if (!r->loaded && (obj_res_load(r, g_obj.spr_dir, g_obj.obj_dir, bac) != 0 || !r->atlas)) return -1;
+    if (anim >= r->n_anims) return -1;
+    for (unsigned i = 0; i < kFx3dMax; i++) {
+        Fx3d &f = s_fx3d[i];
+        if (f.spr.res) continue;
+        spr_init(&f.spr, r, (u16)anim, flags & OBJ_FX3D_FACE_RIGHT ? SPR_HFLIP : 0);
+        f.x = x; f.y = y; f.z = z;
+        return (int)i;
+    }
+    return -1;
+}
+
+__attribute__((optimize("Os"))) void ps1SprFx3dWater(void *, s32 x, s32 y, s32 z) { /* objects_fx3d_water */
+    const bool right = g_obj.n_players > 0 && g_obj.players[0].p && (g_obj.players[0].p->disp_flags & 1);
+    ps1SprFx3dSpawn(nullptr, "act__ac_eff_water_3d", 2, x, y, z, right ? OBJ_FX3D_FACE_RIGHT : 0, 0);
+}
+
+__attribute__((optimize("Os"))) void ps1SprFx3dTick() { /* spr3d_tick */
+    for (Fx3d &f : s_fx3d) {
+        if (!f.spr.res) continue;
+        spr_process(&f.spr, nullptr, nullptr);
+        if (f.spr.flags & SPR_STOPPED) f.spr.res = nullptr;
+    }
+}
+
+__attribute__((optimize("Os"))) void ps1SprFx3dFree() {
+    for (Fx3d &f : s_fx3d) f.spr.res = nullptr;
+    for (ObjRes &r : s_fxRes)
+        if (r.loaded) obj_res_free(&r);
+}
+
 void ps1ObjectsDrawBoss() {
     if (!s_ready) return;
 
@@ -672,12 +717,14 @@ void ps1ObjectsDrawBoss() {
         if (ring_fx_get(i, &fs) && fs)
             drawSpr3d(fs, fs->x << 8, fs->y << 8, 0, 0);
     }
-    /* 3. Boss 3D one-shot FX sprites (Boss 7 boost/fire/spin + player effects) */
+    /* 3. The objects of the arena, then the bosses' one-shot effects */
     for (Obj *o = g_obj.head; o; o = o->next) {
         if (!o->used || (o->h.obj_flags & 4) || (o->h.disp_flags & 0x20u)) continue;
         if (o->has_spr && o->spr.res && o->spr.res->loaded && !o->spr.hidden)
             drawSpr3d(&o->spr, o->h.x, o->h.y, o->h.z, 0);
     }
+    for (const Fx3d &f : s_fx3d)
+        if (f.spr.res) drawSpr3d(&f.spr, f.x, f.y, f.z, 0);
 }
 
 void ps1SprDrawByName(const char *bacId, int imgIdx, int scrX, int scrY, int ox, int oy,

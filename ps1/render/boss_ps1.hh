@@ -16,6 +16,7 @@ void bossPakReset();
 void bossCamUpdate();
 
 /* Query active boss 3D camera (row-vector view basis in Q12, eye in Q12 DS px, focal length H in PS1 px). */
+const uint16_t *bossLights(); /* the lights the boss has set (boss_ps1_set_lights), else NULL */
 void bossCamGet(int32_t viewRot[9], int32_t eyeFx[3], int *outH, int *outOfx, int *outOfy);
 
 /* Project a 3D boss world point (Q12 DS px) to 320x240 PS1 screen coords + OT bucket (120..920) + perspective scale.

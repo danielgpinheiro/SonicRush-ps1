@@ -50,11 +50,13 @@ def main():
             size, vma = int(parts[2], 16), int(parts[3], 16)
             break
     symbols = run([PREFIX + "nm", elf])
-    slot = None
+    slot = low = None   # low: the region the boss runtime shares with the stage renderer's arrays
     for line in symbols.splitlines():
         parts = line.split()
         if len(parts) == 3 and parts[2] == "__sru_overlay_slot":
             slot = int(parts[0], 16)
+        if len(parts) == 3 and parts[2] == "__sru_low_slot":
+            low = int(parts[0], 16)
         if len(parts) == 3 and parts[2] == "sru_testOvlEntry":
             if parts[1].upper() != "T":
                 ok = False
@@ -84,7 +86,7 @@ def main():
         if len(parts) >= 4 and parts[1].startswith(".") and parts[1].endswith("ovl"):
             ovls[parts[1]] = (int(parts[3], 16), int(parts[2], 16))
     for name, (ovma, osize) in sorted(ovls.items()):
-        if slot is not None and ovma != slot:
+        if slot is not None and ovma != (low if name == ".bossrtovl" else slot):
             ok = False
             print(f"ovlgraph: {name} at {ovma:08x}, the slot is {slot:08x}")
         if osize > 256 * 1024:
@@ -114,7 +116,7 @@ def main():
             target = int(line.split("\tjal\t")[1].split()[0], 16)
         except (IndexError, ValueError):
             continue
-        if slot is not None and slot <= target < slot + 256 * 1024:
+        if slot is not None and (slot if low is None else low) <= target < slot + 256 * 1024:
             bad += 1
             calls.setdefault(target, func)
     if bad and "-v" in sys.argv:

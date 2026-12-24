@@ -2,6 +2,7 @@
  *
  *   OverlaySlot 256 KiB  one evictable code overlay at the top of RAM (linker symbol __sru_overlay_slot;
  *                        ps1/overlay.ld places .testovl there and ps1/heapcap.ld stops the heap below it)
+ *   low slot     36 KiB  under it, shared: lowSlotBoss() / lowSlotStage() below
  *   PackArena   544 KiB  converted scene data read from the disc
  *   PoolArena   208 KiB  short-lived boot/asset blocks
  *
@@ -51,6 +52,13 @@ uint8_t *arenaTakeTop(ArenaKind kind, uint32_t bytes, uint32_t keep);
 void overlayRestoreEnd();
 /* p lies in one of the arenas (a heap spill block, never freed singly) */
 bool arenaOwns(const void *p);
+
+/* The 36 KiB under the overlay slot have two users that never run together (overlay.ld): the 2D stage renderer's work
+ * arrays and the 3D boss runtime's code (BOSSRT.OVL: boss acts, 3D cutscenes, Special Stages). lowSlotBoss() reads the
+ * code from the disc unless it is there; lowSlotStage() gives the region, cleared, to the stage. */
+bool lowSlotBoss();
+void lowSlotStage();
+bool lowSlotIsBoss();
 
 }  // namespace sr
 

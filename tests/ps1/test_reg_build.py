@@ -46,11 +46,11 @@ class Program(unittest.TestCase):
 
     @reg(10, "the program or an overlay runs into the next memory area")
     def test_REG_010_memory_margins(self):
-        # smallest room left, in bytes: today's values are 18,028 (release) and 1,524 (debug) under the slot
+        # smallest room left, in bytes, under the region the stage renderer and the boss runtime share
         floors = {"release": (RELEASE, 14 * KIB), "debug": (DEBUG, 1 * KIB)}
         for name, (d, floor) in floors.items():
             s = symbols(need(d / "srush.elf", f"tools/ps1/mkdisc.sh {d.name}"))
-            left = SLOT - s["__bss_end"][0][0]
+            left = s["__sru_low_slot"][0][0] - s["__bss_end"][0][0]
             self.assertGreaterEqual(left, floor, f"{name}: {left} B left between .bss and the overlay slot")
             for sym, budget, room in (("menusovl", 256, 8), ("cutsceneovl", 256 - 34, 4), ("specialovl", 256 - 34, 8),
                                       ("zonesovl", 148, 0), ("bossfovl", 256, 32), ("bossexovl", 256, 32)):
@@ -193,9 +193,9 @@ class Sources(unittest.TestCase):
         for path, end, var, unset in (
                 ("dreamcast/game/ui/ui.h", "} UiHooks;", "g_ui_hooks", {"stage_new"}),       # g_ui_game.stage_new instead
                 ("dreamcast/game/menus/menus.h", "} MenuHooks;", "g_menu_hooks", set()),
-                # talk: REG-114. water_fx, fx3d: REG-132. log: test trace. ring_flags, missile: the Dreamcast sets neither
+                # talk: REG-114. log: test trace. ring_flags, missile: the Dreamcast sets neither
                 ("dreamcast/game/boss/boss.h", "} BossHooks;", "g_boss_hooks",
-                 {"talk", "log", "ring_flags", "missile", "water_fx", "fx3d"})):
+                 {"talk", "log", "ring_flags", "missile"})):
             have = {f for f in fields(path, end) for t in src.values() if re.search(rf"{var}\.{f}\s*=\s*\w", t)}
             self.assertEqual(set(fields(path, end)) - have - unset, set(), f"{var}: never set")
 
@@ -204,7 +204,7 @@ class Sources(unittest.TestCase):
         self.assertTrue(any(re.search(r"g_boss_hooks\.talk\s*=\s*\w", code(p)) for p in ps1_sources(".cpp")),
                         "g_boss_hooks.talk is never set")
 
-    @known_failure(132, "boss 7 without its one-shot effects, the water boss without its spray")
+    @reg(132, "boss 7 without its one-shot effects, the water boss without its spray")
     def test_REG_132_boss_effect_hooks(self):
         src = "".join(code(p) for p in ps1_sources(".cpp"))
         missing = [f for f in ("fx3d", "water_fx") if not re.search(rf"g_boss_hooks\.{f}\s*=\s*\w", src)]
@@ -213,10 +213,6 @@ class Sources(unittest.TestCase):
     @known_failure(54, "the navigator's face is never drawn")
     def test_REG_054_navigator_face(self):
         self.assertNotRegex(code("ps1/render/ps1_spr.cpp"), r"UI_TEX_FACE[^;{]*\)\s*continue;", "the face quad is skipped")
-
-    @known_failure(56, "the second, darker player image is missing in fast moves")
-    def test_REG_056_afterimage(self):
-        self.assertTrue(any("dcp_model_afterimage(" in code(p) for p in ps1_sources(".cpp")), "dcp_model_afterimage has no caller")
 
     @reg(128, "PCSX-Redux crashes again and again on a malformed capture list")
     def test_REG_128_bad_capture_list_is_refused(self):

@@ -3210,6 +3210,7 @@ void boss2_update(void) {
 void boss2_build_lights(void) {
 #ifdef BOSS_PS1_HW
     g_boss_lights = NULL;
+    boss_ps1_set_lights(s_light_set ? s_light_col : NULL);
     return;
 #else
     dcm_camera_t cam;

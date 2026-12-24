@@ -1,6 +1,7 @@
 /* P12: Per-boss overlay registration stubs (placed into each .boss<N>ovl section via ps1/overlay.ld).
  * Each overlay registers its BossPs1Ops vtable into resident boss_core.c with zero cross-overlay refs. */
 #include "boss/boss_internal.h"
+#include "boss/boss_final.h"
 #include "boss/boss_extra.h"
 
 #define OVL_SEC(name) __attribute__((section(name), used))
@@ -43,6 +44,7 @@ void OVL_SEC(".boss7ovl.reg") boss7_ovl_register(void) { boss_ps1_register(&s_op
 
 static const BossPs1Ops s_ops_bf OVL_SEC(".bossfovl.ro") = {
     0xf, bossf_load, bossf_unload, bossf_init, BossF_Create, bossf_update_pre, bossf_update, bossf_zone_script,
-    bossf_draw, bossf_destroy, NULL, bossf_state_name, bossf_body_pos, bossf_box_armed, bossf_set_map_width
+    bossf_draw, bossf_destroy, NULL, bossf_state_name, bossf_body_pos, bossf_box_armed, bossf_set_map_width,
+    bossf_blend
 };
 void OVL_SEC(".bossfovl.reg") bossf_ovl_register(void) { boss_ps1_register(&s_ops_bf); }

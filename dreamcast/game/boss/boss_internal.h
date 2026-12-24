@@ -152,6 +152,7 @@ extern const dcm_lights_t *g_boss_lights;
 void boss_model_set_colors(const BossModelRes *r, u16 diff, u16 amb, u16 emi);
 #if defined(SRUSH_PS1) && !defined(PS1SIM)
 void boss_ps1_set_palette(const BossModelRes *res, const char *palName, u16 fileIdx);
+void boss_ps1_set_lights(const u16 *col);   /* NNS_G3dGlbLightColor 0..2; NULL: none */
 #endif
 
 void Model_Init(BossModel *s, u32 a);
@@ -199,8 +200,10 @@ typedef struct BossPs1Ops {
     void (*body_pos)(s32 *x, s32 *y, s32 *z);
     int (*box_armed)(int box);
     void (*set_map_width)(s32 blocks);
+    void (*blend)(s32 *mode, s32 *evy);
 } BossPs1Ops;
 void boss_ps1_register(const BossPs1Ops *ops);
+void boss_ps1_blend(s32 *mode, s32 *evy);   /* bossf_blend while the final boss is loaded, else 0, 0 */
 #endif
 /* node index by name (NNS_G3dGetResDictIdxByName), from the bossdata.bin joint table; -1 if absent */
 int boss_joint_index(const char *model, const char *node);

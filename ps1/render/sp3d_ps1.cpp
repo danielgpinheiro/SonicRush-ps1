@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "gpu_chain.hh"
+#include "platform/arena.hh"
 #include "platform/cdread.hh"
 #include "render/boss_ps1.hh"
 #include "render/gte_mtx.hh"
@@ -417,6 +418,7 @@ void pose(Mdl *m, const Sp3dAnim &a) {
 }  // namespace
 
 bool sp3d_load(uint32_t lba, uint32_t size, uint8_t *scratch) {
+    if (!lowSlotBoss()) return false;
     sp3d_unload();
     if (!bossPakAllocWork() || !sr_cdReadBlocking(lba, 1, scratch)) return false;
     uint32_t end = 0;
@@ -446,7 +448,7 @@ bool sp3d_load(uint32_t lba, uint32_t size, uint8_t *scratch) {
 static int s_nsky = -1;
 void sp3d_unload() {
     s_nsky = -1;
-    bossPakReset();
+    if (lowSlotIsBoss()) bossPakReset();
     sp_heap_free(s_res);
     s_res = nullptr;
 }

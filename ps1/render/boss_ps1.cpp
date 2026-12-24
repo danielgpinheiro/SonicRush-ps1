@@ -56,6 +56,8 @@ struct BossPs1Work {
     dcm_header_t fakeHdr[kMaxBossModels];
     uint8_t hurtBlink[kMaxBossModels];
     uint32_t modelTint[kMaxBossModels];
+    uint32_t modelCol[kMaxBossModels]; /* boss_model_set_colors: diffuse | ambient << 16 */
+    uint16_t light[3], lightOn;         /* the stage lights (boss_ps1_set_lights) */
     uint16_t matClutOvr[kMaxBossModels][kMaxMatOvr];
     const BossModel *worldOwner;
     PalFree palFree[48];
@@ -1036,6 +1038,9 @@ void bossCamUpdate() {
 }
 
 void bossPs1DrawScreenFx() {
+    s32 mode, evy;
+    boss_ps1_blend(&mode, &evy); /* the final boss's white-out of the 3D layer (BLDY): under the HUD */
+    if (mode == 2 && evy > 0) ps1SprMasterBright(100, (int16_t)evy);
     const int id = (int)boss_exc_background() - 6;
     const Section *ln = (id & ~1) ? nullptr : findSec("DFLN");
     if (ln) {
@@ -1056,6 +1061,8 @@ void bossPs1DrawScreenFx() {
     }
     ps1SprMasterBright(1, (int16_t)boss_brightness());
 }
+
+const uint16_t *bossLights() { return s_w && s_w->lightOn ? s_w->light : nullptr; }
 
 void bossCamGet(int32_t viewRot[9], int32_t eyeFx[3], int *outH, int *outOfx, int *outOfy) {
     if (viewRot) memcpy(viewRot, s_camRot, sizeof(s_camRot));
@@ -1455,6 +1462,14 @@ void boss_model_set_joint_rot(BossModel *m, int slot, int joint, const MtxFx33 *
     if (slot + 1 > m->jr_n) m->jr_n = slot + 1;
 }
 
+/* NNS_G3dGlbLightColor of the bosses that set their own (2, 3, 7): their lit materials and the player are drawn in the
+ * mean colour under them. NULL: no lights, as at the start of a fight */
+void boss_ps1_set_lights(const u16 *col) {
+    if (!s_w) return;
+    s_w->lightOn = col != NULL;
+    if (col) memcpy(s_w->light, col, sizeof(s_w->light));
+}
+
 /* DS material color tint (Egg Turtle underwater blue <-> dry neutral) + hurt-blink emissive flash! */
 void boss_model_set_colors(const BossModelRes *res, u16 diff, u16 amb, u16 emi) {
     if (!s_w || !res || !res->loaded || !res->bytes) return;
@@ -1475,6 +1490,7 @@ void boss_model_set_colors(const BossModelRes *res, u16 diff, u16 amb, u16 emi) 
     } else {
         s_w->modelTint[mi] = 0x00808080u;
     }
+    s_w->modelCol[mi] = diff | (u32)amb << 16;
     const int er = (int)(emi & 31u), eg = (int)((emi >> 5) & 31u), eb = (int)((emi >> 10) & 31u);
     if (er + eg + eb >= 24) {
         s_hurtBlink[mi] = (er > eg + 8 && er > eb + 8) ? 2 : 1;
@@ -1742,7 +1758,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     da.zShift = (uint32_t)(8 + (zScale - kBossZScaleBits) - g_boss_depth_fine);
     da.tintRgb = tintRgb;
 
-    uint32_t lastPi = 0xFFFFFFFFu;
+    uint32_t lastPi = 0xFFFFFFFFu, litFor = 0, litTint = 0;
     int totalDrawn = 0;
 
     for (unsigned li = 0; li < mh.nl; li++) {
@@ -1784,7 +1800,24 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
             else                    clutHi = clutAttr(palIdx) << 16;
         }
         /* Keep weak-point / damage CLUT overrides full brightness (neutral 0x808080) even underwater! */
-        const uint32_t effTint = (ovrClut != 0xFFFFu) ? 0x00808080u : tintRgb;
+        uint32_t effTint = (ovrClut != 0xFFFFu) ? 0x00808080u : tintRgb;
+        if (s_w->lightOn && ovrClut == 0xFFFFu) {
+            const uint32_t lit = le32(me + 24); /* light mask << 16 | ambient (pack_boss.py); 0: not lit */
+            effTint = 0x00808080u;
+            if (lit) {
+                const uint32_t own = s_w->modelCol[mi],
+                               col = own ? own : (diffRgba >> 19 & 31u) | (diffRgba >> 6 & 0x3e0u) | (diffRgba << 7 & 0x7c00u) |
+                                                 lit << 16,
+                               key = (col & 0x7fff7fffu) | (lit >> 16 & 1u) << 15 | (lit >> 17 & 1u) << 31;
+                if (key != litFor) {
+                    uint16_t on[3];
+                    for (unsigned k = 0; k < 3; k++) on[k] = lit >> (16 + k) & 1u ? s_w->light[k] : 0;
+                    litTint = pm1LitTint(on, col & 0x7fffu, col >> 16 & 0x7fffu);
+                    litFor = key;
+                }
+                effTint = litTint;
+            }
+        }
         da.tintRgb = effTint;
         const uint32_t flatBgr = (blink == 1) ? 0xFFFFFFu : ((blink == 2) ? 0x6060FFu :
             (((diffRgba & 0xFFu) << 16) | (diffRgba & 0xFF00u) | ((diffRgba >> 16) & 0xFFu)));

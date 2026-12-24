@@ -2609,7 +2609,7 @@ static void boss3_lights_update(void) {
     s_b3_light_set = 1;
 #else
     (void)i;
-    (void)c;
+    boss_ps1_set_lights(c);
 #endif
 }
 int boss3_zone_script_state(void) { return s_zs3_t; }   /* tests: 0x1f = the ball camera was set */

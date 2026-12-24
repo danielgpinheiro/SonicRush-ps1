@@ -1,6 +1,11 @@
 /* Arenas: see arena.hh. */
 #include "arena.hh"
 
+#include <common/syscalls/syscalls.h>
+#include <string.h>
+
+#include "cdread.hh"
+
 volatile uint32_t g_srArena[sr::kArCount][sr::kAsCount];
 
 namespace sr {
@@ -15,7 +20,7 @@ uint32_t s_keep;   /* arenaKeepTop: bytes at the end of the pool that no reset o
 }  // namespace
 
 /* the top-of-RAM overlay slot, placed by ps1/overlay.ld */
-extern "C" uint8_t __sru_overlay_slot[];
+extern "C" uint8_t __sru_overlay_slot[], __sru_low_slot[], __sru_stagework_end[];
 
 Arena g_arena[kArCount];
 
@@ -68,6 +73,24 @@ uint8_t *arenaTakeTop(ArenaKind kind, uint32_t bytes, uint32_t keep) {
 }
 
 void overlayRestoreEnd() { g_arena[kArOverlay].extendTo(__sru_overlay_slot + kArenaBytes[kArOverlay]); }
+
+static bool s_lowBoss;
+bool lowSlotIsBoss() { return s_lowBoss; }
+
+bool lowSlotBoss() {
+    if (s_lowBoss) return true;
+    uint32_t lba = 0, size = 0;
+    if (!sr_ftbFind("BOSSRT.OVL", &lba, &size) || size == 0 || size > (uint32_t)(__sru_overlay_slot - __sru_low_slot)) return false;
+    if (!sr_cdReadBlocking(lba, (size + 2047u) >> 11, __sru_low_slot)) return false;
+    syscall_flushCache();
+    s_lowBoss = true;
+    return true;
+}
+
+void lowSlotStage() {
+    s_lowBoss = false;
+    memset(__sru_low_slot, 0, (size_t)(__sru_stagework_end - __sru_low_slot));
+}
 
 void Arena::setup(ArenaKind kind, uint8_t *base, uint32_t bytes) {
     m_kind = kind;

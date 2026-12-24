@@ -142,7 +142,7 @@ uint32_t sr::chainUsed() { return s_used; }
 
 /* A model seen in both halves: its projection offset is a whole number of pixels, so its packets differ only by that
  * offset. The bucket of a packet is where view 0's table holds it; order inside a bucket is kept. */
-__attribute__((optimize("Os"))) bool sr::chainReplay(uint32_t from, uint32_t to, int lo, int hi, int dx, int dy) {
+__attribute__((optimize("Os"))) bool sr::chainReplay(uint32_t from, uint32_t to, int lo, int hi, int dx, int dy, uint32_t tint) {
     if (to <= from) return true;
     if (s_used + (to - from) > s_curCap) return false;
     uint32_t *const base = curArena();
@@ -167,7 +167,7 @@ __attribute__((optimize("Os"))) bool sr::chainReplay(uint32_t from, uint32_t to,
             *link = (*link & 0xff000000u) | (uint32_t)((uintptr_t)out & 0xffffff);
             link = out;
             out[0] = (n << 24) | old;
-            out[1] = p[1];
+            out[1] = tint ? (p[1] & 0xff000000u) | tint : p[1];
             const uint32_t *q = p + 2;
             uint32_t *o = out + 2;
             for (unsigned k = n >> 1; k; k--) {

@@ -719,6 +719,22 @@ common:
     dcp_player_init_state(w);
 }
 
+/* Player_Draw: the after-image of fast moves (drawn by the model code) */
+int dcp_model_afterimage(const DcPlayer *p, s32 *x, s32 *y, s32 *z) {
+    s32 dx, dy;
+    if (!(p->air_lock != 0 || ((p->state == dcp_state_homing || (p->pf & 0x100)) && !(p->pf & 0x80))))
+        return 0;
+    /* gGameState.unk24 & 1 (frame skip) is never set in this port: the previous position @0x1C */
+    dx = p->x - p->px;
+    dy = p->y - p->py;
+    if ((dx < 0 ? -dx : dx) < 0x200 && (dy < 0 ? -dy : dy) < 0x200)
+        return 0;
+    *x = p->px;
+    *y = p->py;
+    *z = p->pz;
+    return 1;
+}
+
 /* The model palette shifts of Player_In (ModelPalette_ShiftColor on the player's palette):
  *  tension max (unk3B6): (a, a / 2, -a / 2), a = (frame >> 1) & 0x1f rising while frame & 0x40,
  *    else 0x1f - that (a 128-frame glow), back to 0 when it runs out;

@@ -41,6 +41,10 @@ Pm1Drawn pm1PlayerLast(); /* what the last pm1PlayerDraw queued */
 /* the same model for a battle's second view, moved on the screen; false: draw it (it was cut by the first view's edge) */
 bool pm1PlayerRepeat(const Pm1Drawn &d, int32_t camDx, int32_t camDy);
 void pm1PlayerDrawBoss(const DcPlayer *p);
+/* The colour of a model of diffuse / ambient d, a (DS 15-bit) under the stage's three lights, as a GP0 colour: the mean
+ * over the normals that face the camera, against the usual stage lights (0x808080 there) */
+uint32_t pm1LitTint(const uint16_t light[3], unsigned d, unsigned a);
+constexpr unsigned kPlayerDiff = 22 * 0x421, kPlayerAmb = 9 * 0x421; /* the materials of son.dcm / blz.dcm */
 /* Title-card close-up (DC StageTitleCardPlayer_Draw / dcp_model_titlecard_view) and the results model
  * (draw_results_model), each in its own sub-ordering table spliced into OT bucket `bucket`. */
 void pm1PlayerDrawTitleCard(const DcPlayer *p, const int32_t eye[3], const int32_t at[3], int32_t mx, int32_t my,

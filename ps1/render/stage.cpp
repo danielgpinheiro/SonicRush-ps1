@@ -10,6 +10,14 @@
 
 #include "debug_overlay.h"
 #include "gpu_chain.hh"
+#include "platform/arena.hh"
+
+/* in the region shared with the boss runtime (overlay.ld): only for what a 2D stage uses, from stageUpload() on */
+#ifdef __mips__
+#define STAGE_WORK __attribute__((section(".bss.stagework"), aligned(4)))
+#else   /* the test programs */
+#define STAGE_WORK __attribute__((aligned(4)))
+#endif
 
 #if SR_CORE && SR_MODEL_BENCH
 extern "C" {
@@ -40,15 +48,15 @@ constexpr uint32_t kBgTintClut = (498u << 6) | (0u >> 4);
 static uint8_t s_emptyBits[128];
 static uint8_t s_opaqueBits[128];
 static uint8_t s_blockOpaque[256]; /* 1 bit per block (up to 2048 blocks): 1 if all 64 tiles opaque */
-static uint16_t s_blockBox[2048];  /* tight non-empty 8x8 tile bbox: bit15=nonempty, [2:0]=x0, [5:3]=y0, [8:6]=w-1, [11:9]=h-1 */
+static uint16_t s_blockBox[2048] STAGE_WORK;  /* tight non-empty 8x8 tile bbox: bit15=nonempty, [2:0]=x0, [5:3]=y0, [8:6]=w-1, [11:9]=h-1 */
 
 constexpr int kScreenW = 320;
 constexpr int kLayerZ[2] = {940, 85}; /* layer B behind OBJ prio2, layer A between OBJ prio1 & prio0 */
 constexpr int kBgZ = 1020;
 constexpr unsigned kBgCacheMax = 8192;
-static uint8_t s_bgRun[kBgCacheMax];
-static uint8_t s_bgCharSolid[1024]; /* 0 = textured, else 0x80 | solid 4bpp index (0..15) */
-static uint32_t s_bgRgb24[2][256];  /* live 24-bit GP0 TILE colors: [0]=normal BG1, [1]=water BG1 */
+static uint8_t s_bgRun[kBgCacheMax] STAGE_WORK;
+static uint8_t s_bgCharSolid[1024] STAGE_WORK; /* 0 = textured, else 0x80 | solid 4bpp index (0..15) */
+static uint32_t s_bgRgb24[2][256] STAGE_WORK;  /* live 24-bit GP0 TILE colors: [0]=normal BG1, [1]=water BG1 */
 static const uint8_t *s_bgRunMap;
 static unsigned s_bgRunTiles;
 static uint16_t s_bgPal[256];
@@ -63,9 +71,9 @@ inline uint32_t ps1Bgr555ToRgb24(uint16_t c) {
 /* 1:1 Dreamcast zonefx palette state (stored in DC ARGB1555 so zonefx.c formulas run unmodified!). */
 constexpr unsigned kMaxBgPals = 17; /* 1 base BGPL + up to 16 BGAP alternate palettes (Zone 4 = 16) */
 static uint16_t s_zfxMapPal[256];
-static uint16_t s_zfxBgPals[kMaxBgPals][256];
+static uint16_t s_zfxBgPals[kMaxBgPals][256] STAGE_WORK;
 static int s_zfxNumBgPals;
-static uint16_t s_zfxSent[4][256];
+static uint16_t s_zfxSent[4][256] STAGE_WORK;
 static uint8_t s_zfxSentOk[4];
 static bool s_zfxAttached;
 static int s_zfxZone = -1;
@@ -88,9 +96,9 @@ constexpr unsigned kVramPageX = 768;
 constexpr uint32_t kVramPage0 = 0xE1000000u | (kVramPageX / 64u) | (1u << 7); /* 8bpp */
 constexpr uint32_t kVramPage1 = kVramPage0 | (1u << 4);                       /* y 256 */
 static uint16_t s_texKey[kVramSlots]; /* 0 = empty, else block id + 1 */
-static uint8_t s_blockSlot[2048];     /* O(1) block id -> VRAM slot (0..31), or 0xFF if uncached */
+static uint8_t s_blockSlot[2048] STAGE_WORK;     /* O(1) block id -> VRAM slot (0..31), or 0xFF if uncached */
 static uint8_t s_texNext;
-static uint16_t s_texWords[64 * 32] __attribute__((aligned(4)));
+static uint16_t s_texWords[64 * 32] STAGE_WORK;
 
 inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 inline uint32_t le32(const uint8_t *p) {
@@ -729,6 +737,7 @@ __attribute__((optimize("Os"))) bool stageParse(StagePack &out, const uint8_t *i
 
 /* once a stage: for size (this file is -O2; the resident image has little room) */
 __attribute__((optimize("Os"))) bool stageUpload(StagePack &pack) {
+    lowSlotStage();
     s_bgRunMap = nullptr; /* a reloaded pack may land at the same address */
     for (unsigned i = 0; i < kVramSlots; i++) s_texKey[i] = 0;
     for (unsigned i = 0; i < 2048u; i++) s_blockSlot[i] = 0xFFu;
@@ -863,6 +872,7 @@ void stageZoneFxAttach(int zone, int act) {
     /* Exact order: zonefx_init() zeroes s_base, so zonefx_host_palettes() MUST run AFTER it! */
     s_zfxZone = zone;
     zonefx_init(nullptr, zone, act);
+    if (lowSlotIsBoss()) s_zfxNumBgPals = 0;   /* a boss act: no 2D background */
     zonefx_host_palettes(s_zfxMapPal, s_zfxNumBgPals > 0 ? s_zfxBgPals[0] : nullptr, s_zfxNumBgPals);
     zonefx_host_reinit_palettes();
     zonefx_update();

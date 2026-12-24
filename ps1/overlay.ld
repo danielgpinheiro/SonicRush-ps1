@@ -11,10 +11,27 @@
  * __heap_base starts the heap at __bss_end; heapcap.ld stops it at __sru_overlay_slot.
  */
 __sru_overlay_slot = 0x801C0000;
+/* The shared region under it: the work arrays of the 2D stage renderer, or the 3D boss runtime (BOSSRT.OVL) in boss
+ * acts, 3D cutscenes and Special Stages, which draw no 2D stage (platform/arena.cpp lowSlotBoss / lowSlotStage). */
+__sru_low_slot = __sru_overlay_slot - 36K;
 
 __heap_base = __bss_end;
 
 SECTIONS {
+    OVERLAY __sru_low_slot : NOCROSSREFS {
+        .bossrtovl {
+            __sru_bossrtovl_start = .;
+            *boss_ps1.o(.text* .rodata* .data* .sdata*)
+            . = ALIGN(4);
+            __sru_bossrtovl_end = .;
+        }
+        .stagework {
+            __sru_stagework_start = .;
+            *(.bss.stagework)
+            . = ALIGN(4);
+            __sru_stagework_end = .;
+        }
+    }
     OVERLAY __sru_overlay_slot : NOCROSSREFS {
         .testovl {
             __sru_testovl_start = .;
