@@ -295,8 +295,6 @@ void cs_model_free(CsModel *m) {
 int cs_anim_load(CsAnimSet *a, const char *file) {
     memset(a, 0, sizeof(*a));
     if (boss_res_load_anim(reinterpret_cast<BossAnimRes *>(a), file) != 0 || !a->loaded) {
-        /* material / pattern / SRT sets (.dcc / .dcp / .dct) are not in the packs: the boss runtime has no
-         * material animation (boss_model_matstates), the scenes draw their bind materials */
         return -1;
     }
     return 0;
@@ -386,7 +384,20 @@ void cs3d_draw_list(int list) {
         g_boss_force_sky = in->scale[0] >= 0x40000;
         /* a scene's large pieces (PD42's Extra-boss backdrop and hands) cross the GPU's limits: clipped and split */
         g_boss_depth_fine = s_depthFine;
+        g_boss_draw_alpha = in->alpha ? in->alpha : 255;
+        for (int k = 0; k < 3; k++) {   /* the instance's material animations (cs_3d.c matstates) */
+            const BossAnimRes *ma = reinterpret_cast<const BossAnimRes *>(in->mat[k]);
+            bm->anm[k + 1] = nullptr;
+            if (!ma || !ma->loaded || !ma->nframes || in->mat_idx < 0 || (u32)in->mat_idx >= ma->count) continue;
+            const int nf = ma->nframes[in->mat_idx], fr = in->frame >> 12;
+            BossAnmObj *o = &bm->anm_obj[k + 1][0];
+            o->res = ma;
+            o->idx = in->mat_idx;
+            o->frame = (nf <= 0 ? 0 : !in->noloop ? fr % nf : fr > nf - 1 ? nf - 1 : fr) << 12;
+            bm->anm[k + 1] = o;
+        }
         const int drawn = boss_ps1_model_draw_ex(bm, bm->palette, &bm->mdl_mtx, vis, 0);
+        g_boss_draw_alpha = 255;
         g_boss_force_sky = 0;
         g_boss_depth_fine = 0;
         if (drawn > 0) s_draws++;

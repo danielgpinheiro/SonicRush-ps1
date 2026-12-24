@@ -5383,8 +5383,10 @@ int bossf_draw(int list) {
         const BossModel *m = s_inst[i].m;
         if (m->res == NULL || !m->res->loaded || (m->flag & 1))
             continue;
+        g_boss_draw_alpha = s_inst[i].alpha;
         n += boss_ps1_model_draw_ex(m, m->palette, &s_inst[i].mtx, s_inst[i].vis, list);
     }
+    g_boss_draw_alpha = 255;
     return n;
 #else
     dcm_camera_t cam;

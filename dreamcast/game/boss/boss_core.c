@@ -235,6 +235,10 @@ int boss_effect_file(int stage, int i, const char **name, const char **model, co
 int boss_anim_lengths(const char *name, const u16 **frames, u32 *count) {
     const u8 *p = s_alens;
     u32 i;
+#ifdef BOSS_PS1_HW
+    if (boss_ps1_matset(name, frames, count)) /* the pack's section MANM: the counts and the values */
+        return 0;
+#endif
     for (i = 0; p != NULL && i < s_nalens; i++) {
         const BossAnimLen *a = (const BossAnimLen *)p;
         if (!strncmp(a->name, name, sizeof(a->name))) {
@@ -306,6 +310,15 @@ const dca_set_t *boss_matanim_for_frames(const u16 *frames) {
 /* the converted material (0), pattern (1), SRT (2) sets of a stage effect ("" when absent) */
 int boss_effect_matanims(int stage, const char *name, const char *files[3]) {
     u32 i;
+#ifdef BOSS_PS1_HW
+    static char key[3][40]; /* the pack knows them as E<stage>:<effect>.<0..2> */
+    const u16 *fr;
+    for (i = 0; i < 3; i++) {
+        snprintf(key[i], sizeof(key[i]), "E%d:%s.%d", stage, name, (int)i);
+        files[i] = boss_ps1_matset(key[i], &fr, &(u32){0}) ? key[i] : "";
+    }
+    return 0;
+#endif
     for (i = 0; i < s_neffmats; i++)
         if (s_effmats[i].stage == stage && !strncmp(s_effmats[i].name, name, 24)) {
             files[0] = s_effmats[i].file[0];

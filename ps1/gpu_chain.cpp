@@ -261,6 +261,8 @@ void sr::chainFastBegin(ChainFast &cf) {
 
 void sr::chainFastEnd(const ChainFast &cf) {
     s_used = cf.used;
+    /* limb_hot.S leaves out the rest of a limb when less than one packet (10 words) is left */
+    if (cf.used + 10u > cf.cap) g_srChainOverflows = g_srChainOverflows + 1;
     g_srChainPrims = g_srChainPrims + cf.prims;
     g_srChainWords = g_srChainWords + cf.words;
 }

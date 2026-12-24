@@ -342,6 +342,9 @@ static void boss6_set_mdl_alpha(const BossModelRes *res, u32 alpha) {
     u32 i;
     if (res == NULL || !res->loaded)
         return;
+#ifdef BOSS_PS1_HW
+    boss_ps1_set_alpha(res, alpha);
+#endif
     mat = (dcm_material_t *)res->mdl.materials;
     if (mat == NULL)
         return;

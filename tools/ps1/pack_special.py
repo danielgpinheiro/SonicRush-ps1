@@ -42,17 +42,6 @@ COMMON = ["mod__ss_dash_p__ss_dash_p.dcm", "mod__ss_switch01__ss_switch01.dcm", 
 
 
 # ------------------------------------------------------------------ 3D
-def matbake() -> Path:
-    exe = ROOT / "build/ps1/host/sp_matbake"
-    src = ROOT / "tools/ps1/sp_matbake.c"
-    mdl = ROOT / "dreamcast/game/model/model.c"
-    if not exe.exists() or exe.stat().st_mtime < max(src.stat().st_mtime, mdl.stat().st_mtime):
-        exe.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["cc", "-O1", "-I", str(ROOT / "dreamcast/game"), "-o", str(exe), str(src), str(mdl), "-lm"],
-                       check=True)
-    return exe
-
-
 def spma(sky: str) -> bytes:
     """The section SPMA. du, dv are texels: the tracks only move the uv (no scale), whole texels at this size."""
     d = SP / "models"
@@ -63,7 +52,7 @@ def spma(sky: str) -> bytes:
     head, body = bytearray(), bytearray()
     base = 4 + 40 * len(jobs)
     for name, sets in jobs:
-        out = subprocess.run([str(matbake()), str(d / name)] + [str(d / s) for s in sets], check=True,
+        out = subprocess.run([str(pack_boss.matbake()), str(d / name)] + [str(d / s) for s in sets], check=True,
                              capture_output=True, text=True).stdout
         tex = [(t["w"], t["h"]) for t in rcm._parse_dcm(d / name)["textures"]]
         rows = [list(map(int, ln.split())) for ln in out.splitlines()]

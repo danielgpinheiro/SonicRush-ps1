@@ -1778,6 +1778,7 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
     }
     s_pl.dani = oldDani; s_pl.daniSz = oldDaniSz; s_pl.nAnims = oldNAnims;
     s_pl.dvis = oldDvis; s_pl.dvisSz = oldDvisSz;
+    invalidatePlayerCache(); /* the joints, the matrices and the parts are this model's now (REG-087) */
 
     /* LookAt(eye, at, up=(0,1,0)) row-vector view matrix in Q12 (eye/at are Q8).
      * Keep zx/zy/zz scaled down before squaring so zx^2+zy^2+zz^2 never overflows uint32_t! */

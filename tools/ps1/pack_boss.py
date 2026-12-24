@@ -29,8 +29,11 @@ Sections emitted (all resident geometry/anim/data FIRST; VRAM MTPG/MTPL at TAIL 
 """
 from __future__ import annotations
 
+import math
+import os
 import re
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -56,9 +59,18 @@ MAX_BOSS_PAGES = 12
 MAX_BOSS_CLUTS = 138
 
 
-def _lit_word(light: int, ambient: int) -> int:
-    """MMAT's last word: light mask << 16 | ambient colour (DS 15-bit); 0 for a material without lights."""
-    return 0 if not light & 7 else (light & 7) << 16 | (ambient >> 19 & 31) | (ambient >> 6 & 0x3E0) | (ambient << 7 & 0x7C00)
+def _lit_word(light: int, ambient: int, alpha: int = 31) -> int:
+    """MMAT's last word: DS polygon alpha << 24 | light mask << 16 | ambient colour (DS 15-bit, lit materials only)."""
+    return alpha << 24 | (0 if not light & 7 else (light & 7) << 16 | _rgb15(ambient))
+
+
+def _rgb15(argb: int) -> int:
+    return (argb >> 19 & 31) | (argb >> 6 & 0x3E0) | (argb << 7 & 0x7C00)
+
+
+# MMAT flags of this packer: the uv is computed at the draw (REG-147) / the texture itself has half clear texels
+MF_UVANIM, MF_CLEARTEX = 0x1000, 0x2000
+LF_COLOUR = 2     # MLIM flag: every vertex carries its own colour (REG-149)
 
 
 def _fnv1a(s: str) -> int:
@@ -338,11 +350,6 @@ def parse_assets(boss_key: str) -> tuple[list[str], list[str], list[str]]:
     return dcms, dcas, dcvs
 
 
-def _pack_textures_boss(textures: list[dict]) -> tuple[list[bytearray], list[dict], list[bytes]]:
-    """Pack textures using rushconv's 4bpp quantiser + shelf packer with x+w<=254 / y+h<=255 guard."""
-    return rcm._pack_textures(textures)
-
-
 def _coalesce_limbs(raw_limbs, raw_verts, raw_faces):
     """Coalesce limbs sharing (mat, vis, visdef, flags, pal) up to 64 verts per limb.
     Vertex UV byte pairs at MVTX+14 are already normalized per-face before coalescing."""
@@ -355,7 +362,7 @@ def _coalesce_limbs(raw_limbs, raw_verts, raw_faces):
         l_pi, l_fv, l_nv, l_ff, l_nf, l_mat, l_vis, l_visdef, l_fl, l_pad = struct.unpack_from(rcm.LIMB_FMT, lb, 0)
         if l_nv == 0 or l_nf == 0:
             continue
-        vs = [bytes(raw_verts[vi][:8]) + bytes(6) + bytes(raw_verts[vi][14:16]) + bytes(4)
+        vs = [bytes(raw_verts[vi][:8]) + bytes(6) + bytes(raw_verts[vi][14:18]) + bytes(2)
               for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
         fs = [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
         mixed = (l_fl & 1) != 0
@@ -446,7 +453,7 @@ def _limbs_along(raw_limbs, raw_verts, raw_faces, order, scale: float):
             vs = []
             for k in range(kind):
                 rv = raw_verts[l_fv + ix[k]]
-                vs.append(bytes(rv[:8]) + bytes(6) + bytes(rv[14:16]) + bytes(4))
+                vs.append(bytes(rv[:8]) + bytes(6) + bytes(rv[14:18]) + bytes(2))
             pos = [[c / scale for c in struct.unpack_from("<hhh", v, 0)] for v in vs]
             at = [along(p) for p in pos]
             for k in range(kind):
@@ -572,7 +579,9 @@ def _lerp_vert(va: tuple, vb: tuple, t: float) -> tuple:
         va[2] + (vb[2] - va[2]) * t,
         va[3] + (vb[3] - va[3]) * t,
         va[4] + (vb[4] - va[4]) * t,
-        va[5], va[6], va[7], va[8], va[9], va[10],
+        va[5], va[6], va[7], va[8], va[9],
+        va[10] if va[10] == vb[10] else sum(
+            round((va[10] >> k & 255) + ((vb[10] >> k & 255) - (va[10] >> k & 255)) * t) << k for k in (0, 8, 16)),
     )
 
 
@@ -583,6 +592,26 @@ def _bilerp_quad(v0: tuple, v1: tuple, v2: tuple, v3: tuple, s: float, t: float)
     return _lerp_vert(top, bot, t)
 
 
+def _tile_cuts(a0: tuple, a1: tuple, b0: tuple, b1: tuple, rep_s: bool, rep_t: bool) -> list[float]:
+    """Where a quad's edges a0-a1 and b0-b1 cross the borders of a repeated texture (REG-148): [0, ..., 1]"""
+    cuts = {0.0, 1.0}
+    for k, rep in ((3, rep_s), (4, rep_t)):
+        da, db = a1[k] - a0[k], b1[k] - b0[k]
+        if not rep or max(abs(da), abs(db)) < 0.05:
+            continue
+        lo, hi = sorted((a0[k], a1[k]))
+        for n in range(math.ceil(lo + 0.03), math.floor(hi - 0.03) + 1):
+            if abs(da) > 0.05:
+                cuts.add((n - a0[k]) / da)
+    return sorted(cuts)
+
+
+def _cut_quad(v0: tuple, v1: tuple, v2: tuple, v3: tuple, sx: list[float], sy: list[float]) -> list[tuple]:
+    grid = [[_bilerp_quad(v0, v1, v2, v3, s, t) for s in sx] for t in sy]
+    return [(grid[j][i], grid[j][i + 1], grid[j + 1][i], grid[j + 1][i + 1])
+            for j in range(len(sy) - 1) for i in range(len(sx) - 1)]
+
+
 def _subdivide_quad_grid(v0: tuple, v1: tuple, v2: tuple, v3: tuple, nx: int, ny: int) -> list[tuple]:
     grid = [[_bilerp_quad(v0, v1, v2, v3, ix / nx, iy / ny) for ix in range(nx + 1)] for iy in range(ny + 1)]
     out = []
@@ -590,6 +619,164 @@ def _subdivide_quad_grid(v0: tuple, v1: tuple, v2: tuple, v3: tuple, nx: int, ny
         for ix in range(nx):
             out.append((grid[iy][ix], grid[iy][ix + 1], grid[iy + 1][ix], grid[iy + 1][ix + 1]))
     return out
+
+
+def _cstr(b: bytes) -> str:
+    return b.split(b"\0")[0].decode("latin-1")
+
+
+def _set_anims(path: Path) -> list[tuple[int, set[str]]] | None:
+    """[(frames, material names)] of a converted material animation set (.dcc / .dcp / .dct); None for another file."""
+    d = path.read_bytes()
+    magic, _ver, kind, _size, na, _maxj, oa = struct.unpack_from("<4sHHIHHI", d, 0)
+    if magic != b"DCA1" or not 3 <= kind <= 5:
+        return None
+    out = []
+    for i in range(na):
+        _nm, nf, nmat, oc, _od, _pad = struct.unpack_from("<16sHHIII", d, oa + i * 32)
+        out.append((nf, {_cstr(d[oc + k * 76:oc + k * 76 + 16]) for k in range(nmat)}))
+    return out
+
+
+def _mat_names(path: Path) -> list[str]:
+    d = path.read_bytes()
+    n, ofs = struct.unpack_from("<H", d, 42)[0], struct.unpack_from("<I", d, 140)[0]
+    return [_cstr(d[ofs + i * 52:ofs + i * 52 + 16]) for i in range(n)]
+
+
+def _matset_names(raw: bytes, stage: int) -> list[tuple[str, str]]:
+    """bossdata.bin's names of the material sets: (timing-table name, file), ("E<stage>:<effect>.<slot 0..2>", file)"""
+    end = max(o + z for _a, z, o in (struct.unpack_from("<III", raw, 8 + i * 12)
+                                     for i in range(struct.unpack_from("<H", raw, 6)[0])))
+    end = (end + 3) & ~3
+    end += 4 + struct.unpack_from("<I", raw, end)[0] * 36
+    end += 4 + struct.unpack_from("<I", raw, end)[0] * 220
+    na = struct.unpack_from("<I", raw, end)[0]
+    end += 4
+    for _ in range(na):
+        end += 28 + ((struct.unpack_from("<I", raw, end + 24)[0] * 2 + 3) & ~3)
+    out = []
+    n = struct.unpack_from("<I", raw, end)[0]
+    for i in range(n):
+        r = raw[end + 4 + i * 120:end + 4 + (i + 1) * 120]
+        out.append((_cstr(r[:24]), _cstr(r[24:])))
+    end += 4 + n * 120
+    for i in range(struct.unpack_from("<I", raw, end)[0]):
+        r = raw[end + 4 + i * 316:end + 4 + (i + 1) * 316]
+        if r[0] == stage:
+            out += [("E%d:%s.%d" % (stage, _cstr(r[4:28]), k), _cstr(r[28 + k * 96:28 + (k + 1) * 96])) for k in range(3)]
+    return [(a, f) for a, f in out if f]
+
+
+def matbake() -> Path:
+    """sp_matbake.c, built with the Dreamcast port's own model runtime"""
+    exe = ROOT / "build/ps1/host/sp_matbake"
+    src = [ROOT / "tools/ps1/sp_matbake.c", ROOT / "dreamcast/game/model/model.c"]
+    if not exe.exists() or exe.stat().st_mtime < max(p.stat().st_mtime for p in src):
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        tmp = exe.with_suffix(".%d" % os.getpid())
+        subprocess.run(["cc", "-O1", "-I", str(ROOT / "dreamcast/game"), "-o", str(tmp), *map(str, src), "-lm"], check=True)
+        tmp.replace(exe)
+    return exe
+
+
+def bake_materials(files: list[str], dcm_names: list[str], models_dir: Path, aliases: list[tuple[str, str]]):
+    """The material animations (REG-147): {set file: [(frames, {(model, material): {channel: [value per frame]}})]}.
+    Channels: alpha 0..31, dif and amb (DS colour), tex (index in the model), and the uv's a, d (Q12), e, f (Q12, not yet
+    texels). Only what the set drives, evaluated by the Dreamcast port's own dcm_matanim_apply / dcm_matstate_uv."""
+    names = [_mat_names(models_dir / f) for f in dcm_names]
+    out: dict[str, list] = {}
+    for f in dict.fromkeys([*files, *(f for _a, f in aliases)]):
+        if f[-4:] not in (".dcc", ".dcp", ".dct") or not (models_dir / f).exists():
+            continue
+        sets = _set_anims(models_dir / f)
+        if sets is None:
+            continue
+        anims = []
+        for ai, (nf, mats) in enumerate(sets):
+            bound: dict = {}
+            for mi, mn in enumerate(names):
+                if not mats & set(mn):
+                    continue
+                txt = subprocess.run([str(matbake()), "-a", str(ai), str(models_dir / dcm_names[mi]), str(models_dir / f)],
+                                     check=True, capture_output=True, text=True).stdout
+                for ln in txt.splitlines():
+                    _fr, m, tex, alpha, dif, a, d, e, g, amb, on = map(int, ln.split())
+                    ch = {}
+                    if on & 1:
+                        ch.update(alpha=alpha, dif=_rgb15(dif), amb=_rgb15(amb))
+                    if on & 2:
+                        ch["tex"] = tex
+                    if on & 4 or (on & 2 and (a, d) != (4096, 4096)):
+                        ch.update(a=a, d=d, e=e, f=g)
+                    for k, v in ch.items():
+                        bound.setdefault((mi, m), {}).setdefault(k, []).append(v)
+            anims.append((nf, bound))
+        out[f] = anims
+    return out
+
+
+def _build_manm(baked: dict, aliases: list[tuple[str, str]], tex_size, flags) -> bytes:
+    """The section MANM: u32 names, then {u32 name hash, u32 offset}; a set: u16 animations, u16 0, u16 frames[] (4-byte
+    aligned), u32 offset[]; an animation: u16 bindings, u16 0, then {u8 model, u8 material, u8 what (1 colour, 2 texture,
+    4 uv), u8 0, u16 channel[4]} (colour: alpha, diffuse, ambient; texture: index; uv: a, d in Q12, e, f in texels). A
+    channel is a list of keys in the pool at the end, in u16 units: count, first frames, values (held to the next key)."""
+    pool: list[int] = []
+    known: dict[tuple, int] = {}
+
+    def channel(vals: list[int]) -> int:
+        keys = [(0, vals[0])] + [(i, v) for i, v in enumerate(vals) if i and v != vals[i - 1]]
+        rec = (len(keys), *(k for k, _v in keys), *(v & 0xFFFF for _k, v in keys))
+        if rec not in known:
+            known[rec] = len(pool)
+            pool.extend(rec)
+        return known[rec]
+
+    body = bytearray()
+    at: dict[str, int] = {}
+    order = [(n, f) for n, f in [*((f, f) for f in baked), *aliases] if f in baked]
+    base = 8 + 8 * len(order)
+    for f, anims in baked.items():
+        at[f] = base + len(body)
+        head = struct.pack("<HH", len(anims), 0) + b"".join(struct.pack("<H", nf) for nf, _b in anims)
+        head += b"\0" * (-len(head) % 4)
+        ofs, recs = [], bytearray()
+        for _nf, bound in anims:
+            ofs.append(at[f] + len(head) + 4 * len(anims) + len(recs))
+            rows = []
+            for (mi, m), ch in sorted(bound.items()):
+                if "alpha" in ch:
+                    rows.append((mi, m, 1, [channel(ch["alpha"]), channel(ch["dif"]), channel(ch["amb"]), 0]))
+                if "tex" in ch:
+                    rows.append((mi, m, 2, [channel(ch["tex"]), 0, 0, 0]))
+                if "a" in ch:
+                    w, h = tex_size(mi, m)
+                    fl = flags(mi, m)
+                    e = [round(v * w / 4096) for v in ch["e"]]
+                    g = [round(v * h / 4096) for v in ch["f"]]
+                    if fl & 1:
+                        e = [v % (w * 2) for v in e]   # (twice: a mirrored texture)
+                    if fl & 2:
+                        g = [v % (h * 2) for v in g]
+                    rows.append((mi, m, 4, [channel(ch["a"]), channel(ch["d"]), channel(e), channel(g)]))
+            recs += struct.pack("<HH", len(rows), 0)
+            for mi, m, what, c in rows:
+                recs += struct.pack("<BBBB4H", mi, m, what, 0, *c)
+        body += head + struct.pack("<%dI" % len(ofs), *ofs) + recs
+    if len(pool) > 0xFFFF:
+        raise SystemExit("pack_boss: MANM: too many keys")
+    names = b"".join(struct.pack("<II", _fnv1a(n), at[f]) for n, f in order)
+    return struct.pack("<II", len(order), base + len(body)) + names + bytes(body) + struct.pack("<%dH" % len(pool), *pool)
+
+
+def _material_sets(boss_key: str) -> list[str]:
+    """the material sets the boss's own code asks for by file name"""
+    if boss_key == "bex":
+        rel = (ROOT / "build/dreamcast/boss/extra/assets.txt").read_text().split()
+    else:
+        rel = [t[1] for t in (ln.split() for ln in (ROOT / "build/dreamcast/boss/assets.txt").read_text().splitlines())
+               if len(t) == 2 and t[0] == boss_key]
+    return [r[7:] for r in rel if r[-4:] in (".dcc", ".dcp", ".dct") and r.startswith("models/")]
 
 
 def split_assets(files: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -617,7 +804,24 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         parsed.append(rcm._parse_dcm(p))
         dcm_names.append(fname)
 
-    pages_obj, texture_records, raw_cluts = _pack_textures_boss([t for m in parsed for t in m["textures"]])
+    # the material animations; the Special Stage (another models_dir) has its own (pack_special.py: SPMA)
+    full = models_dir == ROOT / "build/dreamcast/models"
+    aliases = [] if boss_key in ("bex", "cs") else _matset_names(
+        (ROOT / "build/dreamcast/boss/bossdata.bin").read_bytes(), BOSS_STAGE_IDS[boss_key])
+    baked = bake_materials(_material_sets(boss_key) if files is None else files, dcm_names, models_dir, aliases) if full else {}
+    uv_mats: set[tuple[int, int]] = set()         # the materials whose uv moves
+    fade_mats: set[tuple[int, int]] = set()       # the materials whose alpha moves
+    mat_texs: dict[tuple[int, int], set[int]] = {}   # every texture an animation gives a material
+    for anims in baked.values():
+        for _nf, bound in anims:
+            for mm, ch in bound.items():
+                mat = parsed[mm[0]]["materials"][mm[1]]
+                mat_texs.setdefault(mm, {mat[0]}).update(ch.get("tex", ()))
+                if min(ch.get("alpha", [31])) < 31:
+                    fade_mats.add(mm)
+                if "a" in ch and mat[0] < len(parsed[mm[0]]["textures"]):
+                    uv_mats.add(mm)
+    pages_obj, texture_records, raw_cluts = rcm._pack_textures([t for m in parsed for t in m["textures"]])
     pages = pages_obj.pages if hasattr(pages_obj, "pages") else list(pages_obj)
 
     # Convert raw_cluts (flat bytes or list) to mutable 32-byte CLUTs so we can set STP=0x8000 on translucent CLUTs
@@ -638,7 +842,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
 
     tex_cursor = 0
     model_mat_cluts: list[list[int]] = []
-    for model, fname in zip(parsed, dcm_names):
+    for mdl_index, (model, fname) in enumerate(zip(parsed, dcm_names)):
         peak = max((max(abs(v[0]), abs(v[1]), abs(v[2])) for v in model["vertices"]), default=0.0)
         shift = 0
         while peak > 0 and peak * (1 << (shift + 1)) <= 32000 and shift < 14:
@@ -663,11 +867,15 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         trans_tex_idxs: set[int] = set()
         for (texture, flags, alpha, light, poly, _pad, diffuse, ambient, specular,
              emission, uva, uvd, uve, uvf) in model["materials"]:
+            if full and texture < len(model["textures"]) and model["textures"][texture]["format"] == 2:
+                flags |= MF_CLEARTEX
+            if (mdl_index, len(m_mats)) in uv_mats:
+                flags |= MF_UVANIM
+            if (mdl_index, len(m_mats)) in fade_mats or flags & 0x10:
+                trans_tex_idxs |= mat_texs.get((mdl_index, len(m_mats)), {texture})
             m_mats.append(struct.pack(rcm.MAT_FMT, texture, flags, diffuse,
                                       rcm._q12(uva), rcm._q12(uvd), rcm._q12(uve), rcm._q12(uvf),
-                                      _lit_word(light, ambient)))
-            if (flags & 0x10) and texture < len(model["textures"]):
-                trans_tex_idxs.add(texture)
+                                      _lit_word(light, ambient, alpha if full else 0)))
         m_texs = []
         m_tex_pals = []
         for ti, _tex in enumerate(model["textures"]):
@@ -709,7 +917,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
 
         def start(key, palette, material, vis, default) -> dict:
             return {"key": key, "palette": palette, "material": material, "vis": vis,
-                    "default": default, "flags": 0, "first_vertex": len(raw_verts),
+                    "default": default, "flags": LF_COLOUR if key[-1] else 0, "first_vertex": len(raw_verts),
                     "verts": [], "first_face": len(raw_faces), "faces": [], "map": {}}
 
         is_sky = "_sky" in fname and subdivide
@@ -736,6 +944,9 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
             rep_s, rep_t = bool(mflags & 1), bool(mflags & 2)
             flp_s, flp_t = bool(mflags & 4), bool(mflags & 8)
 
+            # the material's fixed texture scale and shift (REG-148): u' = a * u + e, v' = d * v + f
+            ua, vd, ue, vf = model["materials"][material][-4:] if material < len(m_mats) else (1.0, 1.0, 0.0, 0.0)
+
             poly_verts: list[tuple] = []  # list of (tuple_of_vert_tuples, kind)
             if _prim == 0 and count >= 3:
                 for i in range(0, count - 2, 3):
@@ -758,28 +969,30 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
                     vs3 = (model["vertices"][tri[0]], model["vertices"][tri[1]], model["vertices"][tri[2]])
                     poly_verts.append((vs3, 3))
 
+            # a uv that moves is put together at the draw: the plain texel here, the scale and shift there (REG-147)
+            moving = (mdl_index, material) in uv_mats
+            if full and not moving and (ua, vd, ue, vf) != (1.0, 1.0, 0.0, 0.0):
+                poly_verts = [(tuple(v[:3] + (ua * v[3] + ue, vd * v[4] + vf) + v[5:] for v in fvs), kind)
+                              for fvs, kind in poly_verts]
+
+            # painted vertices (REG-149): the DS shows those colours, the material's own at the others
+            painted = full and not moving and not mflags & 0x40 and any(v[9] & 1 and v[10] & 0xFFFFFF != 0xFFFFFF for fvs, _k in poly_verts for v in fvs)
+            if painted:
+                own = model["materials"][material][6]
+                poly_verts = [(tuple(v if v[9] & 1 else v[:10] + (own,) for v in fvs), kind) for fvs, kind in poly_verts]
+
             # Expand multi-tile repeated quads and huge arena/sky quads into crisp PS1 sub-quads
             expanded: list[tuple] = []
             for fvs, kind in poly_verts:
                 if kind == 4 and len(set(v[8] for v in fvs)) == 1:
                     v0, v1, v2, v3 = fvs
-                    nx = 1
-                    ny = 1
-                    if rep_s:
-                        du0 = max(abs(v1[3] - v0[3]), abs(v3[3] - v2[3]))
-                        du1 = max(abs(v2[3] - v0[3]), abs(v3[3] - v1[3]))
-                        if du0 > 1.05:
-                            nx = max(nx, min(4, int(round(du0))))
-                        if du1 > 1.05:
-                            ny = max(ny, min(4, int(round(du1))))
-                    if rep_t:
-                        dv0 = max(abs(v1[4] - v0[4]), abs(v3[4] - v2[4]))
-                        dv1 = max(abs(v2[4] - v0[4]), abs(v3[4] - v1[4]))
-                        if dv0 > 1.05:
-                            nx = max(nx, min(4, int(round(dv0))))
-                        if dv1 > 1.05:
-                            ny = max(ny, min(4, int(round(dv1))))
-                    if is_arena_or_sky and nx == 1 and ny == 1:
+                    sx = _tile_cuts(v0, v1, v2, v3, rep_s, rep_t) if full and not moving else [0, 1]
+                    sy = _tile_cuts(v0, v2, v1, v3, rep_s, rep_t) if full and not moving else [0, 1]
+                    if len(sx) > 2 or len(sy) > 2:
+                        expanded += [(sq, 4) for sq in _cut_quad(v0, v1, v2, v3, sx, sy)]
+                        continue
+                    nx = ny = 1
+                    if is_arena_or_sky:
                         ex = max(
                             ((v1[0] - v0[0]) ** 2 + (v1[1] - v0[1]) ** 2 + (v1[2] - v0[2]) ** 2) ** 0.5,
                             ((v3[0] - v2[0]) ** 2 + (v3[1] - v2[1]) ** 2 + (v3[2] - v2[2]) ** 2) ** 0.5,
@@ -801,12 +1014,15 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
 
             for fvs, kind in expanded:
                 palette = fvs[0][8]
-                key = (palette, material, vis_node, vis_default)
+                key = (palette, material, vis_node, vis_default, painted)
                 if active is None or active["key"] != key:
                     flush()
                     active = start(key, palette, material, vis_node, vis_default)
 
-                if mat_ti < len(m_texs):
+                if moving:
+                    # quarter texels, 16 bits each, over the page uv and the colour of the other vertices
+                    uvs = [(round(v[3] * tw * 4), round(v[4] * th * 4)) for v in fvs]
+                elif mat_ti < len(m_texs):
                     us_px = _uv_axis_texels([v[3] for v in fvs], tw, rep_s, flp_s)
                     vs_px = _uv_axis_texels([v[4] for v in fvs], th, rep_t, flp_t)
                     uv_words = [(((vs_px[k] + ty) & 0xFF) << 8) | ((us_px[k] + tx) & 0xFF) for k in range(len(fvs))]
@@ -827,7 +1043,10 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
                         max(-32768, min(32767, int(round(v * rcm.UV_ONE)))),
                     )
                     vbm = bytearray(vb)
-                    struct.pack_into("<H", vbm, 14, uv_words[k])
+                    if moving:
+                        struct.pack_into("<hhH", vbm, 14, *uvs[k], 0)
+                    else:
+                        struct.pack_into("<HHH", vbm, 14, uv_words[k], _rgb15(_colour) if painted else 0, 0)
                     vbytes_list.append((bytes(vbm), vp))
 
                 new_count = sum(1 for vb, _ in set(vbytes_list) if vb not in active["map"])
@@ -935,6 +1154,12 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         ("VIST", bytes(vist)),
         ("VISB", bytes(visb)),
     ]
+    if baked:
+        def tex_of(mi, m):
+            return parsed[mi]["textures"][parsed[mi]["materials"][m][0]]
+        sections.append(("MANM", _build_manm(
+            baked, aliases, lambda mi, m: (tex_of(mi, m)["w"], tex_of(mi, m)["h"]) if (mi, m) in uv_mats else (1, 1),
+            lambda mi, m: parsed[mi]["materials"][m][1])))
     if mpls:
         sections.append(("MPLS", mpls))
     if lines:
@@ -960,7 +1185,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
     sections.append(("MTPG", b"".join(bytes(p) for p in pages)))
     sections.append(("MTPL", b"".join(bytes(c) for c in cluts)))
 
-    pak = write_pak(sections)
+    pak = write_pak(sections, lambda d: b"".join(d[i:i + 8] + d[i + 14:i + 18] for i in range(0, len(d), 20)))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(pak)
 

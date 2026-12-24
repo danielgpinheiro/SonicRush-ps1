@@ -370,12 +370,80 @@ class Contents(unittest.TestCase):
                         for g, w in zip(got, t[f]):
                             self.assertAlmostEqual(g / 4096, w, delta=big / 8000 + 0.001, msg=f"position {big}, frame {f}")
 
+    def material_faces(self, pak, model, mat):
+        """the corners (u, v) of a packed model's faces of one material, and its texture's size"""
+        h = struct.unpack_from("<I16sBx7H7I", pak["MDLH"], model * 64)
+        out = []
+        for li in range(h[7]):
+            _pi, fv, _nv, ff, nf, m = struct.unpack_from("<5HB", pak["MLIM"], (h[14] + li) * 16)
+            for f in range(ff, ff + nf) if m == mat else ():
+                n, *c = struct.unpack_from("<Bxxx4B", pak["MFAC"], (h[16] + f) * 8)
+                out.append([struct.unpack_from("<BBH", pak["MVTX"], (h[15] + fv + i) * 12 + 8) for i in c[:n]])
+        ti = struct.unpack_from("<H", pak["MMAT"], (h[12] + mat) * 28)[0]
+        return out, struct.unpack_from("<4H", pak["MTEX"], (h[13] + ti) * 12 + 4)
+
+    def models(self, pak):
+        return [pak["MDLH"][i + 4:i + 20].split(b"\0")[0].decode() for i in range(0, len(pak["MDLH"]), 64)]
+
+    @reg(148, "a repeated texture is shown once, stretched")
+    def test_REG_148_repeated_textures(self):
+        # the skies whose material repeats the picture: the packed faces cross it as often as the model says
+        for name, sky, mat, times in (("B1", "bs1_sky", 1, 5.0), ("B6", "bs6_sky", 1, 5.0), ("B3", "bs3_sky", 0, 8.0), ("B7", "bs7_sky", 0, 4.0)):
+            p = pack(name)
+            names = self.models(p)
+            at = [i for i, n in enumerate(names) if n == sky]
+            if not at:
+                self.fail(f"{sky} is not in {name}: {names}")
+            faces, (x, _y, w, _h) = self.material_faces(p, at[0], mat)
+            src = model._parse_dcm(pack_boss.ROOT / f"build/dreamcast/models/mod__{sky}__{sky}.dcm")
+            self.assertEqual(src["materials"][mat][-4], times)
+            wide = [max(c[0] for c in f) - min(c[0] for c in f) for f in faces]
+            whole = sum(d >= w * .9 for d in wide)
+            self.assertGreaterEqual(sum(wide), w * times * .8, f"{sky}: {len(faces)} faces, {whole} over the whole width of {w}")
+
+    @reg(149, "the painted colours of the arenas are lost")
+    def test_REG_149_painted_corners(self):
+        for name, arena in (("B4", "bs4_base"), ("B6", "bs6_base")):
+            p = pack(name)
+            names = self.models(p)
+            i = next(i for i, n in enumerate(names) if n == arena)
+            h = struct.unpack_from("<I16sBx7H7I", p["MDLH"], i * 64)
+            limbs = [struct.unpack_from("<5H4B", p["MLIM"], (h[14] + li) * 16) for li in range(h[7])]
+            cols = {struct.unpack_from("<H", p["MVTX"], (h[15] + li[1] + v) * 12 + 10)[0] for li in limbs if li[8] & 2 for v in range(li[2])}
+            self.assertGreater(len(cols), 1, f"{arena}: painted colours")
+
+    @reg(147, "a boss file without its material animations")
+    def test_REG_147_material_sets(self):
+        for name in [f"B{b}" for b in range(1, 8)] + ["BF", "BEX"]:
+            m = pack(name).get("MANM", b"")
+            self.assertGreater(len(m), 16, name)
+            sets, pool = struct.unpack_from("<II", m)
+            for i in range(sets):
+                _h, at = struct.unpack_from("<II", m, 8 + 8 * i)
+                na = struct.unpack_from("<H", m, at)[0]
+                self.assertGreater(na, 0, f"{name}, set {i}")
+                for a in range(na):
+                    o = struct.unpack_from("<I", m, at + ((4 + 2 * na + 3) & ~3) + 4 * a)[0]
+                    for b in range(struct.unpack_from("<H", m, o)[0]):
+                        _mi, mat, what, _z, *ch = struct.unpack_from("<4B4H", m, o + 4 + 12 * b)
+                        self.assertLess(mat, 64, "the console's table")
+                        for c in ch[:{1: 3, 2: 1, 4: 4}[what]]:
+                            n, first = struct.unpack_from("<2H", m, pool + 2 * c)
+                            self.assertTrue(n > 0 and first == 0, f"{name}, set {i}: a channel without a first key")
+
     @reg(87, "a limb with more points than the renderer's 64")
     def test_REG_087_limb_size(self):
         for name in model_packs():
             lim = pack(name)["MLIM"]
             most = max(struct.unpack_from("<5H", lim, i)[2] for i in range(0, len(lim), 16)) if lim else 0  # zone 7 has no 3D gimmicks
             self.assertLessEqual(most, 64, name)
+
+    @reg(87, "the visible parts of a character are guessed: its file has no visibility animation")
+    def test_REG_087_visibility_data(self):
+        for name in ("M06", "BLZ", "SON7", "BLZ7", "SONF", "BLZF", "BATTLE"):
+            d = pack(name).get("DVIS", b"")
+            self.assertEqual(d[:4], b"DCA1", name)
+            self.assertGreater(struct.unpack_from("<H", d, 12)[0], 0, name)
 
     @reg(145, "the 3D objects of the zones have no texture")
     def test_REG_145_objects_have_texture_places(self):

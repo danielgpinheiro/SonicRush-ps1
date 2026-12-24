@@ -40,6 +40,7 @@ boss_model_draw
 boss_model_pose
 boss_model_release
 boss_ps1_alloc
+boss_ps1_matset
 boss_ps1_set_b7bac
 boss_res_free_anim
 boss_res_free_model

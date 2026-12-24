@@ -12,6 +12,7 @@ from unittest import mock
 
 from reglib import ROOT, code, func, known_failure, limb_asm, reg, run_cpp, run_render, text
 import model
+import pack_boss
 from pack_player import pack_dani, write_pak
 
 BACK, FRONT = 0x100, 0x200
@@ -77,6 +78,8 @@ class Mesh:
     def __init__(self, shift, joint_list, palettes=None):
         self.shift, self.joints, self.limbs = shift, joint_list, []
         self.palettes = palettes if palettes is not None else list(range(len(joint_list)))
+        self.mats = {}      # material flags: (diffuse RGBA, light word) of a boss pack
+        self.tails = {}     # limb: [4 bytes a vertex: page uv + colour, or the plain texels of a uv that moves]
 
     def limb(self, verts, faces, cull=0, node=0, default=1, trans=0):
         self.limbs.append((verts, faces, cull | trans, node, default))
@@ -88,24 +91,28 @@ class Mesh:
         mj = b"".join(struct.pack("<hBB15i", p, 0, 0, *[round(4096 * v) for v in t], *ident, 4096, 4096, 4096)
                       for p, t in self.joints)
         lim, vtx, fac, nv, nf = b"", b"", b"", 0, 0
-        for verts, faces, m, node, default in self.limbs:
+        for li, (verts, faces, m, node, default) in enumerate(self.limbs):
             mixed = len({v[3] for v in verts}) > 1
-            lim += struct.pack("<HHHHHBBBBH", verts[0][3], nv, len(verts), nf, len(faces), mats.index(m), node, default, mixed, 0)
+            lim += struct.pack("<HHHHHBBBBH", verts[0][3], nv, len(verts), nf, len(faces), mats.index(m), node, default,
+                               mixed | (2 if li in self.tails and not m & 0x1000 else 0), 0)
             for i, (x, y, z, p) in enumerate(verts):
-                vtx += struct.pack("<3hH", *[round(v * (1 << self.shift)) for v in (x, y, z)], p) + bytes(8) + \
-                    struct.pack("<BBBB", i * 4 & 255, i & 255, 0, 0) + b""
+                raw = struct.pack("<3hH", *[round(v * (1 << self.shift)) for v in (x, y, z)], p) + bytes(8) + \
+                    struct.pack("<BBBB", i * 4 & 255, i & 255, 0, 0)
+                vtx += raw[:14] + self.tails[li][i] + raw[18:] if li in self.tails else raw
             nv += len(verts)
             fac += b"".join(struct.pack("<BBH4B", len(f), 0, 0, *(list(f) + [0] * (4 - len(f)))) for f in faces)
             nf += len(faces)
         head = struct.pack("<I16sBx7H7I", 0, b"test", self.shift, len(self.joints), len(self.palettes), len(mats), 1,
                            len(self.limbs), nv, nf, *[0] * 7)
         return [("MDLH", head), ("MJNT", mj), ("MPAL", b"".join(struct.pack("<BBHI", 0, 0, j, 0) for j in self.palettes)),
-                ("MMAT", b"".join(struct.pack("<HHI4iI", 0, m, 0xffffffff, 4096, 0, 0, 4096, 0) for m in mats)),
+                ("MMAT", b"".join(struct.pack("<HHI4iI", 0, m, self.mats.get(m, (0xffffffff,))[0], 4096, 4096, 0, 0,
+                                                self.mats.get(m, (0, 31 << 24))[1]) for m in mats)),
                 ("MTEX", struct.pack("<BBHHHHH", 0, 0, 0, 0, 0, 256, 256)), ("MLIM", lim),
                 ("MVTX", vtx), ("MFAC", fac), *extra, ("MTPG", bytes(32768)), ("MTPL", bytes(32))]
 
     def pak(self, extra=()):
-        return write_pak(self.sections(extra))
+        return write_pak(self.sections(extra), *([lambda d: b"".join(d[i:i + 8] + d[i + 14:i + 18] for i in range(0, len(d), 20))]
+                                                 if self.tails else []))
 
 
 def player_sections(raw, step=2, vis=b""):
@@ -204,6 +211,7 @@ static void load(const char *name = "m.pak") {
     g_pak = slurp(name);
     s_w = &g_work;
     memset(g_work.matClutOvr, 0xff, sizeof g_work.matClutOvr);
+    memset(g_work.modelAlpha, 0xff, sizeof g_work.modelAlpha);
     const uint8_t *b = g_pak.data();
     s_nsec = le16(b + 6);
     for (unsigned i = 0; i < s_nsec; i++) {
@@ -586,6 +594,29 @@ int main() {
             side = "right" if i & 1 else "left"
             self.assertAlmostEqual(x, (1 if i & 1 else -1) * 10 * 3.2998 * 208 / 300, delta=2, msg=f"boss {2 + i // 2}, {side}")
 
+    @reg(87, "a cached pose is used after another model has overwritten it")
+    def test_REG_087_cache_after_a_menu_model(self):
+        m = Mesh(9, [(-1, (0, 0, 0))]).limb([(-2, -2, 0, 0), (2, 2, 0, 0), (2, -2, 0, 0)], [(0, 1, 2)])
+        raw = dca([1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        away = dca([1], lambda f: [((7, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        pm1(r"""
+int main() {
+    load();
+    static DcPlayer p; p.x = 160 << 8; p.y = 120 << 8; p.disp_flags = 0x200;
+    CHECK(sr::pm1PlayerAttach(&p), "attach");
+    for (int i = 0; i < 2; i++) sr::pm1PlayerDraw(&p, 0, 0);
+    CHECK(s_gteCacheValid, "no cache");
+    const std::vector<uint8_t> d = slurp("d");
+    s_mn3dOk = true; s_mn3d[0].dani = d.data(); s_mn3d[0].daniSz = (uint32_t)d.size(); s_mn3d[0].nAnims = 1;
+    sr::Pm1MenuDesc q = {}; q.vidx = -1; q.eye[2] = 100 << 8; q.r = q.t = 256; q.f = 1000 << 8; q.vpW = 320 << 8; q.vpH = 240 << 8; q.otFar = 9;
+    for (int &s : q.scale) s = 256;
+    sr::pm1MenuDrawOrtho(q);
+    CHECK(s_world[0][9] == 7 << 12, "the menu model's joint at %d", s_world[0][9]);
+    sr::pm1PlayerDraw(&p, 0, 0);
+    CHECK(s_world[0][9] == 0, "the player stands at the menu model's joint: %d", s_world[0][9]);
+}
+""", m.pak(player_sections(raw)), data={"d": dani(away, 1, False)})
+
     @reg(84, "the player's depth jumps when his pose comes from the cache")
     def test_REG_084_depth_with_the_cache(self):
         m = Mesh(9, [(-1, (0, 0, 0))]).limb([(-2, -2, z, 0) for z in (-8, 0, 8)] + [(2, 2, z, 0) for z in (-8, 0, 8)],
@@ -739,6 +770,94 @@ int main() {
     }
 }
 """)
+
+    QUAD = [(-20, -20, 0, 0), (20, -20, 0, 0), (-20, 20, 0, 0), (20, 20, 0, 0)]
+    MATSET = r"""
+static BossAnimRes g_set; static BossAnmObj g_slot;
+static void play(const char *name) {
+    s_camEye[2] = 200 << 12;
+    CHECK(boss_ps1_matset(name, &g_set.nframes, &g_set.count) == 1, "%s is not found", name);
+    CHECK(!boss_ps1_matset("nothing", &g_set.nframes, &g_set.count), "a set that is not there");
+    CHECK(boss_ps1_matset(name, &g_set.nframes, &g_set.count) == 1 && g_set.count == 1, "one animation");
+    g_set.loaded = 1; g_slot.res = &g_set; g_m[0].anm[1] = &g_slot;
+}
+static void frame(int f) {
+    gpuClear(); g_slot.frame = f << 12;
+    boss_model_pose(&g_m[0], nullptr); boss_model_draw(&g_m[0], 0);
+}
+"""
+
+    def matset(self, bound, frames, flags=0):
+        """the section MANM as the packer writes it: one set with one animation, asked for by a second name"""
+        return "MANM", pack_boss._build_manm({"f.dcc": [(frames, bound)]}, [("set.nsbma", "f.dcc")], lambda i, m: (64, 64), lambda i, m: flags)
+
+    @reg(147, "materials do not fade, change colour or change picture")
+    def test_REG_147_colour_and_picture(self):
+        alpha, dif = [31, 31, 16, 4, 0, 31], [0x7fff, 0x001f, 0x7fff, 0x7fff, 0x7fff, 0x03e0]
+        m = Mesh(8, [(-1, (0, 0, 0))]).limb(self.QUAD, [(0, 1, 2, 3)])
+        pak = m.pak([self.matset({(0, 0): {"alpha": alpha, "dif": dif, "amb": [0] * 6, "tex": [0, 0, 0, 0, 0, 9]}}, 6)])
+        out = boss(self.MATSET + r"""
+int main() {
+    load(); play("set.nsbma");
+    for (int f = 0; f < 6; f++) { frame(f); printf("%zu", g_list.size()); for (Packet *p : g_list) for (uint32_t w : p->w) printf(" %08x", w); printf("\n"); }
+}
+""", pak).splitlines()
+        got = [[int(x, 16) for x in line.split()[1:]] for line in out]
+        self.assertEqual([line.split()[0] for line in out], ["1", "1", "1", "1", "0", "1"], "drawn; alpha 0 is not")
+        self.assertEqual([w[0] >> 24 for w in got if w], [0x2c, 0x2c, 0x2e, 0x2e, 0x28], "opaque, see-through, without texture")
+        self.assertEqual(got[0][0] & 0xffffff, 0x808080)
+        self.assertEqual(got[1][0] & 0xffff00, 0, "a red material")
+        self.assertGreater(got[1][0] & 0xff, 0x70)
+        self.assertEqual([got[f][4] >> 21 & 3 for f in (2, 3)], [0, 3], "a faint material is blended more weakly")
+        self.assertEqual(got[5][0] & 0xffffff, 0x00ff00, "the colour of a face without texture")
+
+    @reg(147, "textures that should scroll stand still")
+    def test_REG_147_scroll(self):
+        # a face of half a repeat over a texture of 64 that moves 8 texels a frame: every texel in its place, also over the edge
+        m = Mesh(8, [(-1, (0, 0, 0))]).limb(self.QUAD, [(0, 1, 2, 3)], cull=0x1003)
+        m.tails[0] = [struct.pack("<2h", u * 4, v * 4) for u, v in ((0, 32), (32, 32), (0, 0), (32, 0))]
+        pak = m.pak([self.matset({(0, 0): {"a": [4096] * 9, "d": [4096] * 9, "e": [512 * i for i in range(9)], "f": [0] * 9}}, 9, 3)])
+        pak = pak.replace(struct.pack("<BBHHHHH", 0, 0, 0, 0, 0, 256, 256), struct.pack("<BBHHHHH", 0, 0, 0, 0, 0, 64, 64), 1)
+        boss(self.MATSET + r"""
+int main() {
+    load(); play("set.nsbma");
+    for (int f = 0; f < 9; f++) {
+        frame(f);
+        memset(g_px, 0, sizeof g_px); memset(g_hits, 0, sizeof g_hits);
+        gpuRun();
+        int n = 0, x0 = 999, x1 = 0;
+        for (int x = 0; x < 320; x++) if (g_px[120][x].drawn) { x0 = std::min(x0, x); x1 = std::max(x1, x); }
+        for (int x = x0 + 1; x < x1; x++, n++) {
+            const int want = ((x - x0) * 32 / (x1 - x0 + 1) + 8 * f) & 63;
+            const int off = (g_px[120][x].u - want + 64) & 63;
+            CHECK(g_px[120][x].drawn && (off <= 2 || off >= 62), "frame %d: pixel %d shows texel %d for %d", f, x - x0, g_px[120][x].u, want);
+        }
+        CHECK(n > 30, "frame %d: %d pixels", f, n);
+    }
+}
+""", pak)
+
+    @reg(149, "materials without light are white instead of their own colour")
+    def test_REG_149_own_colours(self):
+        def draw(dif, lit, tails=None, extra=""):
+            m = Mesh(8, [(-1, (0, 0, 0))]).limb(self.QUAD, [(0, 1, 2, 3)])
+            m.mats[0] = (dif, 31 << 24 | lit)
+            if tails:
+                m.tails[0] = tails
+            return packets(boss(r"""
+int main() { load(); s_camEye[2] = 200 << 12; %s boss_model_pose(&g_m[0], nullptr); boss_model_draw(&g_m[0], 0); dump(); }
+""" % extra, m.pak()))[0][1]
+        w = draw(0xffffff84, 0)[0]          # A, R, G, B: the yellow of the impacts
+        self.assertEqual(w >> 24, 0x2c)
+        self.assertGreater(w & 0xff, (w >> 16 & 0xff) + 0x20, "the material's yellow")
+        lit = draw(0xffffff84, 1 << 16, extra="g_work.lightOn = 1; g_work.light[0] = 5;")[0]
+        self.assertNotEqual(lit, w, "a material in the light keeps the lit colour")
+        cols = [0x001f, 0x03e0, 0x7c00, 0x7fff]
+        p = draw(0xffffffff, 0, [struct.pack("<BBH", i, 0, c) for i, c in enumerate(cols)])
+        self.assertEqual(p[0] >> 24, 0x3c, "painted corners are drawn shaded")
+        self.assertEqual(len(p), 12)
+        got = [p[i] & 0xffffff for i in (0, 3, 6, 9)]
+        self.assertEqual([sum(1 << k for k in range(3) if g >> 8 * k & 0x40 or g >> 8 * k & 0x80) for g in got], [1, 2, 4, 7], [hex(g) for g in got])
 
     @reg(75, "jitter: a model's scale leaves too few bits of rotation")
     def test_REG_075_precision(self):

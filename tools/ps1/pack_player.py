@@ -51,8 +51,8 @@ def vtx12(data: bytes) -> bytes:
     return b"".join(data[i:i + 8] + data[i + 14:i + 16] + b"\0\0" for i in range(0, len(data), 20))
 
 
-def write_pak(items: list[tuple[str, bytes]]) -> bytes:
-    items = [(t, vtx12(d) if t == "MVTX" else d) for t, d in items]
+def write_pak(items: list[tuple[str, bytes]], vtx=vtx12) -> bytes:
+    items = [(t, vtx(d) if t == "MVTX" else d) for t, d in items]
     hdr = 32 + len(items) * 16
     off = (hdr + 2047) & ~2047
     ents = []
