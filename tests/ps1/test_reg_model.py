@@ -3,6 +3,7 @@
 host/psyqo/gte-registers.hh stands in for the GTE; host/limb_asm.hh runs the console's assembly itself."""
 import math
 import random
+import re
 import struct
 import tempfile
 import unittest
@@ -128,7 +129,7 @@ static uint32_t g_ot[1024];
 #endif
 #define section(x)
 #include "render/pm1.cpp"
-static bool g_round;
+static uint16_t g_turn;
 static int32_t g_eye[3] = {0, 0, 300 << 12};
 bool sr_cdReadBlocking(uint32_t, uint32_t, void *) { return false; }
 namespace sr {
@@ -136,7 +137,6 @@ void bossCamGet(int32_t r[9], int32_t e[3], int *h, int *x, int *y) {
     for (int i = 0; i < 9; i++) r[i] = i % 4 ? 0 : 4096;
     memcpy(e, g_eye, 12); *h = 208; *x = 160; *y = 120;
 }
-bool bossArenaIsCircular() { return g_round; }
 bool chainReplay(uint32_t, uint32_t, int, int, int, int) { return false; }
 bool cdPagesToVram(uint32_t, uint32_t, uint8_t *, const uint16_t *, const uint16_t *) { return false; }
 uint32_t *chainSubOtBegin(unsigned) { return g_ot + 160; }
@@ -148,7 +148,10 @@ DcpHooks g_dcp_hooks; DcpWorld g_dcp_world;
 s16 dcp_sin(u16 a) { return (s16)lrint(sin(a * M_PI / 32768) * 4096); }
 s16 dcp_cos(u16 a) { return (s16)lrint(cos(a * M_PI / 32768) * 4096); }
 void dcp_model_palette_shift(const DcPlayer *, int *s) { s[0] = s[1] = s[2] = 0; }
-int boss_player_model(s32 *t, s32 *r) { t[0] = t[1] = t[2] = 0; for (int i = 0; i < 9; i++) r[i] = i % 4 ? 0 : 4096; return 1; }
+int boss_player_model(s32 *t, s32 *r) { /* the bosses' MTX_RotY33 */
+    const s32 s = dcp_sin(g_turn), c = dcp_cos(g_turn), m[9] = {c, 0, -s, 0, 4096, 0, s, 0, c};
+    t[0] = t[1] = t[2] = 0; memcpy(r, m, sizeof m); return 1;
+}
 int objects_model_count(void) { return 0; }
 int objects_model_get(int, ObjModelView *) { return 0; }
 }
@@ -544,7 +547,14 @@ int main() {
 
     @reg(79, "Sonic runs the wrong way in the round arenas")
     def test_REG_079_facing(self):
-        # a nose along +z: towards the viewer in a round arena, to the right in a straight one
+        # A nose along +z must point to the right when he looks right, and to the left when he looks left. Half of the
+        # turn is in the bosses' code (the offsets read here), the other half in the drawing code.
+        turns = []
+        for boss in (2, 3, 4):
+            c = (ROOT / f"dreamcast/game/boss/boss{boss}.c").read_text()
+            m = re.findall(r"if \(p->disp_flags & 1\)\s+(?:off|r) = (0x[0-9a-f]+|0);\s+else\s+(?:off|r) = (0x[0-9a-f]+|0);", c)
+            self.assertEqual(len(m), 1, f"boss {boss}: the facing offsets are not where they were")
+            turns += [int(v, 0) for v in m[0]]
         m = Mesh(9, [(-1, (0, 0, 0))]).limb([(0, -1, 0, 0), (0, 1, 0, 0), (0, 0, 10, 0)], [(0, 1, 2)])
         raw = dca([1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
         out = pm1(r"""
@@ -552,13 +562,16 @@ int main() {
     load();
     static DcPlayer p;
     CHECK(sr::pm1PlayerAttach(&p), "attach");
-    for (int r = 0; r < 2; r++) { g_round = r; sr::pm1PlayerDrawBoss(&p); }
+    static const uint16_t turns[] = {""" + ", ".join(map(str, turns)) + r"""};
+    for (uint16_t t : turns) { g_turn = t; sr::pm1PlayerDrawBoss(&p); }
     dump();
 }
 """, m.pak(player_sections(raw)), asm=True)
-        straight, round_ = [corners(w)[2][0] - corners(w)[0][0] for _, w in packets(out)]
-        self.assertAlmostEqual(straight, 10 * 3.2998 * 208 / 300, delta=2)
-        self.assertAlmostEqual(round_, 0, delta=1)
+        nose = [corners(w)[2][0] - corners(w)[0][0] for _, w in packets(out)]
+        self.assertEqual(len(nose), 6)
+        for i, x in enumerate(nose):
+            side = "right" if i & 1 else "left"
+            self.assertAlmostEqual(x, (1 if i & 1 else -1) * 10 * 3.2998 * 208 / 300, delta=2, msg=f"boss {2 + i // 2}, {side}")
 
     @reg(84, "the player's depth jumps when his pose comes from the cache")
     def test_REG_084_depth_with_the_cache(self):

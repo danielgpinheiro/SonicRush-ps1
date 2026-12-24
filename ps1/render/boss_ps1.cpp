@@ -1042,10 +1042,6 @@ void bossCamGet(int32_t viewRot[9], int32_t eyeFx[3], int *outH, int *outOfx, in
     if (outOfy)  *outOfy = s_camOfy;
 }
 
-bool bossArenaIsCircular() {
-    return g_boss_game.arena_len > 0;
-}
-
 int bossDepthToOt(int32_t viewZDs, bool isSky) {
     if (isSky) return 940;
     int ot = 160 + ((viewZDs * (1 << kBossZScaleBits)) >> 6);

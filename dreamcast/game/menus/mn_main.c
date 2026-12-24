@@ -57,6 +57,10 @@ int menus_init(void) {
     if (g_mn_data.ok) {
         save_set_signature(g_mn_data.save_sig);
         save_set_icon(g_mn_data.vmu_pal, g_mn_data.vmu_icon);
+#ifndef SRUSH_PS1
+        if (g_mn_data.has_lcd)
+            save_set_lcd(g_mn_data.vmu_lcd);
+#endif
     }
     /* Game_StartupSaveDataOnBoot */
     save_load();
@@ -105,6 +109,7 @@ int menus_init(void) {
     Pad_Reset(&gPad2, NULL, NULL);
     BRIGHT_MAIN = BRIGHT_SUB = -16;
     mn_display_reset();
+    save_lcd_show(SAVE_LCD_SEGA);
     SegaLogo_Start();
     return ok ? 0 : -1;
 }
@@ -199,9 +204,11 @@ static void ClearDemo_GoToNextScene(void) {
     }
 }
 
-void menus_debug_story_stage(int zone, int act, int character) {
+/* test builds (the PS1 debug start, SRDC_STORYCLEAR): a debug start has no front end; give the stage exit the story
+ * state that the menus' stage request sets */
+void menus_debug_story_stage(int character, int zone, int act) {
     /* Game_StartStoryStage, with the stage's own zone / act numbers (MenuRequest.zone / act) */
-    gGameState.unk0 = character;
+    gGameState.unk0 = character ? 1 : 0;
     gGameState.unk10 = MENU_MODE_STORY;
     gGameState.unk18 &= ~0x30u;
     gGameState.unk1C = (u8)zone;

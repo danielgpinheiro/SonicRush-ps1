@@ -148,6 +148,9 @@ int mn_data_load(const u8 *buf, u32 size) {
     e |= sect(buf, size, "vmu_icon", icon, sizeof(icon));
     memcpy(d->vmu_pal, icon, 32);
     memcpy(d->vmu_icon, icon + 32, 512);
+#ifndef SRUSH_PS1
+    d->has_lcd = sect(buf, size, "vmu_lcd", d->vmu_lcd, sizeof(d->vmu_lcd)) == 0;
+#endif
     d->ok = e == 0;
     return e;
 }

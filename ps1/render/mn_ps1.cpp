@@ -871,7 +871,7 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, uint32_t mndataLba, const u
          * for the first menu frame instead of dropping it (it left the game on a blank SegaLogo state, RV-51) */
         if (g_srMenusDbgStory[0] >= 0) {
             /* SRDEBUG story=: the stage was started without the menus; set what the story zone map had set */
-            menus_debug_story_stage(g_srMenusDbgStory[0], g_srMenusDbgStory[1], g_srMenusDbgStory[2]);
+            menus_debug_story_stage(g_srMenusDbgStory[2], g_srMenusDbgStory[0], g_srMenusDbgStory[1]);
             g_srMenusDbgStory[0] = -1;
         }
         s_exitReq = menus_stage_exit(exitHow, score, lives, emeralds, time);

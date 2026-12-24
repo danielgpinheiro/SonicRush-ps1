@@ -1234,6 +1234,8 @@ SR_COLD void objects_stage_restart(void) {
     }
     itembox_reset();
     W.objmgr = 0x1c; /* Stage_Create: gObjManagerFlags = 0, then |= 0x1c */
+    if (W.zone >= 9 || W.act >= 2) /* boss acts: |= 0x80, &= ~4: no view-out (the camera is fixed; rings and */
+        W.objmgr = (W.objmgr | 0x80) & ~4u; /* effects keep existing off screen) */
     rect_check_init();
     colmap_reset();
     spawn_all_map_objects();
@@ -1323,6 +1325,8 @@ SR_COLD int objects_init(const rlvl_map_t *map, const uint8_t *level_data) {
     for (s = 0; s < OBJ_MAX_VIEWS; s++)
         objects_set_view(s, 0, 0);
     W.objmgr |= 0x1c; /* view-out, map collision and hit boxes on (Stage_Create) */
+    if (W.zone >= 9 || W.act >= 2) /* boss acts: |= 0x80, &= ~4 (Stage_Create) */
+        W.objmgr = (W.objmgr | 0x80) & ~4u;
     rect_check_init();
     colmap_reset();
     for (s = 0; s < nkeep && s < 2; s++)

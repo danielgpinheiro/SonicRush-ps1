@@ -666,16 +666,16 @@ static void init_spr(MnSpr *s, const MnRes *r, s32 anim, s32 prio, s32 oam, int 
 }
 
 /* The single 640x480 frame: the top screen (players, characters, WIN / LOSE / DRAW) fills the frame
- * at 2.5x; the touch screen's choice window ((0x10, 0x10)-(0xf0, 0x98): mnu_conf_result on BG2 with
+ * at 2.5x; the touch screen's choice window ((0x10, 0x10)-(0xf0, 0xa8): mnu_conf_result on BG2 with
  * the buttons and the cursor, the quit message box on BG0; the scrolling BG3 left out) opens over its
  * centre at 1.5x while the host chooses. */
 static void ResultsScreen_Compose(void) {
     mn_comp_reset(0);
     mn_comp_full(0);
 #if defined(SRUSH_PS1)
-    mn_comp_add(1, MNI(0x10), MNI(0x10), MNI(0xf0), MNI(0x98), MNI(96), MNI(104), MN_PS1_PANEL, 1 << 3, 0);
+    mn_comp_add(1, MNI(0x10), MNI(0x10), MNI(0xf0), MNI(0xa8), MNI(96), MNI(104), MN_PS1_PANEL, 1 << 3, 0);
 #else
-    mn_comp_add(1, MNI(0x10), MNI(0x10), MNI(0xf0), MNI(0x98), MNI(152), MNI(138), MNF(1.5f), 1 << 3, 0);
+    mn_comp_add(1, MNI(0x10), MNI(0x10), MNI(0xf0), MNI(0xa8), MNI(152), MNI(138), MNF(1.5f), 1 << 3, 0);
 #endif
 }
 

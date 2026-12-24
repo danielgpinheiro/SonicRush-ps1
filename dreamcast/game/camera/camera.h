@@ -136,4 +136,7 @@ void camera_ctx_load(const void *src);
 void camera_ctx_release(void);              /* PS1: before the loaded context is freed */
 void camera_set_rival(DcPlayer *p);
 
+/* (DC) shift the window up by px (negative) while the player needs to see above
+ * (Altitude Limit rocket platforms / parachutes: the DS showed that on the top screen) */
+void camera_set_window_bias(s32 px);
 #endif

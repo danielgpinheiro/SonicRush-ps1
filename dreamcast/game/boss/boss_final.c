@@ -5433,6 +5433,14 @@ int bossf_draw(int list) {
 #endif
 }
 
+/* test builds (bossdefeat.txt): the last hit of the sky phase, without playing the fight */
+void bossf_debug_defeat(void) {
+    if (!s_bf.alive || !s_d8.alive || gBossStatus.unk4 == 0x3b)
+        return;
+    gBossStatus.unk8 = 0;
+    BossFPartD8_TriggerDefeat();
+}
+
 void bossf_blend(s32 *mode, s32 *evy) {
     *mode = s_bld_mode;
     *evy = s_bld_evy > 16 ? 16 : s_bld_evy;

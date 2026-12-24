@@ -2444,6 +2444,9 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
     const bool frozen = s_hasUi && (ui_is_paused() || ui_world_frozen());
     if (!frozen) {
         if (s_hasObj) {
+            /* Altitude Limit's rising rides: the player low in the picture (obj_paltitude.c is in ZONES.OVL, which a
+             * boss act does not load) */
+            camera_set_window_bias(!s_isBoss && obj_player_rising_ride(&s_player) ? -0x38 : 0);
             camera_update();
             s32 vx = 0, vy = 0, px2 = 0, py2 = 0;
             camera_get_view(&vx, &vy);

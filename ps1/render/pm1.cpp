@@ -1605,14 +1605,10 @@ void pm1PlayerDrawBoss(const DcPlayer *p) {
     int32_t rot[9], trans[3];
     s32 bt[3], br[9];
     if (boss_player_model(bt, br)) {
-        /* Circular arenas (Boss 2/3/4, arena_len > 0): boss already baked facing (0x4000/0xc000) + ang into br.
-         * BossF HandRide (arena_len == 0): boss_final.c subtracted 0x4000, so pre-multiply ry(0x4000) * br. */
-        if (bossArenaIsCircular()) {
-            memcpy(rot, br, sizeof(rot));
-        } else {
-            int32_t ry[9] = { 0, 0, -4096,  0, 4096, 0,  4096, 0, 0 };
-            mul3x3(rot, ry, br);
-        }
+        /* The boss module (circular arenas of Boss 2/3/4, BossF HandRide) leaves the player's own quarter turn to
+         * the caller, as in main.c place_player_model: ry(0x4000) * br. */
+        const int32_t ry[9] = { 0, 0, -4096,  0, 4096, 0,  4096, 0, 0 };
+        mul3x3(rot, ry, br);
         trans[0] = bt[0] + ((-16 * rot[3]));
         trans[1] = bt[1] + ((-16 * rot[4]));
         trans[2] = bt[2] + ((-16 * rot[5]));

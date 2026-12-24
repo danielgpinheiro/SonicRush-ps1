@@ -141,7 +141,7 @@ typedef struct {
 } MenuZoneMapResume;
 /* test aid (the PS1's SRDEBUG story=): a story stage entered without the menus; gGameState as the story zone map
  * leaves it for that stage (StoryProgress / ZoneMap_StartAct), so menus_stage_exit goes on as after a real visit */
-void menus_debug_story_stage(int zone, int act, int character);
+void menus_debug_story_stage(int character, int zone, int act);   /* test builds only */
 void menus_zonemap_snapshot(MenuZoneMapResume *r);
 MenuRequest menus_zonemap_resume(const MenuZoneMapResume *r);
 void menus_shutdown(void);

@@ -1306,7 +1306,7 @@ static void PlayerSelect_Compose(void) {
     mn_comp_add(0, MNI(0x06), MNI(0x4a), MNI(0x2a), MNI(0x6e), MNI(564), MNI(60), MN_PS1_PANEL, 0xf, 0);
 #else
     /* main screen dial (circle BG3, character dots, plate with L/R arrows) as one widget, right of the art */
-    mn_comp_add(0, MNI(0x36), MNI(0x08), MNI(0xca), MNI(0xc0), MNI(478), MNI(72), MNF(1.0f), 0, 0);
+    mn_comp_add(0, MNI(0x36), MNI(0x08), MNI(0xca), MNI(0xc0), MNI(478), MNI(72), MNF(1.0f), 1 << 2, 0);
     /* main screen B/back button, under the dial */
     mn_comp_add(0, MNI(0x06), MNI(0x4a), MNI(0x2a), MNI(0x6e), MNI(580), MNI(258), MNF(1.5f), 0xf, 0);
 #endif
@@ -1385,8 +1385,8 @@ static MnTask *PlayerSelectMenu_Create(int mode, int player) {
     Background_SetPriority(w->eng, 1, 0);
     Background_SetPriority(w->eng, 2, 3);
     Background_SetPriority(w->eng, 3, 2);
-    Background_SetPriority(w->eng + 1, 0, 1);
-    Background_SetPriority(w->eng + 1, 2, 0);
+    Background_SetPriority(w->eng + 1, 0, 0);   /* sub: BG0 (illustration) 0, BG2 (name banner) 2, BG3 3 */
+    Background_SetPriority(w->eng + 1, 2, 2);
     Background_SetPriority(w->eng + 1, 3, 3);
     Background_SetSize(w->eng + 1, 0, 512, 256);
     /* PlayerSelectMenu_InitSprites */
