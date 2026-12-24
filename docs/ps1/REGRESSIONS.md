@@ -27,14 +27,14 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | Memory: heap, arenas, overlay slot | 16 | 10 | 4 | 2 | 0 |
 | Video memory, texture edges, colours | 14 | 10 | 3 | 1 | 0 |
 | Drawing list, GPU and its DMA | 9 | 5 | 2 | 2 | 0 |
-| 2D stages, sprites, HUD and effects | 29 | 21 | 3 | 4 | 1 |
+| 2D stages, sprites, HUD and effects | 29 | 23 | 3 | 3 | 0 |
 | 3D models and animation | 28 | 20 | 4 | 4 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
 | Audio | 13 | 9 | 1 | 2 | 1 |
 | Game flow and logic | 16 | 12 | 0 | 3 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **145** | 96 | 20 | 25 | 4 |
+| **All** | **145** | 98 | 20 | 24 | 3 |
 
 How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
 9 only by hand (`docs/ps1/regression-manual.md`), 3 not at all (the reason is in the entry).
@@ -121,11 +121,11 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-056 | Second, darker player image missing in fast moves | `dcp_model_afterimage` has no caller | — | RV-83 | code review | open | high | L1: `test_REG_056_afterimage`, known failure |
 | REG-057 | Leaf Storm: rope animation wrong | While he hangs on the rope the game moves the player in depth and shows him in perspective from the middle of the view (0x200 clear); `pm1PlayerDraw` drew him flat, so he left the rope | `ps1/render/pm1.cpp` `emitInDepth` | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L3: `test_REG_057_player_in_depth`; L5; proven |
 | REG-058 | Mirage Road: heat haze background wrong | The haze strips began at a whole tile row whatever the scroll said, so the picture jumped by up to 7 rows and moved in blocks; 28 of its mirrored tiles were stretched (REG-133) | `ps1/render/stage.cpp` `drawBg` | user 2026-12-06; P19 brief WP7 | DS, frames 2026-12-24 | fixed | high | L3: `test_REG_058_haze`; L5; proven |
-| REG-059 | Night Carnival: post lights wrong | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5: by hand only |
+| REG-059 | Night Carnival: post lights wrong | Not found; the 20 lamps of act 1 are drawn at their posts, lit and dark, since the zone sprites carry their own colours (`13981712`) | not known | user 2026-12-06; P19 brief WP7 | DS, frames 2026-12-24 | fixed | medium | L5: by hand only |
 | REG-060 | Night Carnival: hook rotates wrongly | The parts were chosen by material instead of by DS shape, the model kept its flat view while the player rode it, and the player too (REG-057) | `tools/ps1/pack_zone_gmk.py` (shape of each limb), `ps1/render/pm1.cpp` `emitGmkModel` | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L2: `test_REG_060_hook_parts`; L5; proven |
 | REG-061 | Huge Crisis: crane drawn wrongly | The shape numbers were used as material numbers: other parts of the crane were drawn | as REG-060 | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L2: `test_REG_061_crane_parts`; L5; proven |
 | REG-062 | Water Palace: underwater lines and background wrong | The same strips as REG-058, under water, and 28 stretched mirrored tiles (REG-133) | `ps1/render/stage.cpp` `drawBg`; parts of the water earlier in `276d7750` | user 2026-12-06; P19 brief WP7 | DS, frames 2026-12-24 | fixed | medium | L3: `test_REG_053_tall_waves`, `test_REG_133_backdrop_tiles_at_the_page_end`; L5; proven |
-| REG-063 | Altitude Limit: white border on parachute and platform | unknown; mirrored edges were fixed later in `13eea128` | — | user 2026-12-06; P19 brief WP7 | not recorded | unclear | medium | L5: by hand only |
+| REG-063 | Altitude Limit: white border on parachute and platform | Most likely the mirrored edges fixed in `13eea128`; parachute, saucer and platforms have clean edges now | `13eea128` | user 2026-12-06; P19 brief WP7 | DS, frames 2026-12-24 | fixed | medium | L5: by hand only |
 | REG-133 | Some mirrored backdrop tiles drawn stretched: Water Palace (28 cells, under water), Mirage Road (28), Dead Line (1) | A tile in the last column or row of its page, mirrored on the other axis only: its far edge is 256 and wraps to 0 (the cause of REG-016) | `ps1/render/stage.cpp` `bgQuadEdge` (the last texel in a quad of its own) | found while writing the tests, 2026-12-23; cells counted in the stage packs | host GPU; not looked at on screen | fixed | high | L3: `test_REG_133_backdrop_tiles_at_the_page_end`; proven |
 | REG-143 | Character select: a white box with hard edges behind the dial and the name | The dial's regions showed BG2, the white base of the DS's other screen | `mn_psel.c` `PlayerSelect_Compose` | Dreamcast port `6d32489e`, 2026-12-23 | DS | fixed | low | L1: `test_REG_143_no_white_base`; proven |
 

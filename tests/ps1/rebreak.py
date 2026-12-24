@@ -76,7 +76,7 @@ BREAKS = [
     E("REG_049_rotated_corners", "the fourth corner is rounded on its own", (SPR, "            if (k == 2) continue;\n", ""), (SPR, "        xs[2] = xs[1] + xs[3] - xs[0];\n        ys[2] = ys[1] + ys[3] - ys[0];\n", "")),
     E("REG_021_block_pixels", "a mirrored packed quad is drawn as one plain sprite", (STG, "                if (b0 & 0xC00) {", "                if (false) {")),
     E("REG_037_backdrop_rows", "rows above the backdrop wrap to its bottom", (STG, "t = t < 0 ? t & 7 : t & (int)(bgH - 1u);", "t &= (int)(bgH - 1u);")),
-    E("REG_053_short_waves", "strips are cut to the wrong height", (STG, "                if (q + h > end) h = end - q;\n", "                if (q + h > end) h = end - q;\n                if (end - sy == 8 && h > 7) h = 7, end = q;\n")),
+    E("REG_053_short_waves", "strips are cut to the wrong height", (STG, "bw, tiles, q, h, t >> 3, t & 7, x0,", "bw, tiles, q, h > 7 ? 7 : h, t >> 3, t & 7, x0,")),
     E("REG_038_no_seam", "a colour jump at the backdrop's edge", data=(PACKS + "Z31.PAK", lambda b: (ISO / "Z21.PAK").read_bytes())),
     E("REG_027_panels", "a panel at 1.5", ("dreamcast/game/menus/mn_internal.h", "#define MN_PS1_PANEL MNF(2.0f)", "#define MN_PS1_PANEL MNF(1.5f)")),
     # ---- models
