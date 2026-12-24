@@ -30,5 +30,6 @@ dec_shared_reset
 menus_ovl_register
 mirage_reset
 obj_player_check_gimmick
+obj_player_rising_ride
 obj_switch_timers
 special_ovl_register

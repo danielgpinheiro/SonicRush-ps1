@@ -4,6 +4,7 @@ No game data is stored here: tests of real files read the git-ignored build and 
 import itertools
 import math
 import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,6 +52,42 @@ def spr_packs():
 def model_packs():
     return ["M06", "BLZ", "SON7", "BLZ7", "SONF", "BLZF", "BATTLE", "MN3D"] + [f"Z{z}GMK" for z in range(1, 8)] + \
            [f"B{b}" for b in range(1, 8)] + ["BF", "BEX"]
+
+
+class BossColours(unittest.TestCase):
+    @reg(141, "Blaze's bosses have the colours of Sonic's")
+    def test_REG_141_blaze_boss_colours(self):
+        arc = Path(pack_boss.ROOT / "extract/eur/files/narc")
+        if not arc.is_dir():
+            self.skipTest("no extracted game files")
+        sys.path.insert(0, str(pack_boss.ROOT / "tools/dreamcast/sprites"))
+        from nds_archive import maybe_decompress, open_narc
+        for key, name in (("z13", "B1"), ("z23", "B2"), ("z33", "B3"), ("z43", "B4"), ("z53", "B5"), ("z63", "B6"), ("zf3", "BF")):
+            s = pack(name)
+            files = [(n, maybe_decompress(d)) for n, d in open_narc(str(arc / f"{key}_act_lz7.narc")).files]
+            number_of = {n: i for i, (n, _d) in enumerate(files)}
+            clut = {}
+            for at in range(0, len(s["MPLS"]), 12):
+                pal, mi, mat, _z, no, c = struct.unpack_from("<IHBBHH", s["MPLS"], at)
+                clut[pal, mi, mat, no] = s["MTPL"][c * 32:c * 32 + 32]
+            other = pairs = 0
+            for (pal, mi, mat, no), colours in clut.items():
+                n = files[no][0]
+                if "_1p" not in n:
+                    continue
+                for twin in (n.replace("_1p", "_2p"), re.sub(r"_1p\w*\.", "_2p.", n)):
+                    if twin in number_of:
+                        self.assertIn((pal, mi, mat, number_of[twin]), clut, f"{name}: {twin} is not in the pack")
+                twin = n.replace("_1p", "_2p")
+                if twin in number_of:
+                    a, b = files[no][1], files[number_of[twin]][1]
+                    same = all(x == y for x, y in zip(a, b))  # (some files have zeros after the colours)
+                    if same:
+                        self.assertEqual(clut[pal, mi, mat, number_of[twin]], colours, f"{name}: {twin}")
+                    else:
+                        pairs += 1
+                        other += clut[pal, mi, mat, number_of[twin]] != colours
+            self.assertEqual(other, pairs, f"{name}: Blaze's fight has Sonic's colours")
 
 
 class VideoMemory(unittest.TestCase):

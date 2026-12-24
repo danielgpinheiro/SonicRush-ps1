@@ -30,6 +30,9 @@ int bossDepthToOt(int32_t viewZDs, bool isSky);
 /* Draw all 3D boss models (OP+PT+TR in one GTE pass since PS1 OT handles depth sorting). */
 int bossPs1DrawAll();
 
+/* The defeat's radial lines, between the arena and the HUD, and its white flashes over everything. */
+void bossPs1DrawScreenFx();
+
 /* Draw Extra Boss 3D frame + HUD/rings/trails (stage 26). */
 void bossExPs1DrawAll();
 

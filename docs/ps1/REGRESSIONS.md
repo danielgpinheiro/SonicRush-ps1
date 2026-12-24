@@ -28,15 +28,15 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | Video memory, texture edges, colours | 14 | 10 | 3 | 1 | 0 |
 | Drawing list, GPU and its DMA | 9 | 4 | 2 | 3 | 0 |
 | 2D stages, sprites, HUD and effects | 28 | 12 | 3 | 11 | 2 |
-| 3D models and animation | 24 | 16 | 4 | 4 | 0 |
+| 3D models and animation | 26 | 18 | 4 | 4 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
 | Audio | 13 | 9 | 1 | 2 | 1 |
 | Game flow and logic | 16 | 12 | 0 | 3 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **140** | 82 | 20 | 33 | 5 |
+| **All** | **142** | 84 | 20 | 33 | 5 |
 
-How they are covered: 110 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
+How they are covered: 112 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
 9 only by hand (`docs/ps1/regression-manual.md`), 3 not at all (the reason is in the entry).
 
 ## Entries
@@ -156,6 +156,8 @@ How they are covered: 110 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-085 | A half-blended pose for two pictures after a change | State kept for one draw too long | `edf8e365` (`ps1/render/pm1.cpp`) | p17 report | DS | fixed | medium | L3: `test_REG_085_pose_after_a_blend`; proven |
 | REG-086 | Player and effects without light or water tint | Never written; boss tint is a constant | — | RV-44 | code review | open | medium | L5: by hand only |
 | REG-087 | Limb and pose limits unchecked: over 64 points, full arena, stale cache, visibility guess, one animation slot | Checks missing in packers and renderer | — | RV-45 to RV-49 | code review, never seen | open | medium | L2: `test_REG_087_limb_size`; proven |
+| REG-141 | Blaze's bosses have the colours of Sonic's (bosses 2 to 6 and F; in boss 1 the colours are the same) | The pack gave Blaze's palette files (`*_2p`) the colours of Sonic's (`*_1p`); boss 1 asked for fixed file numbers | `pack_boss.py` `_build_mpls`, `boss1.c` | Dreamcast port `6d32489e`, 2026-12-23 | pack compared with the game's files | fixed | medium | L2: `test_REG_141_blaze_boss_colours`; proven |
+| REG-142 | A boss's defeat has no radial lines and no white flash at the cuts | Never drawn (the Dreamcast port had not drawn them either) | `boss_ps1.cpp` `bossPs1DrawScreenFx`, `pack_boss.py` `_defeat_lines` | Dreamcast port `6d32489e`, 2026-12-23 | DS | fixed | medium | L3: `test_REG_142_defeat_screen`; proven |
 
 ### CD and loading
 

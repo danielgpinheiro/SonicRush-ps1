@@ -280,11 +280,12 @@ static void Boss1_SetPalettes(s32 idx, s32 flag) {
     {
         static const char *const hamNames[4]  = { "boss01_00_pl", "boss01_01_pl", "boss01_05_pl", "boss01_06_pl" };
         static const char *const neckNames[4] = { "boss01_01_pl", "boss01_02_pl", "boss01_03_pl", "boss01_04_pl" };
-        const u16 base = (g_dcp_world.zone == 4) ? 18u : 17u; /* z53_act vs z13_act NARC 1pd start index */
+        /* the act archive's files (z13; z53 one later): 9.. *_1p, 17.. *_1pd, 25 *_1pw, then Blaze's 17 (*_2p) */
+        const u16 base = (u16)((flag ? 17 : 9) + (g_dcp_world.zone == 4) + (idx ? 17 : 0));
         int i;
         for (i = 0; i < 4; i++) {
-            boss_ps1_set_palette(&data_ov000_02369ad0[2], hamNames[i], flag ? (u16)(base + i) : 0u);
-            boss_ps1_set_palette(&data_ov000_02369ad0[1], neckNames[i], flag ? (u16)(base + 4u + i) : 0u);
+            boss_ps1_set_palette(&data_ov000_02369ad0[2], hamNames[i], (u16)(base + i));
+            boss_ps1_set_palette(&data_ov000_02369ad0[1], neckNames[i], (u16)(base + 4u + i));
         }
     }
 #endif
@@ -294,7 +295,7 @@ static void Boss1_SetFlashPalette(s32 idx, s32 flag) {
     s_pal_flash = flag;
 #ifdef BOSS_PS1_HW
     boss_ps1_set_palette(&data_ov000_02369ad0[2], "boss01_06_pl",
-                         flag ? (u16)((g_dcp_world.zone == 4) ? 26u : 25u) : 0u);
+                         (u16)((flag ? 25 : 12) + (g_dcp_world.zone == 4) + (idx ? 17 : 0)));
 #endif
 }
 

@@ -244,11 +244,15 @@ s16 dcp_sin(u16 a) { return (s16)lrint(sin(a * M_PI / 32768) * 4096); }
 s16 dcp_cos(u16 a) { return (s16)lrint(cos(a * M_PI / 32768) * 4096); }
 BossGame g_boss_game; BossCamera data_ov000_0236a444;
 int boss_draw(int) { return 0; }
+static int g_exc, g_white, g_flash;
+s32 boss_exc_background(void) { return g_exc; }
+s32 boss_brightness(void) { return g_white; }
 void boss_camera_ps1_get(fx32 *, fx32 *, fx32 *, fx32 *, fx32 *) {}
 void BossArena_ArcToCirclePos(s32, s32, s32, s32 *, s32 *, u16 *) {}
 }
 sr::Arena sr::g_arena[sr::kArCount];
 uint8_t *sr::Arena::alloc(uint32_t, uint32_t) { return nullptr; }
+namespace sr { void ps1SprMasterBright(int, int16_t br) { g_flash = br; } }
 """
 
 
@@ -594,6 +598,41 @@ int main() {
 
 
 class Bosses(unittest.TestCase):
+    @reg(142, "a boss's defeat has no radial lines and no white flash")
+    def test_REG_142_defeat_screen(self):
+        # every screen pixel of both pictures shows the texel that the DS's 256 x 192 picture has there
+        boss(r"""
+int main() {
+    alignas(4) static const uint8_t dfln[8] = {0, 0, 0, 160, 0, 0, 0, 0};
+    s_pakReady = true; s_npage = s_nclut = 1; s_nsec = 1;
+    memcpy(s_sec[0].tag, "DFLN", 4); s_sec[0].data = dfln; s_sec[0].size = 8;
+    for (int id = 0; id < 9; id++) {
+        gpuClear();
+        memset(g_px, 0, sizeof g_px); memset(g_hits, 0, sizeof g_hits);
+        g_exc = id;
+        bossPs1DrawScreenFx();
+        if (id != 6 && id != 7) { CHECK(g_list.empty(), "lines at background %d", id); continue; }
+        CHECK(!g_list.empty(), "no lines at background %d", id);
+        for (Packet *p : g_list) CHECK(p->z > 16 && p->z < 120, "bucket %d is not between the arena and the HUD", p->z);
+        gpuRun();
+        for (int y = 0; y < 240; y++) for (int x = 0; x < 320; x++) {
+            int u = x * 256 / 320, v = y * 192 / 240;
+            if (id == 7) u = 255 - u;
+            if (v >= 96) { v = 191 - v; u = 255 - u; }
+            const Pixel &p = g_px[y][x];
+            CHECK(p.drawn && p.textured && g_hits[y][x] == 1, "picture %d: %d,%d drawn %d times", id, x, y, g_hits[y][x]);
+            CHECK(abs(p.u - u) <= 1 && abs(p.v - 160 - v) <= 1, "picture %d: %d,%d shows %d,%d for %d,%d", id, x, y, p.u, p.v - 160, u, v);
+        }
+    }
+    g_exc = 0;
+    for (g_white = 0; g_white <= 16; g_white++) {
+        g_flash = 0;
+        bossPs1DrawScreenFx();
+        CHECK(g_flash == g_white, "white %d: %d", g_white, g_flash);
+    }
+}
+""")
+
     @reg(75, "jitter: a model's scale leaves too few bits of rotation")
     def test_REG_075_precision(self):
         # turned models of every scale, from the camera's distance in the arenas: each corner within a pixel of exact maths

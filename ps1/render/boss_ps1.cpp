@@ -14,6 +14,7 @@
 #include "render/gte_mtx.hh"
 #include "render/limb_hot.hh"
 #include "render/pm1.hh"
+#include "render/ps1_spr.hh"
 
 extern "C" {
 #include "boss/boss_internal.h"
@@ -1034,6 +1035,28 @@ void bossCamUpdate() {
     updateCamParams(eye, at, up, fovy, 0, nullptr, 0x1000);
 }
 
+void bossPs1DrawScreenFx() {
+    const int id = (int)boss_exc_background() - 6;
+    const Section *ln = (id & ~1) ? nullptr : findSec("DFLN");
+    if (ln) {
+        /* 256 x 96 texels: the upper half of picture 6; mirrored for picture 7, turned by 180 degrees for the lower
+         * halves (pack_boss.py _defeat_lines). The DS's 256 x 192 cover the whole screen. */
+        const uint16_t *d = reinterpret_cast<const uint16_t *>(ln->data);
+        const uint32_t attr[4] = {clutAttr(d[2]) << 16, texpageAttr(d[0]) << 16, 0, 0};
+        for (unsigned half = 0; half < 2; half++) {
+            uint32_t *p = chainPrim(9, 100);
+            if (!p) break;
+            *p++ = 0x2D000000u; /* textured, opaque, unmodulated */
+            for (unsigned k = 0; k < 4; k++) {
+                const unsigned right = k & 1, low = k >> 1;
+                *p++ = (half + low) * (120u << 16) + right * 320u;
+                *p++ = attr[k] + ((right ^ half ^ (unsigned)id) * 255u) + d[1] + (low ^ half) * (95u << 8);
+            }
+        }
+    }
+    ps1SprMasterBright(1, (int16_t)boss_brightness());
+}
+
 void bossCamGet(int32_t viewRot[9], int32_t eyeFx[3], int *outH, int *outOfx, int *outOfy) {
     if (viewRot) memcpy(viewRot, s_camRot, sizeof(s_camRot));
     if (eyeFx)   memcpy(eyeFx, s_camEye, sizeof(s_camEye));
@@ -1463,40 +1486,28 @@ void boss_model_set_colors(const BossModelRes *res, u16 diff, u16 amb, u16 emi) 
 /* Native PS1 per-material CLUT swap driven directly by Boss_LoadModelPalettes / ExtraBoss_LoadModelPalettes.
  * res == NULL applies to all models matching palName (used by BossF and Extra Boss). */
 void boss_ps1_set_palette(const BossModelRes *res, const char *palName, u16 fileIdx) {
-    if (!s_pakReady || !s_w || !palName || !palName[0]) return;
+    if (!s_pakReady || !palName) return;
     const Section *mpls = findSec("MPLS");
-    if (!mpls || mpls->size < 12) return;
-    int targetMi = -1;
+    if (!mpls) return;
+    int targetMi = -1; /* (a wrong one matches no entry) */
     if (res) {
         if (!res->loaded || !res->bytes) return;
         targetMi = (int)((uintptr_t)res->bytes - 1u);
-        if (targetMi < 0 || (unsigned)targetMi >= s_nmdls) return;
     }
     uint32_t h = 2166136261u;
     for (const char *s = palName; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
 
-    const unsigned n = mpls->size / 12u;
-    /* Pass 1: reset matching (model, material) overrides to default CLUT (handles normal *_1p.nbfp calls). */
-    for (unsigned i = 0; i < n; i++) {
-        const uint8_t *e = mpls->data + i * 12u;
-        if (le32(e) != h) continue;
-        const unsigned mi = le16(e + 4);
-        if (targetMi >= 0 && (int)mi != targetMi) continue;
-        const unsigned matIdx = e[6];
-        if (mi < kMaxBossModels && matIdx < kMaxMatOvr)
-            s_w->matClutOvr[mi][matIdx] = 0xFFFFu;
-    }
-    /* Pass 2: apply alternate CLUT for any entry matching (palHash, model, fileIdx). */
-    for (unsigned i = 0; i < n; i++) {
-        const uint8_t *e = mpls->data + i * 12u;
-        if (le32(e) != h) continue;
-        const unsigned mi = le16(e + 4);
-        if (targetMi >= 0 && (int)mi != targetMi) continue;
-        if (le16(e + 8) != fileIdx) continue;
-        const unsigned matIdx = e[6];
-        const uint16_t clutIdx = le16(e + 10);
-        if (mi < kMaxBossModels && matIdx < kMaxMatOvr && clutIdx < s_nclut)
-            s_w->matClutOvr[mi][matIdx] = clutIdx;
+    struct Swap { uint32_t pal; uint16_t model; uint8_t mat, zero; uint16_t file, clut; };
+    const Swap *const all = reinterpret_cast<const Swap *>(mpls->data);
+    /* first the default CLUT for every material of this palette (handles the normal *_1p.nbfp calls), then the CLUT of
+     * the entries of this file */
+    for (int pass = 0; pass < 2; pass++) {
+        for (const Swap *e = all; e < all + mpls->size / 12u; e++) {
+            if (e->pal != h || (targetMi >= 0 && (int)e->model != targetMi)) continue;
+            if (e->model >= kMaxBossModels || e->mat >= kMaxMatOvr) continue;
+            if (pass == 0) s_w->matClutOvr[e->model][e->mat] = 0xFFFFu;
+            else if (e->file == fileIdx) s_w->matClutOvr[e->model][e->mat] = e->clut;
+        }
     }
 }
 

@@ -2742,6 +2742,7 @@ bool coreDraw() {
         if (s_hasModel) drawPlayerModel(true);
         uint16_t t3 = lines();
         bossPs1DrawAll();
+        bossPs1DrawScreenFx();
 #if SR_DEBUG_OVERLAY || SR_PERF
         g_srDrawSplit[0] = (uint16_t)(lines() - t3);
         g_srDrawSplit[1] = (uint16_t)(t2 - t1);

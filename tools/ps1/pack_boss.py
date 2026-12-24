@@ -29,6 +29,7 @@ Sections emitted (all resident geometry/anim/data FIRST; VRAM MTPG/MTPL at TAIL 
 """
 from __future__ import annotations
 
+import re
 import struct
 import sys
 from pathlib import Path
@@ -248,7 +249,10 @@ def _build_mpls(boss_key: str, dcm_names: list[str], parsed: list[dict],
             base_clut = bytes(cluts[base_clut_idx])
             p_off = p_info["offset"]
             p_hash = _fnv1a(pal_name)
-            for alt_name, opt_norm in swap_spec[pal_name]:
+            # Blaze's fight: the DS loads the _2p files, the normal state's too (gGameState.unk0)
+            spec = [(re.sub(r"_1p\w*\.", "_2p.", a), n) for a, n in swap_spec[pal_name] if "_1p" in a]
+            spec = list(dict.fromkeys(spec)) + [(a.replace("_1p", "_2p"), n) for a, n in swap_spec[pal_name] if "_1p" in a]
+            for alt_name, opt_norm in swap_spec[pal_name] + spec:
                 if alt_name not in narc_idx:
                     continue
                 alt_raw = narc_data[alt_name]
@@ -257,7 +261,7 @@ def _build_mpls(boss_key: str, dcm_names: list[str], parsed: list[dict],
                 else:
                     orig_raw = texblk["palette_data"][p_off:p_off + len(alt_raw)]
                 remapped = _remap_clut_nbfp(base_clut, orig_raw, alt_raw)
-                if alt_name == "bs3_ball_01_1pw.nbfp":
+                if alt_name in ("bs3_ball_01_1pw.nbfp", "bs3_ball_01_2pw.nbfp"):
                     # DS Boss3_LoadBallPalette also sets NNS_G3dGlbMaterialColorSpecEmi(0x2108) -> bright cyan-blue glow
                     cols = list(struct.unpack("<16H", remapped))
                     cols = [0 if c == 0 else ((c & 0x8000) | (min(31, ((c >> 10) & 31) + 12) << 10) |
@@ -265,12 +269,37 @@ def _build_mpls(boss_key: str, dcm_names: list[str], parsed: list[dict],
                     remapped = struct.pack("<16H", *cols)
                 alt_cidx = intern_clut(remapped)
                 mpls += struct.pack("<IHBBHH", p_hash, mi, mat_idx, 0, narc_idx[alt_name], alt_cidx)
-                # Alias 2P (Blaze) NARC file index to the same CLUT (0 extra CLUTs!)
-                if "_1p" in alt_name:
-                    alt2 = alt_name.replace("_1p", "_2p")
-                    if alt2 in narc_idx:
-                        mpls += struct.pack("<IHBBHH", p_hash, mi, mat_idx, 0, narc_idx[alt2], alt_cidx)
     return bytes(mpls)
+
+
+def _defeat_lines(boss_key: str, pages: list[bytearray], textures: list[dict], cluts: list[bytearray]) -> bytes:
+    """DFLN (u16 page, v << 8, CLUT, 0): the radial lines of the defeat (BG2, Boss_DrawExcBackground 6 / 7). The second
+    picture is the first one mirrored and the lower half of each the upper one turned by 180 degrees, so the pack holds
+    256 x 96 texels, in the free rows at the end of a page."""
+    for d in ("tools/dreamcast/sprites", "dreamcast/game/ui/tools", "dreamcast/game/menus/tools"):
+        sys.path.insert(0, str(ROOT / d))
+    from nds_archive import open_narc, maybe_decompress  # noqa: E402
+    import menubg  # noqa: E402
+    import uibg  # noqa: E402
+    files = dict(open_narc(str(ROOT / f"extract/eur/files/narc/{boss_key}_act_lz7.narc")).files)
+    pic = []
+    for n in (1, 2):
+        bbg = maybe_decompress(files[f"concentrated_line_0{n}.bbg"])
+        scr = menubg.decompress(bbg[struct.unpack_from("<I", bbg, 12)[0]:])
+        base = min(e & 0x3FF for e in struct.unpack(f"<{len(scr) // 2}H", scr))
+        _, w, h, px, pal = uibg.bbg_load(bbg, base)
+        pic.append(bytes(px))
+    if (w, h) != (256, 192) or max(pic[0]) > 15 or pic[0] != pic[0][::-1] or \
+            pic[1] != b"".join(pic[0][y * 256:y * 256 + 256][::-1] for y in range(192)):
+        raise SystemExit(f"pack_boss({boss_key}): the defeat pictures are not one mirrored quarter pair")
+    page = next((i for i in range(len(pages)) if all(t["y"] + t["h"] <= 160 for t in textures if t["page"] == i)), None)
+    if page is None:
+        page = len(pages)
+        pages.append(bytearray(32768))
+    half = pic[0][:96 * 256]
+    pages[page][160 * 128:] = bytes(half[i] | half[i + 1] << 4 for i in range(0, len(half), 2))
+    cluts.append(bytearray(struct.pack("<16H", 0, *((c & 0x7FFF) or 0x0421 for c in pal[1:16]))))
+    return struct.pack("<4H", page, 160 << 8, len(cluts) - 1, 0)
 
 
 def parse_assets(boss_key: str) -> tuple[list[str], list[str], list[str]]:
@@ -289,7 +318,7 @@ def parse_assets(boss_key: str) -> tuple[list[str], list[str], list[str]]:
             if len(parts) == 2 and parts[0] == boss_key:
                 lines.append(parts[1])
     for rel in lines:
-        if not rel.startswith("models/"):
+        if not rel.startswith("models/") or rel.endswith("_p1.dcm"):  # (the DC's models in Blaze's colours: MPLS here)
             continue
         fname = rel.split("/", 1)[1]
         if fname in seen:
@@ -878,6 +907,8 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
 
     mpls = _build_mpls(boss_key, dcm_names, parsed, model_mat_cluts, cluts)
 
+    lines = _defeat_lines(boss_key, pages, texture_records, cluts) if boss_key in BOSS_STAGE_IDS else b""
+
     if len(pages) > MAX_BOSS_PAGES:
         raise SystemExit(f"pack_boss({boss_key}): {len(pages)} > {MAX_BOSS_PAGES} VRAM pages!")
     if len(cluts) > MAX_BOSS_CLUTS:
@@ -900,6 +931,8 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
     ]
     if mpls:
         sections.append(("MPLS", mpls))
+    if lines:
+        sections.append(("DFLN", lines))
 
     sections += extra or []
     if boss_key == "cs":
