@@ -13,7 +13,7 @@
 >   Special Stages. Full-3D bosses are measured at gate `G2` (`P06`) and either hold 60 fps or take an approved
 >   `2`-VBlank 30 fps draw with 60 Hz logic.
 > - **Code sources:** gameplay logic is the Dreamcast native C port in `dreamcast/game/` (branch `dreamcast-port`
->   @ `5acfd299`). `src/` is the 100 %-matched DS decompilation (`main` @ `127341e4`) and is the **reference** for
+>   @ `6d32489e`). `src/` is the 100 %-matched DS decompilation (`main` @ `127341e4`) and is the **reference** for
 >   DS behaviour, overlay boundaries and NNS maths — not buildable port code.
 > - **Never in Git:** ROM bytes, extracted or converted game data, `.PAK` / `.OVL` / `.XA` / `.SRB` output.
 >   `.gitignore` covers the formats and the tracked `.githooks/pre-commit` runs
@@ -21,7 +21,7 @@
 > - **Plan of record:** workspace `docs/ports/sonic-rush/81-sonic-rush-ps1-port-plan.md`; phase index
 >   `docs/ports/sonic-rush/execution/README.md` — the only phase-state authority — and the active brief in that
 >   directory; workspace rules in `PS1/AGENTS.md`.
-> - **SDK:** PSYQO from the port-specific `third_party/nugget-sonicrush` (`7210b4da5121e82feb2c3c3fee8ae190ff8cf8ee`),
+> - **SDK:** PSYQO from the port-specific `third_party/nugget-sonicrush` (`def3aedeaecc12dd9f879d718c5a564842907a6e`),
 >   reached from this repository as `../SonicRush_nugget`; the PS1 makefile includes
 >   `../SonicRush_nugget/psyqo/psyqo.mk`. The shared `third_party/nugget` is not this port's build pin.
 > - **Reports:** every phase writes `docs/ps1/pNN-report.md` here (pins, the commands that really ran,

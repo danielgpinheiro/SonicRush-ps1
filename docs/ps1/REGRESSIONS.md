@@ -27,16 +27,16 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | Memory: heap, arenas, overlay slot | 16 | 10 | 4 | 2 | 0 |
 | Video memory, texture edges, colours | 14 | 10 | 3 | 1 | 0 |
 | Drawing list, GPU and its DMA | 9 | 4 | 2 | 3 | 0 |
-| 2D stages, sprites, HUD and effects | 28 | 12 | 3 | 11 | 2 |
+| 2D stages, sprites, HUD and effects | 29 | 13 | 3 | 11 | 2 |
 | 3D models and animation | 26 | 18 | 4 | 4 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
 | Audio | 13 | 9 | 1 | 2 | 1 |
 | Game flow and logic | 16 | 12 | 0 | 3 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **142** | 84 | 20 | 33 | 5 |
+| **All** | **143** | 85 | 20 | 33 | 5 |
 
-How they are covered: 112 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
+How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
 9 only by hand (`docs/ps1/regression-manual.md`), 3 not at all (the reason is in the entry).
 
 ## Entries
@@ -127,6 +127,7 @@ How they are covered: 112 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-062 | Water Palace: underwater lines and background wrong | unknown; parts of the water were fixed later in `276d7750` | — | user 2026-12-06; P19 brief WP7 | not recorded | unclear | medium | L5: by hand only |
 | REG-063 | Altitude Limit: white border on parachute and platform | unknown; mirrored edges were fixed later in `13eea128` | — | user 2026-12-06; P19 brief WP7 | not recorded | unclear | medium | L5: by hand only |
 | REG-133 | Some mirrored backdrop tiles drawn stretched: Water Palace (28 cells, under water), Mirage Road (28), Dead Line (1) | A tile in the last column or row of its page, mirrored on the other axis only: its far edge is 256 and wraps to 0 (the cause of REG-016, still in `emitBgTileStrip`) | — | found while writing the tests, 2026-12-23; cells counted in the stage packs | host GPU; not looked at on screen | open | medium | L3: `test_REG_133_backdrop_tiles_at_the_page_end`, known failure |
+| REG-143 | Character select: a white box with hard edges behind the dial and the name | The dial's regions showed BG2, the white base of the DS's other screen | `mn_psel.c` `PlayerSelect_Compose` | Dreamcast port `6d32489e`, 2026-12-23 | DS | fixed | low | L1: `test_REG_143_no_white_base`; proven |
 
 ### 3D models and animation
 

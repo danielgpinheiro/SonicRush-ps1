@@ -194,6 +194,7 @@ BREAKS = [
     E("REG_141_blaze", "Blaze's files name Sonic's colours", data=(PACKS + "B2.PAK", sonic_colours)),
     E("REG_142_defeat", "the lower half is not turned", (BOSS, "right ^ half ^ (unsigned)id", "right ^ (unsigned)id")),
     E("REG_142_defeat", "no flash", (BOSS, "    ps1SprMasterBright(1, (int16_t)boss_brightness());", "")),
+    E("REG_143_no_white", "the dial with the white base", ("dreamcast/game/menus/mn_psel.c", "MNI(418), MNI(132), MNF(1.0f), 1 << 2, 0", "MNI(418), MNI(132), MNF(1.0f), 0, 0")),
 ]
 
 

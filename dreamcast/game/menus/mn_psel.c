@@ -1300,9 +1300,10 @@ static void init_spr(PselWork *w, int i, const MnRes *res, s32 anim, s32 prio, i
 static void PlayerSelect_Compose(void) {
     mn_comp_reset(1);
     mn_comp_full(1);
-#if defined(SRUSH_PS1)   /* the dial at half size, its plate (the name, the L / R arrows) and the back button pixel for pixel */
-    mn_comp_add(0, MNI(0x36), MNI(0x08), MNI(0xca), MNI(0x81), MNI(418), MNI(132), MNF(1.0f), 0, 0);
-    mn_comp_add(0, MNI(0x36), MNI(0x81), MNI(0xca), MNI(0xc0), MNI(344), MNI(252), MN_PS1_PANEL, 1 << 3, 0);
+#if defined(SRUSH_PS1)   /* the dial at half size, its plate (the name, the L / R arrows) and the back button pixel for pixel;
+                          * without BG2, the white base of the DS screen */
+    mn_comp_add(0, MNI(0x36), MNI(0x08), MNI(0xca), MNI(0x81), MNI(418), MNI(132), MNF(1.0f), 1 << 2, 0);
+    mn_comp_add(0, MNI(0x36), MNI(0x81), MNI(0xca), MNI(0xc0), MNI(344), MNI(252), MN_PS1_PANEL, 1 << 2 | 1 << 3, 0);
     mn_comp_add(0, MNI(0x06), MNI(0x4a), MNI(0x2a), MNI(0x6e), MNI(564), MNI(60), MN_PS1_PANEL, 0xf, 0);
 #else
     /* main screen dial (circle BG3, character dots, plate with L/R arrows) as one widget, right of the art */

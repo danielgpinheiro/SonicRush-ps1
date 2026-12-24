@@ -404,6 +404,15 @@ class Menus(unittest.TestCase):
         for name in ("mn_options", "mn_records", "mn_results", "mn_title", "mn_titlemenu", "mn_timeattack", "mn_tryagain"):
             self.assertEqual(self.small(name), [], name)
 
+    @reg(143, "character select: a white box with hard edges behind the dial and the name")
+    def test_REG_143_no_white_base(self):
+        src = code("dreamcast/game/menus/mn_psel.c")
+        src = src[src.index("static void PlayerSelect_Compose(void) {"):]
+        hidden = re.findall(r"mn_comp_add\(0, MNI\(0x36\),[^;]*?, ([^,;]+), 0\);", src[src.index("#if defined(SRUSH_PS1)"):src.index("#else")])
+        self.assertEqual(len(hidden), 2, "the dial and its plate were not found, update this test")
+        for h in hidden:
+            self.assertTrue(eval(h) & 1 << 2, f"BG2, the white base of the DS screen, is drawn (hidden layers: {h})")
+
     @known_failure(28, "Battle Play's character select and the time-select box too small to read")
     def test_REG_028_two_screens_left(self):
         self.assertEqual(self.small("mn_psel", "static void PlayerSelect_ComposeVs(void) {") + self.small("mn_timeselect"), [])
