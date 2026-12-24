@@ -236,9 +236,7 @@ int audio_jingle_play(int slot, const char *path, uint32_t loop_start, uint32_t 
 
     JingleSlot &j = s_jingle[slot];
     const int voice = kJingleVoiceBase + slot;
-    if (j.active) {
-        PS1SpuVoiceStop(1u << voice);
-    }
+    /* no key-off first: the SPU reads both registers at once and can lose the note; a key-on restarts a voice */
 
     s_gen[1 + slot]++;
     j.active = true;

@@ -24,17 +24,17 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 
 | Group | Entries | Fixed | Fixed then returned | Open | Unclear |
 |---|---|---|---|---|---|
-| Memory: heap, arenas, overlay slot | 16 | 10 | 4 | 2 | 0 |
+| Memory: heap, arenas, overlay slot | 16 | 11 | 4 | 1 | 0 |
 | Video memory, texture edges, colours | 14 | 10 | 3 | 1 | 0 |
-| Drawing list, GPU and its DMA | 9 | 5 | 2 | 2 | 0 |
+| Drawing list, GPU and its DMA | 9 | 7 | 2 | 0 | 0 |
 | 2D stages, sprites, HUD and effects | 29 | 24 | 3 | 2 | 0 |
-| 3D models and animation | 29 | 22 | 4 | 3 | 0 |
+| 3D models and animation | 29 | 23 | 4 | 2 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
-| Audio | 13 | 9 | 1 | 2 | 1 |
-| Game flow and logic | 16 | 13 | 0 | 2 | 1 |
+| Audio | 13 | 12 | 1 | 0 | 0 |
+| Game flow and logic | 16 | 14 | 0 | 1 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
-| Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **146** | 102 | 20 | 21 | 3 |
+| Build, disc and test tools | 7 | 6 | 1 | 0 | 0 |
+| **All** | **146** | 111 | 20 | 13 | 2 |
 
 How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
 9 only by hand (`docs/ps1/regression-manual.md`), 3 not at all (the reason is in the entry).
@@ -59,7 +59,7 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-012 | All bosses failed to start | The boss got the raw file instead of its header, and the packs lacked `COLW` | `d1736d8a` (`ps1/game/core.cpp`, stage converter) | AG 12-07 | DS | fixed | high | L2: `test_REG_012_stage_sections`; proven |
 | REG-013 | A battle in zone 1 or 6 without room for objects or the rival's path | A race needs more memory than an act | `edf8e365` (`ps1/game/vs_ps1.cpp`) | CC 12-22; p17 report | DS | fixed | high | L4: `test_REG_013_all_races`; proven |
 | REG-014 | A race or act leaves only 30–185 KiB | No real reserve was ever found | — | RV-13; p17 report | DS | open | high | L4: `test_REG_014_special_stages`, `test_REG_014_free_memory`; proven |
-| REG-136 | Debug build: a battle on Altitude Limit 1 has no room for the rival's path (`no room for Z61_0.RTP`); the computer drives by sight | The debug build's code leaves less memory (as REG-013) | — | the emulator test, 2026-12-23 | DS, debug disc; not seen in the release, which has no switch to start a race directly | open | medium | L4: `test_REG_136_altitude_limit_path`, known failure |
+| REG-136 | Debug build: a battle on Altitude Limit 1 has no room for the rival's path (`no room for Z61_0.RTP`); the computer drives by sight | The debug build's code leaves less memory (as REG-013) | As REG-134 | the emulator test, 2026-12-23 | DS, debug disc; not seen in the release, which has no switch to start a race directly | fixed | medium | L4: `test_REG_136_altitude_limit_path`; proven |
 | REG-137 | **Story mode of Sonic: the zone map freezes with a white screen after the first boss** (also after the second). Blaze is not affected | `w->face.idx = calloc(...)` in `dreamcast/game/menus/mn_navi.c` gets no memory and is not checked: the navigator's face (about 10 KB) is written to address 0, over the BIOS tables. Blaze's face file never fits, so it stops earlier (REG-054) | `81e47c12` (`mn_navi.c`, `ps1/render/mn_ps1.cpp`): the face file (360 KB) is read only when the menus' memory has room for it and for what comes after it, and the picture's memory is checked. It has no room today, so the navigator speaks without a face (REG-054) | the emulator test, 2026-12-23; the same in the release disc with a saved game | DS, debug and release | fixed | high | L4: `test_REG_137_zone_map_freeze`; proven |
 
 ### Video memory, texture edges, colours
@@ -86,8 +86,8 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | ID | Symptom | Root cause | Fix | Evidence | Environment | Status | Confidence | Check |
 |---|---|---|---|---|---|---|---|---|
 | REG-029 | Missing ground, black second view, lost backgrounds, invisible dialogue | The drawing list was full and the rest was dropped without a word | `d1736d8a`, `bff0f87a`, `edf8e365`, `326c61c4` (larger lists, drawing order; `ps1/gpu_chain.cpp` and its callers) | RV-84; AG 12-07; CC 12-09, 12-22 | DS | fixed then returned (4 times) | high | L4: `test_REG_029_nothing_dropped`; proven |
-| REG-030 | The final boss drops pieces (153 with Blaze, 2 with Sonic in 600 ticks); Water Palace's boss with Blaze too (1,088 in 6,000 frames) | The 7,424-word list is too small for these scenes | — | RV-80; the emulator test, 2026-12-23 | DS | open | high | L4: `test_REG_030_boss_lists`, known failure |
-| REG-135 | Water Palace's boss with Blaze: the upper part of the sky is black for moments (about a third of the pictures) | The same full list as REG-030: the sky's faces are dropped | — | the emulator test, 2026-12-23 | DS | open | high | L4: `test_REG_135_black_sky`, known failure |
+| REG-030 | The final boss drops pieces (153 with Blaze, 2 with Sonic in 600 ticks); Water Palace's boss with Blaze too (1,088 in 6,000 frames) | The 7,424-word list is too small for these scenes | `ps1/game/core.cpp`: the drawing list of a boss act takes what the pack memory has left (13,056 to 14,848 words), not all or nothing | RV-80; the emulator test, 2026-12-23 | DS | fixed | high | L4: `test_REG_030_boss_lists`; proven |
+| REG-135 | Water Palace's boss with Blaze: the upper part of the sky is black for moments (about a third of the pictures) | The same full list as REG-030: the sky's faces are dropped | As REG-030 | the emulator test, 2026-12-23 | DS | fixed | high | L4: `test_REG_135_black_sky`; proven |
 | REG-031 | Freeze in the transform or just after a boss loads | The list arena was switched in the middle of a frame; the GPU was still reading the old one | `6be80ea4` (`chainBegin()` after every switch) | RV-70 | DS only, PX hides it | fixed | high | L4: `test_REG_031_008_transform_then_boss`; unproven: without the fix the freeze does not come back on today's build |
 | REG-032 | Menus: blank pictures and half speed; possible freezes | psyqo's upload shares the GPU port with the port's own DMA | `9dc2d8f4` (direct upload), `6be80ea4` (`sr::gpuUploadVram`) | AG 12-07; RV-71 | DS, PX | fixed then returned | high | L1: `test_REG_032_uploads_go_through_the_chain`; proven |
 | REG-033 | Test hung while loading video memory | GPUSTAT bit 26 is no wait inside an upload | `58099a67` | p04 report | DS only | fixed | high | L1: `test_REG_033_no_command_ready_wait_while_loading`; proven |
@@ -151,7 +151,7 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-079 | Scarab, Turtle, Libra: Sonic runs the wrong way | A quarter turn applied twice in round arenas | `19c5e9c3` (`ps1/render/pm1.cpp`) | user 2026-12-07 | DS | fixed | high | L3: `test_REG_079_facing`; proven |
 | REG-080 | No blinking on bosses and their weak parts; Egg Turtle without blue | The colour changes were not connected | `19c5e9c3` (`ps1/render/boss_ps1.cpp`, `dreamcast/game/boss/`) | user 2026-12-07 | DS | fixed | high | L1: `test_REG_080_palette_functions_are_real`; proven. L5: by hand |
 | REG-081 | Boss skies cut or black; near faces vanish | Sky scale over the number range; large faces past the GPU's limits | `d1736d8a`, `6f17a585`, `d83729fa`, `bff0f87a` (`ps1/render/boss_ps1.cpp`, `pack_boss.py`) | AG 12-07; CC 12-09 | DS | fixed then returned | medium | L4: `test_REG_081_boss_skies`; proven |
-| REG-082 | Whole faces dropped close to the camera | No near-plane cut outside the sky path | — | RV-43 | code review | open | medium | L3: `test_REG_082_near_plane`, known failure |
+| REG-082 | Whole faces dropped close to the camera | No near-plane cut outside the sky path | `ps1/render/boss_ps1.cpp` `nearFaces`: the faces the assembly leaves out are cut at the near plane and split. Not for a face whose points hang on several bones | RV-43 | code review | fixed | medium | L3: `test_REG_082_near_plane`; proven |
 | REG-083 | Hands and feet through the body before a boss | Depth steps made for arenas in a shallow scene | `8746ed52` (`ps1/render/boss_ps1.cpp`, `cs3d_ps1.cpp`) | RV-93; user 2026-12-22 (R7) | DS | fixed | high | L3: `test_REG_083_depth_steps`; proven. L5: by hand |
 | REG-084 | Animations jump; player depth jumps | No blending; the pose cache also meant "boss" | `0991361b`, `338a9e41` (`ps1/render/pm1.cpp`) | RV-40, RV-41 | code review, DS | fixed | high | L3: `test_REG_084_depth_with_the_cache`; proven |
 | REG-085 | A half-blended pose for two pictures after a change | State kept for one draw too long | `edf8e365` (`ps1/render/pm1.cpp`) | p17 report | DS | fixed | medium | L3: `test_REG_085_pose_after_a_blend`; proven |
@@ -180,7 +180,7 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | ID | Symptom | Root cause | Fix | Evidence | Environment | Status | Confidence | Check |
 |---|---|---|---|---|---|---|---|---|
 | REG-095 | Results music cut after about 3 of 6.9 s | The music clock stood still in loads and ran 0.7 % fast | `c9402b7d` (`ps1/audio/xa_music.cpp`) | RV-99; user 2026-12-23 (R14) | DS | fixed | high | L3, L4: `test_REG_095_results_music`, `test_music_clock`; proven |
-| REG-096 | Loops may jump early | The count starts when the read is accepted, before the seek ends; only one-shot tracks got a margin | partly `c9402b7d` | RV-60 | code review | unclear | medium | L4: `test_REG_096_loop`; proven |
+| REG-096 | Loops may jump early | The count starts when the read is accepted, before the seek ends: 6 to 12 rows (0.3 to 0.6 s) too early, measured 2026-12-24 | `c9402b7d`; `ps1/audio/xa_music.cpp` `setPositionFrom`: the drive is asked where it is (GetlocP) | RV-60 | DS | fixed | high | L3: `test_REG_096_position`; L4: `test_REG_096_loop`; proven |
 | REG-097 | Music stops for good after a file is read | The read stopped the stream and nothing resumed it | `2ddd7479` (`ps1/audio/xa_music.cpp`) | RV-61 | DS | fixed | high | L4: `test_REG_097_music_comes_back`; proven |
 | REG-098 | No music in the main menu | The menus paused the music by hand as well | `8746ed52` (`mn_ps1.cpp`) | RV-92; user 2026-12-22 (R6) | DS | fixed | high | L3, L4: `test_REG_098_menu_music`, `test_menu_music_is_not_paused_by_hand`; proven |
 | REG-099 | Water Palace or Dead Line can start with the wrong music layer | A delayed start kept the old channel | `2ddd7479` (`ps1/audio/xa_music.cpp`, `audio_ps1.cpp`) | RV-62 | code review | fixed | medium | L4: `test_REG_099_layer`, `test_REG_099_layer_under_water`; proven |
@@ -188,8 +188,8 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-101 | Boost, enemy and Blaze's jump sounds missing | Signed noise samples read as unsigned; then still 8 dB too quiet | `d1d40533` (`srb.py`), `41ca0605` (`snd_drv.c`) | user 2026-12-02 (two reports) | DS | fixed then returned | high | L2: `test_REG_101_noise_samples_are_signed`; proven |
 | REG-102 | No voice on results, title card, navigator | The voice hook was never set | `8746ed52` (`ps1/game/core.cpp`) | RV-98; user 2026-12-22 (R12) | DS | fixed | high | L1, L3: `fields`, `test_results_voice`; proven |
 | REG-103 | Two banks could overlap in Battle Play | A second bank had a fixed address | `326c61c4` | RV-64 | code review | fixed | high | L2: `test_REG_103_sound_memory`; proven |
-| REG-104 | Effects late or lost in 30 fps scenes | The sequencer moves a fixed step per update | — | RV-63 | code review | open | medium | L5: by hand only |
-| REG-105 | Low notes up to 17 cents off; restart of a jingle can be lost; a missing bank is silent | Loop size; stop and start in one sample; result ignored | — | RV-65, RV-67, RV-68 | code review | open | medium | L3: `test_REG_105_note_pitch`, known failure |
+| REG-104 | Effects late or lost in 30 fps scenes | The sequencer moves a fixed step per update | `ps1/audio/snd_out_ps1.cpp` `ps1_sound_late_frames`: the sequencer makes up for the time a slow scene loses | RV-63 | code review | fixed | medium | L3: `test_REG_104_sequencer_speed`; proven. L5: by ear |
+| REG-105 | Low notes up to 17 cents off; restart of a jingle can be lost; a missing bank is silent | Loop size; stop and start in one sample; result ignored | `ps1/audio/spu.cpp` (32 samples a period), `ps1/audio/audio_ps1.cpp` (no key-off before the key-on); a missing bank: REG-094 | RV-65, RV-67, RV-68 | code review | fixed | medium | L3: `test_REG_105_note_pitch`, `test_REG_105_jingle_restart`; proven |
 | REG-139 | **Blaze's music in the acts with two layers: upside down in Dead Line a boss's music plays; in Water Palace nothing changes under water, and out of the water another track can start** | Blaze's music starts on layer 1, whose track is already on channel 1. `audio_music_play_layers` takes that as the base channel, so layer 1 becomes channel 2, which holds other music (`z3es__SEQ_boss`) | `81f109f2` (`ps1/audio/audio_ps1.cpp`): two layers are always channels 0 and 1 | the emulator test, 2026-12-23 (channel 2 for 1,000 frames in `z72`); the channels in `MUSIC.TBL`. Not listened to | DS | fixed | high | L4: `test_REG_139_blaze_layers`; proven |
 | REG-140 | A note or effect is missing when another one starts right after it (consoles only; no emulator shows it) | The SPU looks at the key-on registers every 1,536 cycles and only the last write counts; the driver wrote one voice at a time | `ps1/audio/spu.cpp` `keyOn` (as nugget `b3151893`, which lost 55 of 128 notes on an SCPH-1000 and an SCPH-5501) | upstream's measurement; code review, 2026-12-23 | not reproduced here | fixed | high | L3: `test_REG_140_notes_in_a_row`; proven |
 
@@ -212,7 +212,7 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-118 | Horizontal lines in the slides before the title | A picture cut on both sides was scaled the second time | `4d5b4db2` (`mn_titledemo.c`, `ovl2d.hh`) | RV-90; user 2026-12-22 (R3) | DS, PX | fixed | high | L3: `test_one_texel_a_pixel`; proven |
 | REG-132 | Boss 7 without its one-shot effects (boost, fire, smoke); Water Palace's boss without its water spray | The hooks `fx3d` and `water_fx` are set by the Dreamcast's `main.c` and never by the PS1 layer | `ps1/render/ps1_spr.cpp` `ps1SprFx3dSpawn` / `ps1SprFx3dWater`, set in `ps1/game/core.cpp` | found while writing the tests, 2026-12-23 | code review | fixed | high | L1: `test_REG_132_boss_effect_hooks`; L3: `test_REG_132_effects_in_the_arena`; proven |
 | REG-138 | **Pause, Restart: the act runs again but the screen stays black** | The Dreamcast's `main.c` loads the stage again; the PS1's `core.cpp` only calls `ui_stage_restart()`, so the black cover of the pause menu is drawn for ever | `385c83ed` (`ps1/game/core.cpp`): the act is loaded again from its start, with the lives as they are | the emulator test, 2026-12-23, zones 1 and 3 | DS, debug and release | fixed | high | L4: `test_REG_138_restart`; proven |
-| REG-134 | Debug and test discs: the attract demos never start (`demotab.bin missing`) | The 2,048 bytes for the table do not fit the debug build's resident heap (1,524 B left). The release plays them | — | the emulator test, 2026-12-23 | DS, debug disc | open | high | L4: `test_REG_134_debug_demos`, known failure |
+| REG-134 | Debug and test discs: the attract demos never start (`demotab.bin missing`) | The 2,048 bytes for the table do not fit the debug build's resident heap (1,524 B left). The release plays them | The memory shared by the boss runtime and the stage renderer (`ps1/overlay.ld`, 30 KB) | the emulator test, 2026-12-23 | DS, debug disc | fixed | high | L4: `test_REG_134_debug_demos`; proven |
 
 ### Speed
 
@@ -235,7 +235,7 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-128 | PCSX-Redux crashed again and again | A malformed capture list and a script that retried for ever | `4d5b4db2` (`headless.sh` checks the list) | user 2026-12-22; CC | PX | fixed | high | L1: `test_REG_128_bad_capture_list_is_refused`; proven |
 | REG-129 | Assembly path not compared with the C path | The disc script dropped the `LIMB_ASM` switch | `29910c42` (`mkdisc.sh`) | p06 report | build | fixed | high | L1: `test_REG_129_limb_switch_reaches_the_build`; proven |
 | REG-130 | Video-memory test found nothing to compare | A 14-byte record read as 16 | `58099a67` | p04 report | PX, DS | fixed | high | L3: `test_REG_130_record_size`; proven |
-| REG-131 | Two builds of one source give different discs | Uninitialised sector tails; a clock in the manifest; the folder date still differs | `d25cd95d`, `a6ae441d`; the folder date is open | commits; CC 12-22 | build | open | high | L1: `test_REG_131_file_dates`; proven. L1: `test_REG_131_folder_date`, known failure |
+| REG-131 | Two builds of one source give different discs | Uninitialised sector tails; a clock in the manifest; the folder date still differs | `d25cd95d`, `a6ae441d`; the folder date: `tools/ps1/mkdisc.sh` | commits; CC 12-22 | build | fixed | high | L1: `test_REG_131_file_dates`, `test_REG_131_folder_date`; proven |
 
 ## Not in the list
 

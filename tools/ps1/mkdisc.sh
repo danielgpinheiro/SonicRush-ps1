@@ -566,6 +566,9 @@ cat >"$OUT/disc.xml" <<XML
 </iso_project>
 XML
 
+# a folder without a date gets the clock of the build (REG-131)
+sed -i '' "s/<dir name=\"DATA\">/<dir name=\"DATA\" date=\"$DATE\">/" "$OUT/disc.xml"
+
 MK=../mkpsxiso-2.30-Darwin/bin/mkpsxiso
 "$MK" -y "$OUT/disc.xml" >"$OUT/mkpsxiso.log" 2>&1 || {
     echo "mkdisc.sh: mkpsxiso failed:" >&2; cat "$OUT/mkpsxiso.log" >&2; exit 1; }

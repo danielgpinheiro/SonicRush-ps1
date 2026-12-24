@@ -98,16 +98,62 @@ int main() {
 
 
 class Sound(unittest.TestCase):
-    @known_failure(105, "low square-wave notes up to 17 cents off")
+    @reg(105, "low square-wave notes up to 17 cents off")
     def test_REG_105_note_pitch(self):
+        over = re.search(r"PS1_SPU_PSG_OVER +(\d)u", text("ps1/audio/spu.hh")).group(1)
         out = run_cpp("#include <stdint.h>\n#include <stdio.h>\n" + func(text("ps1/audio/snd_out_ps1.cpp"), "uint32_t freqToPitch(") +
-                      'int main() { for (int f = 1; f < 40000; f++) printf("%u ", freqToPitch(f)); }')
+                      'int main() { for (int f = 1; f < 40000; f++) printf("%u ", freqToPitch(f, OVER)); }'.replace("OVER", over))
         pitch = [None] + list(map(int, out.split()))
         worst = 0
         for note in range(36, 97):                      # C2 to C7; 8 samples a period
             rate = round(440 * 2 ** ((note - 69) / 12) * 8)
-            worst = max(worst, abs(1200 * math.log2(pitch[rate] * 44100 / 4096 / rate)))
+            worst = max(worst, abs(1200 * math.log2(pitch[rate] * 44100 / 4096 / int(over) / rate)))
         self.assertLess(worst, 6, f"{worst:.1f} cents")
+
+    @reg(105, "the restart of a jingle can be lost")
+    def test_REG_105_jingle_restart(self):
+        body = func(code("ps1/audio/audio_ps1.cpp"), "int audio_jingle_play(")
+        self.assertIn("PS1SpuVoicePlay(", body)
+        self.assertNotIn("PS1SpuVoiceStop", body, "key-off and key-on in one sample")
+
+    @reg(96, "a loop jumps before its end: the count is ahead of the drive")
+    def test_REG_096_position(self):
+        out = run_cpp(r"""
+#include <stdint.h>
+#include <stdio.h>
+#define XA_INTERLEAVE 8u
+static int32_t g_srXaLate = -1; static uint32_t line;
+static struct { uint8_t fileNo = 1; uint32_t startRow = 100, posBase = 0, posLines = 0, posT0 = 0; bool located = false; } s_xa;
+static uint32_t rowLba(uint8_t, uint8_t ch, uint32_t row) { return 5000 + row * 8 + ch; }
+static uint32_t hblNow() { return line; }
+""" + func(text("ps1/audio/xa_music.cpp"), "void setPositionFrom(") + r"""
+static void at(uint32_t lba) { lba += 150; auto b = [](uint32_t v) { return v / 10 << 4 | v % 10; };
+    s_xa.posBase = 0; s_xa.posLines = 839 * 14; s_xa.posT0 = line;
+    setPositionFrom(b(lba / 4500), b(lba / 75 % 60), b(lba % 75)); printf("%u %u ", s_xa.posBase, s_xa.posLines); }
+int main() { at(5000 + 110 * 8 + 3); at(4000); at(5000 + 400 * 8); }
+""")
+        self.assertEqual(list(map(int, out.split())), [10, 315, 0, 839 * 14, 0, 839 * 14],
+                         "(row, lines) four rows late; a place before the track; a place far ahead")
+
+    @reg(104, "effects run slow in scenes under 60 updates a second")
+    def test_REG_104_sequencer_speed(self):
+        out = run_cpp(r"""
+#include <stdint.h>
+#include <stdio.h>
+namespace sr { static uint32_t now; uint16_t lines() { return (uint16_t)now; } }
+""" + func(text("ps1/audio/snd_out_ps1.cpp"), "int ps1_sound_late_frames(") + r"""
+/* pictures of `gap` lines with `updates` updates in a row; the sequencer's steps for each second of real time, x 10 */
+static void run(int gap, int updates) { ps1_sound_late_frames(); double steps = 0; const uint32_t t0 = sr::now;
+    for (int i = 0; i < 6000; i++) { sr::now += gap - 5 * (updates - 1);
+        for (int u = 0; u < updates; u++) { if (u) sr::now += 5; steps += 191.9555 / 60 + ps1_sound_late_frames(); } }
+    printf("%.0f ", steps * 10 / ((sr::now - t0) / 15734.27)); }
+int main() { run(263, 1); run(526, 2); run(526, 1); run(789, 2); run(789, 1);
+    sr::now += 9000; printf("%d", ps1_sound_late_frames()); }
+""")
+        *speeds, load = map(int, out.split())
+        for v in speeds:
+            self.assertAlmostEqual(v, 1919, delta=20, msg=f"steps a second x 10: {speeds}")
+        self.assertEqual(load, 0, "a load is not made up for")
 
     @reg(140, "a note is lost when another one starts right after it")
     def test_REG_140_notes_in_a_row(self):

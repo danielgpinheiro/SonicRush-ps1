@@ -138,7 +138,7 @@ class Sources(unittest.TestCase):
 #include <cstdio>
 static uint32_t line;
 struct { uint32_t posBase, posLines, posT0; bool running = true, paused = false, ended = false; } s_xa;
-struct { bool isPlaying() { return true; } } s_action;
+struct { bool isStreaming() { return true; } } s_action;
 static uint32_t hblSince(uint32_t t0) { return (line - t0) & 0xFFFFu; }
 """ + t[a:t.index("\n}\n", a) + 3] + """int main() {
     s_xa.posBase = 7; s_xa.posLines = 15734 * 200; s_xa.posT0 = 65000; line = 65536 + 200;

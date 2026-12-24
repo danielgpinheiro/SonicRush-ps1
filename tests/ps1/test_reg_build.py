@@ -149,8 +149,13 @@ class Sources(unittest.TestCase):
     @reg(19, "checkerboard holes: a table kept in the scratchpad that the limb code overwrites")
     def test_REG_019_scratchpad_users(self):
         users = {p for p in ps1_sources() if re.search(r"0x1f80(?:0000|_?03|\b)", code(p), re.I)}
-        self.assertEqual(users - {"ps1/render/limb_hot.S", "ps1/render/sp_limb.S", "ps1/render/sp3d_ps1.cpp"}, set(),
-                         "a new user of the scratchpad; limb_hot.S owns it")
+        self.assertEqual(users - {"ps1/render/limb_hot.S", "ps1/render/sp_limb.S", "ps1/render/sp3d_ps1.cpp",
+                                  "ps1/render/boss_ps1.cpp"}, set(), "a new user of the scratchpad; limb_hot.S owns it")
+        # the boss models only read there what srLimbDraw has just written (REG-082)
+        body = code("ps1/render/boss_ps1.cpp")
+        self.assertEqual([x.strip() for x in re.findall(r".*0x1f80.*", body, re.I)],
+                         ["#define SR_LIMB_PAD reinterpret_cast<const uint8_t *>(0x1f800000u)"])
+        self.assertEqual(re.findall(r".*SR_LIMB_PAD.*;", body), ["            const uint8_t *r = SR_LIMB_PAD + fe[4 + k] * 8u;"])
 
     @reg(32, "an upload cuts the drawing list: blank pictures or a freeze")
     def test_REG_032_uploads_go_through_the_chain(self):
@@ -278,7 +283,7 @@ class Disc(unittest.TestCase):
     def test_REG_131_file_dates(self):
         self.assertEqual({f[4] for f in self.files if not f[1]}, {bytes([126, 11, 30, 0, 0, 0, 36])})
 
-    @known_failure(131, "the DATA folder carries the time of the build")
+    @reg(131, "the DATA folder carries the time of the build")
     def test_REG_131_folder_date(self):
         self.assertEqual({f[4] for f in self.files if f[1]}, {bytes([126, 11, 30, 0, 0, 0, 36])})
 

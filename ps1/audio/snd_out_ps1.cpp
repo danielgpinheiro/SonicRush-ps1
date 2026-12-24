@@ -7,7 +7,7 @@
  *   0x31000..0x38FFF ( 32 KiB) : JINGLE.SRB (SEQ_1up / SEQ_muteki / SEQ_brethless)
  *   0x39000..0x68FFF (192 KiB) : Active zone Z_*.SRB (streamed via SPU DMA4)
  *   0x7AFC0..0x7F7FF ( 18 KiB) : the loading picture (render/loading.cpp)
- *   0x7F800..0x7F9FF ( 256 B ) : 8 exact 56-sample (7x8) DS PSG duty ADPCM loops
+ *   0x7F800..0x7FBFF (  1 KiB) : 8 exact 224-sample (7x32) DS PSG duty ADPCM loops
  *   0x7FFE0..0x7FFEF (  16 B ) : Silent looping ADPCM park block
  */
 #include "srbuild.h"
@@ -17,6 +17,7 @@
 #include "debug_overlay.h"
 #include "platform/arena.hh"
 #include "platform/cdread.hh"
+#include "platform/perf.hh"
 
 #include <psyqo/xprintf.h>
 #include <stdlib.h>
@@ -55,6 +56,7 @@ uint32_t s_corePsgStart = 0;
 uint32_t s_corePsgEnd = 0;
 uint32_t s_chMask = 0;
 int s_chVol[SND_CH_NUM];
+uint8_t s_chOver[SND_CH_NUM];
 
 Ps1JingleInfo s_jingles[kMaxJingles];
 uint32_t s_jingleCount = 0;
@@ -65,14 +67,15 @@ inline uint32_t le32(const uint8_t *p) {
 }
 
 void updateSpuTelemetry() {
-    const uint32_t total = s_coreBytes + s_jingleBytes + s_zoneBytes + s_zone2Bytes + 256u + 16u;
+    const uint32_t total = s_coreBytes + s_jingleBytes + s_zoneBytes + s_zone2Bytes + 1024u + 16u;
     g_srSndSpuBytes = total;
     SR_DBG(sr_dbgSpuSet(total));
 }
 
-/* Convert freq in Hz to PS1 SPU pitch register (0x1000 = 44100 Hz, clamped 1..0x3FFF). */
-uint32_t freqToPitch(uint32_t freq) {
-    uint64_t p = ((uint64_t)freq * 4096u + 22050u) / 44100u;
+/* Convert freq in Hz to PS1 SPU pitch register (0x1000 = 44100 Hz, clamped 1..0x3FFF); over: samples for each of the
+ * DS's, 1 but for the square waves. */
+uint32_t freqToPitch(uint32_t freq, uint32_t over) {
+    uint64_t p = ((uint64_t)freq * over * 4096u + 22050u) / 44100u;
     if (p < 1u) p = 1u;
     if (p > 0x3FFFu) p = 0x3FFFu;
     return (uint32_t)p;
@@ -259,7 +262,7 @@ void logEvent(uint8_t kind, int ch, uint16_t wave, uint32_t freq, uint16_t vol, 
     g_srSndLogCount = idx + 1u;
 }
 
-/* Remap SRB PSG wave addresses to our exact 56-sample (7x8) PSG loops at PS1_SPU_PSG_BASE. */
+/* Remap SRB PSG wave addresses to our exact 224-sample (7x32) PSG loops at PS1_SPU_PSG_BASE. */
 uint32_t remapWaveAddr(uint32_t aram, uint32_t samples, int loop) {
     if (samples == 8u && loop) {
         if (s_zonePsgStart && aram >= s_zonePsgStart && aram < s_zonePsgEnd) {
@@ -475,7 +478,8 @@ void snd_out_start(int ch, uint32_t aram, int fmt, uint32_t samples, int loop, u
     (void)loop_start;
     if (ch < 0 || ch >= SND_CH_NUM) return;
     const uint32_t addr = remapWaveAddr(aram, samples, loop);
-    const uint32_t pitch = freqToPitch(freq);
+    s_chOver[ch] = addr >= PS1_SPU_PSG_BASE ? PS1_SPU_PSG_OVER : 1u;
+    const uint32_t pitch = freqToPitch(freq, s_chOver[ch]);
     uint16_t volL = 0, volR = 0;
     calcStereoVol(ch, vol, volL, volR);
     s_chVol[ch] = vol;
@@ -493,7 +497,7 @@ void snd_out_start(int ch, uint32_t aram, int fmt, uint32_t samples, int loop, u
 
 void snd_out_update(int ch, unsigned what, uint32_t freq, int vol, int pan) {
     if (ch < 0 || ch >= SND_CH_NUM) return;
-    if (what & SND_OUT_FREQ) PS1SpuVoicePitch(ch, freqToPitch(freq));
+    if (what & SND_OUT_FREQ) PS1SpuVoicePitch(ch, freqToPitch(freq, s_chOver[ch]));
     if (what & (SND_OUT_VOL | SND_OUT_PAN)) {
         uint16_t volL = 0, volR = 0;
         s_chVol[ch] = vol;
@@ -501,6 +505,22 @@ void snd_out_update(int ch, unsigned what, uint32_t freq, int vol, int pan) {
         PS1SpuVoiceVolume(ch, volL, volR);
     }
     (void)pan;
+}
+
+/* REG-104: how many of the sequencer's steps (82 lines each) this update must make up for. An update is 1/60 s of
+ * sound; where the game gives fewer than 60 a second the sounds ran slow. Two updates for one picture come in a row and
+ * are not late; a gap of more than four frames is a load. */
+int ps1_sound_late_frames(void) {
+    static uint32_t s_last;
+    static int32_t s_late;
+    const uint32_t now = sr::lines();
+    const int32_t since = (int32_t)((now - s_last) & 0xFFFFu);
+    s_last = now;
+    s_late = since > 4 * 263 ? 0 : s_late + since - 263;
+    if (s_late < -263) s_late = -263;
+    int n = 0;
+    for (; s_late > 263 + 82; s_late -= 82) n++;
+    return n;
 }
 
 void snd_out_stop(int ch) {

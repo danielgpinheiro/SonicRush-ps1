@@ -152,12 +152,15 @@ class Stages(Case):
                     bad = {p: hex(w[0]) for p, w in emu.texture_pages(cmds).items() if p[0] < 320}
                     self.assertFalse(bad, "page (x, y, depth): first command")
 
-    @known_failure(30, "the final boss and Water Palace's boss with Blaze lose pieces")
+    @reg(30, "the final boss and Water Palace's boss with Blaze lose pieces")
     def test_REG_030_boss_lists(self):
         lost = {name(*b): boss(*b).word("g_srChainOverflows") for b in BOSSES if b[0] in (1, 7)}
         self.assertFalse(any(lost.values()), f"packets dropped: {lost}")
+        for b in BOSSES:
+            r = boss(*b)
+            self.assertEqual(r.word("g_srArena", 4 + 3), 0, f"{name(*b)}: the pack memory ran out beside the list")
 
-    @known_failure(135, "Water Palace's boss with Blaze: the sky turns black for moments")
+    @reg(135, "Water Palace's boss with Blaze: the sky turns black for moments")
     def test_REG_135_black_sky(self):
         self.sky(1, 1)
 

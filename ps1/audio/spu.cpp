@@ -1,8 +1,8 @@
 /*
  * P10 WP1: Bare-metal 24-voice PS1 SPU driver.
  * Strictly 16-bit halfword MMIO writes via nugget common/hardware/spu.h.
- * Silent ADPCM loop block parked at 0x7FFE0; 8 exact 56-sample (7x8) DS PSG
- * duty-cycle ADPCM loops parked at 0x7F800..0x7F9FF.
+ * Silent ADPCM loop block parked at 0x7FFE0; 8 exact 224-sample (7x32) DS PSG
+ * duty-cycle ADPCM loops parked at 0x7F800..0x7FBFF.
  */
 #include "audio/spu.hh"
 
@@ -64,24 +64,24 @@ void startDma(uint32_t addr, const void *data, uint32_t len, bool write) {
     DMA_CTRL[DMA_SPU].CHCR = (write ? 1u : 0u) | (1u << 9) | (1u << 24);
 }
 
-/* Upload 8 exact 56-sample (7 x 8) DS PSG square waves using SPU ADPCM filter 0
- * (zero predictor feedback -> zero ringing, exact 8-sample period at DS timer rate). */
+/* Upload 8 exact 224-sample (7 x 32) DS PSG square waves using SPU ADPCM filter 0
+ * (zero predictor feedback -> zero ringing, each of the 8 steps of a period PS1_SPU_PSG_OVER samples long). */
 void uploadPsgLoops() {
-    alignas(4) uint8_t buf[8 * 32];
+    alignas(4) uint8_t buf[8 * 128];
     for (int d = 0; d < 8; ++d) {
-        uint8_t *dst = buf + d * 32;
+        uint8_t *dst = buf + d * 128;
         const int highStart = 7 - d; /* duty 0: 1/8 high .. duty 6: 7/8 high, duty 7: silent */
-        for (int blk = 0; blk < 2; ++blk) {
+        for (int blk = 0; blk < 8; ++blk) {
             uint8_t *b = dst + blk * 16;
             b[0] = 0x00;              /* filter 0, shift 0 -> nibble +/-7 = +/-28672 (full DS PSG level) */
-            b[1] = blk == 0 ? 0x04 : 0x03; /* blk 0: loop start; blk 1: loop end + repeat */
+            b[1] = blk == 0 ? 0x04 : blk == 7 ? 0x03 : 0x02; /* loop start; inside the loop; loop end + repeat */
             for (int p = 0; p < 14; ++p) {
                 const int s0 = blk * 28 + p * 2;
                 const int s1 = s0 + 1;
                 uint8_t n0 = 0, n1 = 0;
                 if (d < 7) {
-                    n0 = ((s0 & 7) >= highStart) ? 0x7u : 0x9u;
-                    n1 = ((s1 & 7) >= highStart) ? 0x7u : 0x9u;
+                    n0 = ((s0 / 4 & 7) >= highStart) ? 0x7u : 0x9u;
+                    n1 = ((s1 / 4 & 7) >= highStart) ? 0x7u : 0x9u;
                 }
                 b[2 + p] = (uint8_t)((n1 << 4) | n0);
             }

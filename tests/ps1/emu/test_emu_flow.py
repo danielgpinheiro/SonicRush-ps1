@@ -127,7 +127,7 @@ class Demos(Case):
     def test_REG_109_release_demos(self):
         self.demos(attract())
 
-    @known_failure(134, "debug build: the attract demos do not play (no memory for their 2 KiB table)")
+    @reg(134, "debug build: the attract demos do not play (no memory for their 2 KiB table)")
     def test_REG_134_debug_demos(self):
         self.demos(scenario("demo_debug", "card=0", 14000))
 
@@ -148,7 +148,7 @@ class Races(Case):
                     self.assertTrue(r.has("SRUSH vs: CPU on its line"), "the rival has no path")
                     self.assertEqual(r.word("g_srChainOverflows"), 0, "packets were dropped")
 
-    @known_failure(136, "debug build: no room for the rival's path in Altitude Limit 1")
+    @reg(136, "debug build: no room for the rival's path in Altitude Limit 1")
     def test_REG_136_altitude_limit_path(self):
         r = self.race(5, 0)
         self.assertTrue(r.has("SRUSH vs: race z61"), "no race")
@@ -305,6 +305,7 @@ class Sound(Case):
     def test_REG_096_loop(self):
         r = self.ran(scenario("sound_loop", "story=1,0,0 card=0", 9600, audio=True, watch="g_srXaLoops"))
         self.assertGreaterEqual(r.word("g_srXaLoops"), 1, "the track did not loop in this run")
+        self.assertIn(r.word("g_srXaLate"), range(0, 40), "rows the count was ahead of the drive: the drive was never asked")
         self.assertLess(self.quiet(r.sound()[130:]), .5, "seconds of silence")
 
     @reg(98, "no music in the main menu, or gaps in it")

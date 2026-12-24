@@ -35,6 +35,7 @@ volatile uint32_t g_srXaForcedStops = 0;
 volatile uint32_t g_srXaAborts = 0;
 volatile uint32_t g_srXaGiveUps = 0;
 volatile uint32_t g_srXaUnderruns = 0;
+volatile int32_t g_srXaLate = -1; /* rows the count was ahead of the drive at the last check */
 volatile int32_t g_srXaTrack = -1;
 volatile int32_t g_srXaChannel = -1;
 
@@ -47,7 +48,8 @@ namespace {
 #define XA_MAX_FILES  16u
 #define XA_MAX_TRACKS 132u
 #define XA_WAIT_HBL   (3u * 15734u) /* ~3 s bounded CD wait */
-#define XA_END_ROWS   6u            /* a one-shot plays this much longer: the count starts before the drive's seek ends */
+#define XA_END_ROWS   6u            /* a one-shot plays this much longer when the drive has not told its place yet */
+#define XA_LOCP_LINES 12000u        /* 0.76 s after a start or a jump: the seek is over, ask the drive where it is */
 #define SEAM_HBL      800u          /* 1 XA row (53 ms) */
 #define SEAM_HOLD_HBL 200u          /* ~1/4 row drive refill hold */
 
@@ -92,6 +94,7 @@ enum class XaState : uint8_t {
     READS,
     PLAYING,
     SWITCH_FILTER,
+    GETLOC,
     LOOP_SETLOC,
     LOOP_READS,
     PAUSE,
@@ -115,6 +118,8 @@ struct Xa {
     volatile uint32_t posBase = 0;
     volatile uint32_t posT0 = 0;    /* line counter at the last roll of posLines */
     volatile uint32_t posLines = 0; /* lines played since posBase, up to posT0 */
+    volatile bool located = false;  /* the count was set from the drive's own position (REG-096) */
+    uint32_t askAt = 0;             /* posLines of the next question */
     volatile uint32_t seamMode = 0;
     uint32_t seamT0 = 0;
     struct {
@@ -132,6 +137,23 @@ uint32_t rowLba(uint8_t fileNo, uint8_t channel, uint32_t row) {
     return s_fileLba[fileNo - 1] + row * XA_INTERLEAVE + (uint32_t)channel;
 }
 
+/* GetlocP's answer while the track plays (REG-096): track, index, the place in the track (3), the place on the disc (3),
+ * BCD. The count of rows starts with the read command, 0.1 to 0.4 s before the drive's seek ends. */
+void setPositionFrom(uint32_t mm, uint32_t ss, uint32_t ff) {
+    const auto dec = [](uint32_t v) { return (v >> 4) * 10u + (v & 15u); };
+    const uint32_t lba = (dec(mm) * 60u + dec(ss)) * 75u + dec(ff) - 150u;
+    const uint32_t first = rowLba(s_xa.fileNo, 0, s_xa.startRow);
+    const uint32_t line = hblNow();
+    const uint32_t counted = s_xa.posBase + (s_xa.posLines + ((line - s_xa.posT0) & 0xFFFFu)) / 839u;
+    const uint32_t row = (lba - first) / XA_INTERLEAVE;
+    if (lba < first || row > counted + 2u || row + 60u < counted) return; /* still seeking: asked again */
+    s_xa.located = true;
+    g_srXaLate = (int32_t)(counted - row);
+    s_xa.posBase = row;
+    s_xa.posLines = (lba - first) % XA_INTERLEAVE * 105u;
+    s_xa.posT0 = line;
+}
+
 void sendSetloc(uint32_t lba) {
     psyqo::MSF msf(lba + 150u);
     uint8_t bcd[3];
@@ -144,6 +166,19 @@ class XaAction : public psyqo::CDRomDevice::Action<XaState> {
     XaAction() : Action("SrXaAction") {}
 
     bool isPlaying() const { return getState() == XaState::PLAYING; }
+    bool isStreaming() const {
+        const XaState s = getState();
+        return s == XaState::PLAYING || s == XaState::GETLOC || s == XaState::SWITCH_FILTER;
+    }
+
+    void requestPosition() {
+        psyqo::Kernel::fastEnterCriticalSection();
+        if (getState() == XaState::PLAYING && !m_pauseRequested) {
+            setState(XaState::GETLOC);
+            psyqo::Hardware::CDRom::Command.send(CDL::GETLOCP);
+        }
+        psyqo::Kernel::fastLeaveCriticalSection();
+    }
 
     void start(uint32_t lba) {
         registerMe(g_ps1CDRom);
@@ -226,7 +261,7 @@ class XaAction : public psyqo::CDRomDevice::Action<XaState> {
         return true;
     }
 
-    bool acknowledge(const psyqo::CDRomDevice::Response &) override {
+    bool acknowledge(const psyqo::CDRomDevice::Response &response) override {
         if (aborted()) return true;
         switch (getState()) {
             case XaState::SETLOC:
@@ -241,6 +276,9 @@ class XaAction : public psyqo::CDRomDevice::Action<XaState> {
                 setState(XaState::READS);
                 psyqo::Hardware::CDRom::Command.send(CDL::READS);
                 break;
+            case XaState::GETLOC:
+                if (!m_pauseRequested) setPositionFrom(response[5], response[6], response[7]);
+                [[fallthrough]];
             case XaState::SWITCH_FILTER:
                 if (m_pauseRequested) {
                     setState(XaState::PAUSE);
@@ -257,6 +295,7 @@ class XaAction : public psyqo::CDRomDevice::Action<XaState> {
             case XaState::LOOP_READS:
                 s_xa.posLines = 0;
                 s_xa.posT0 = hblNow();
+                s_xa.located = false;
                 if (getState() == XaState::LOOP_READS) {
                     s_xa.seamMode = 2;
                     s_xa.seamT0 = hblNow();
@@ -335,7 +374,7 @@ void waitIdle() {
 
 uint32_t currentRows() {
     uint32_t rows = s_xa.posBase;
-    if (s_xa.running && !s_xa.paused && !s_xa.ended && s_action.isPlaying()) {
+    if (s_xa.running && !s_xa.paused && !s_xa.ended && s_action.isStreaming()) {
         /* 15,734.27 lines/s over 18.75 rows/s = 839.16 lines a row. Not GPU::now(): it stands still in a load, so a
          * track started after one counted the load as played and ended that much early (RV-99), and it runs 0.7 % fast */
         rows += (s_xa.posLines + hblSince(s_xa.posT0)) / 4u * 100u / 20979u;
@@ -351,6 +390,7 @@ void startStreamAt(uint32_t rowOffset) {
     s_xa.posBase = rowOffset;
     s_xa.posLines = 0;
     s_xa.posT0 = hblNow();
+    s_xa.located = false;
     s_action.clearPauseRequest();
     s_action.clearAbort();
     eastl::atomic_signal_fence(eastl::memory_order_release);
@@ -537,7 +577,9 @@ void PS1XaStopAsync() {
 void PS1XaPause() {
     s_xa.resumeAfterRead = false; /* the game's own pause wins over a read's */
     if (s_xa.running && !s_xa.ended && !s_xa.paused) {
+        psyqo::Kernel::fastEnterCriticalSection(); /* the drive's answer may set the count */
         s_xa.resumeRow = currentRows();
+        psyqo::Kernel::fastLeaveCriticalSection();
         if (s_xa.audioRows && s_xa.resumeRow >= s_xa.audioRows) {
             s_xa.resumeRow = s_xa.loop ? s_xa.loopStart : (s_xa.audioRows - 1u);
         }
@@ -593,11 +635,16 @@ void PS1XaService() {
                 g_srXaLoops = g_srXaLoops + 1u;
             }
         }
-    } else if (s_xa.audioRows && rows >= s_xa.audioRows + XA_END_ROWS) {
+    } else if (s_xa.audioRows && rows >= s_xa.audioRows + (s_xa.located ? 1u : XA_END_ROWS)) {
         s_xa.ended = true;
         s_xa.stopping = true;
         s_action.requestPause();
         g_srXaEnds = g_srXaEnds + 1u;
+    }
+    if (s_xa.posLines < XA_LOCP_LINES) s_xa.askAt = XA_LOCP_LINES;
+    if (!s_xa.located && s_xa.posLines >= s_xa.askAt) {
+        s_xa.askAt = s_xa.posLines + XA_LOCP_LINES;
+        s_action.requestPosition();
     }
 }
 

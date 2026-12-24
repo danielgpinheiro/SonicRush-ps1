@@ -321,6 +321,9 @@ void sound_stop_all(void) {
     snd_drv_stop_all();
 }
 
+#ifdef __mips__
+int ps1_sound_late_frames(void);   /* ps1/audio/snd_out_ps1.cpp */
+#endif
 void sound_update(void) {
 #ifdef _arch_dreamcast
     if (g_sound_trace) {   /* debug: game-loop frames longer than 17.5 ms (sound_update runs once per frame);
@@ -350,6 +353,9 @@ void sound_update(void) {
         s_frac -= 600000;
         snd_drv_frame();
     }
+#ifdef __mips__
+    for (int n = ps1_sound_late_frames(); n > 0; n--) snd_drv_frame();   /* a scene slower than 60 Hz (REG-104) */
+#endif
     snd_drv_flush();
     g_sound_frame++;
     if (g_sound_trace) snd_drv_trace(g_sound_frame);

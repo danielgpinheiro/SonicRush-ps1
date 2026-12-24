@@ -1,7 +1,7 @@
 /*
  * P10 WP1: Bare-metal 24-voice PS1 SPU driver.
  * Ported from SonicR-ps1/source/ps1/audio/spu.hh with exact 16-bit MMIO writes,
- * 8 pre-built 56-sample (7x8) DS PSG duty ADPCM loops, hardware noise control,
+ * 8 pre-built 224-sample (7 x 32) DS PSG duty ADPCM loops, hardware noise control,
  * and SPU RAM residency layout (CORE + JINGLE + active ZONE <= 508 KiB).
  */
 #pragma once
@@ -18,7 +18,8 @@
 #define PS1_SPU_ICON_BASE    0x7AFC0u /* just under the PSG loops; the largest bank, SYS_A08, ends at 0x78DD0 */
 #define PS1_SPU_ZONE_CAP     (PS1_SPU_ICON_BASE - PS1_SPU_ZONE_BASE)
 #define PS1_SPU_ZONE2_BASE   0x5E000u /* Battle Play optional 2nd bank when zone1 <= 148 KiB */
-#define PS1_SPU_PSG_BASE     0x7F800u /* 256 B: 8 x 32 B (56-sample = 7x8 DS PSG loops) */
+#define PS1_SPU_PSG_BASE     0x7F800u /* 1 KiB: 8 x 128 B (224 samples = 7 periods of 32) */
+#define PS1_SPU_PSG_OVER     4u       /* samples for each of the DS's 8 steps of a period: a finer pitch (REG-105) */
 #define PS1_SPU_DUMMY_ADDR   0x7FFE0u /*  16 B: silent looping ADPCM block */
 #define PS1_SPU_REVERB_ADDR  0x7FFF0u /*  16 B: reverb park (reverb disabled) */
 #define PS1_SPU_SAMPLE_END   PS1_SPU_ICON_BASE
@@ -43,6 +44,6 @@ uint16_t PS1SpuVoiceEnvelope(int voice);
 void PS1SpuSetCdVolume(uint16_t left, uint16_t right);
 
 /* Exact SPU RAM address of DS PSG duty cycle `duty` (0..7). */
-inline uint32_t PS1SpuPsgAddr(int duty) { return PS1_SPU_PSG_BASE + (uint32_t)(duty & 7) * 32u; }
+inline uint32_t PS1SpuPsgAddr(int duty) { return PS1_SPU_PSG_BASE + (uint32_t)(duty & 7) * 128u; }
 
 extern volatile uint32_t g_ps1SpuDmaBytes;

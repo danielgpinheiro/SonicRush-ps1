@@ -22,7 +22,6 @@ extern "C" {
 
 extern psyqo::GPU *g_ps1GPU;
 
-extern "C" int g_boss_split_big;
 
 namespace {
 
@@ -564,7 +563,7 @@ static inline int modelOtz(int32_t avg, int toBase) {
     return otz;
 }
 struct SkyV { int16_t x, y, z; uint8_t u, v; int32_t sxy, sz, vz; };
-/* the split also serves the P15 cutscene models (g_boss_split_big): their pieces sort at model depth (s_splitSky
+/* the split also serves the models (REG-082): their pieces sort at model depth (s_splitSky
  * false: OT 120..880 from s_splitZShift) and keep the model's back-face culling (s_splitCull) */
 static bool s_splitSky = true;
 static int s_splitZShift = 0;
@@ -642,11 +641,11 @@ static SkyV skyVert(const uint8_t *verts, unsigned i) {
     return r;
 }
 
-/* the near-plane clip (view z >= kSkyNear, Sutherland-Hodgman in model space, the new vertices through RTPS),
+/* the near-plane clip (view z >= s_splitNear, Sutherland-Hodgman in model space, the new vertices through RTPS),
  * then the pieces in front that still overflow the GPU's limits split by skyTri (depth 3) */
-constexpr int32_t kSkyNear = 16;
+static int32_t s_splitNear = 16;
 static SkyV skyLerpNear(const SkyV &a, const SkyV &b) {
-    const int32_t t = (int32_t)(((int64_t)(kSkyNear - a.vz) << 12) / (b.vz - a.vz));
+    const int32_t t = (int32_t)(((int64_t)(s_splitNear - a.vz) << 12) / (b.vz - a.vz));
     SkyV m;
     m.x = (int16_t)(a.x + (((b.x - a.x) * t) >> 12));
     m.y = (int16_t)(a.y + (((b.y - a.y) * t) >> 12));
@@ -663,7 +662,7 @@ static int skyClipTri(const SkyV &a, const SkyV &b, const SkyV &c, uint32_t cmd,
     int n = 0;
     for (int i = 0; i < 3; i++) {
         const SkyV &p = *in[i], &q = *in[(i + 1) % 3];
-        const bool pin = p.vz >= kSkyNear, qin = q.vz >= kSkyNear;
+        const bool pin = p.vz >= s_splitNear, qin = q.vz >= s_splitNear;
         if (pin) out[n++] = p;
         if (pin != qin) out[n++] = skyLerpNear(p, q);
     }
@@ -678,6 +677,51 @@ static int skySplitFace(const uint8_t *verts, const uint8_t *fe, uint32_t cmd, b
     int d = skyClipTri(a, b, c, cmd, untextured, pageHi, clutHi);
     if (fe[0] == 4) d += skyClipTri(b, skyVert(verts, fe[7]), c, cmd, untextured, pageHi, clutHi);
     return d;
+}
+
+/* the GTE's division is right from half the projection distance on: nearer, a point slides to the middle of the screen */
+static inline int32_t modelNear() { return s_camH / 2 + 1; }
+
+#ifndef SR_LIMB_PAD
+#define SR_LIMB_PAD reinterpret_cast<const uint8_t *>(0x1f800000u) /* srLimbDraw's points: sxy, u16 sz, u16 uv */
+#endif
+/* Can a limb with this matrix reach the camera's plane, or be too large for the GPU's limits? A point is at most 32767
+ * from the model's origin; most models are far from both. */
+static inline bool limbIsNear(const uint32_t g[8]) {
+    auto mag = [](uint32_t v) { const int32_t s = (int16_t)v; return (uint32_t)(s < 0 ? -s : s); };
+    const int32_t reach = (int32_t)((mag(g[3]) + mag(g[3] >> 16) + mag(g[4])) * 8u);
+    return (int32_t)g[7] - reach < reach / 2 + 16;
+}
+/* The faces of a limb that srLimbDraw has just left out: one that passes the camera's plane, one larger than the GPU can
+ * draw. The limb's matrix is still loaded. */
+__attribute__((noinline, optimize("Os"))) static int nearFaces(const SrLimbDrawArgs &da, int zScale) {
+    s_splitSky = false;
+    s_splitZShift = kBossZScaleBits - zScale;
+    s_splitCull = da.cullMode;
+    s_splitNear = modelNear();
+    int drawn = 0;
+    for (unsigned f = 0; f < da.nf; f++) {
+        const uint8_t *fe = da.faces + f * 8;
+        const unsigned n = fe[0];
+        unsigned front = 0;
+        int x0 = 32767, x1 = -32768, y0 = 32767, y1 = -32768;
+        for (unsigned k = 0; k < n; k++) {
+            const uint8_t *r = SR_LIMB_PAD + fe[4 + k] * 8u;
+            const int x = (int16_t)le16(r), y = (int16_t)le16(r + 2);
+            front += le16(r + 4) >= 16u;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+        if (front == 0) continue;
+        if (front == n) {
+            if (x1 < 0 || x0 >= 320 || y1 < 0 || y0 >= 240) continue;
+            if (x1 - x0 < 1020 && y1 - y0 < 508 && x0 >= -1020 && x1 <= 1020 && y0 >= -510 && y1 <= 510) continue;
+        }
+        drawn += skySplitFace(da.verts, fe, 0x24000000u | (da.tintRgb & 0xffffffu), false, da.pageHi, da.clutHi);
+    }
+    return drawn;
 }
 
 static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigned nv, unsigned nf,
@@ -705,10 +749,11 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
         const int32_t sz3 = n == 4 ? s_rec[i3].sz : sz0;
         const int32_t xy3 = n == 4 ? s_rec[i3].sxy : 0;
         if (sz0 < minSz || sz1 < minSz || sz2 < minSz || sz3 < minSz) {
-            if ((isSky || g_boss_split_big) && !preTransformed) {
+            if (!preTransformed) {
                 s_splitSky = isSky;
                 s_splitZShift = zToBaseShift;
                 s_splitCull = isSky ? 0 : cullMode;
+                s_splitNear = isSky ? 16 : modelNear();
                 drawn += skySplitFace(verts, fe, untextured ? colWord : cmdTri, untextured, pageHi, clutHi);
                 continue;
             }
@@ -731,10 +776,11 @@ static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigne
         if (maxX < 0 || minX >= 320 || maxY < 0 || minY >= 240) continue;
         if (minX < -1020 || maxX > 1020 || minY < -510 || maxY > 510 ||
             (int)maxX - (int)minX >= 1020 || (int)maxY - (int)minY >= 508) {
-            if ((isSky || g_boss_split_big) && !preTransformed) {
+            if (!preTransformed) {
                 s_splitSky = isSky;
                 s_splitZShift = zToBaseShift;
                 s_splitCull = isSky ? 0 : cullMode;
+                s_splitNear = isSky ? 16 : modelNear();
                 drawn += skySplitFace(verts, fe, untextured ? colWord : cmdTri, untextured, pageHi, clutHi);
                 continue;
             }
@@ -1150,7 +1196,6 @@ extern "C" {
 
 int g_boss_upload_textures = 1;
 int g_boss_force_sky = 0;   /* P15 cutscenes: the next draws are a scene's sky dome (PlayerDemo flag 2) */
-int g_boss_split_big = 0;   /* P15 cutscenes: a face past the GPU limits is clipped and split, not dropped */
 u8 *g_boss_debug_fb = nullptr;
 u32 g_boss_debug_color = 0;
 dcm_mtx_t g_boss_mtx_slot[32];
@@ -1840,6 +1885,14 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
                     lastPi = pi;
                 }
                 srLimbDraw(&da);
+                if (pi < np && limbIsNear(s_gtePal[pi])) {
+                    cf.used = da.used; cf.prims = da.prims; cf.words = da.words;
+                    chainFastEnd(cf);
+                    totalDrawn += (int)da.prims + nearFaces(da, zScale);
+                    da.prims = 0; da.words = 0;
+                    chainFastBegin(cf);
+                    da.used = cf.used;
+                }
             } else {
                 srLimbDrawMixed(&da, &s_gtePal[0][0], &lastPi);
             }

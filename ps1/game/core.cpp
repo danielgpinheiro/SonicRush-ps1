@@ -1236,14 +1236,15 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
                 g_arena[kArPack].alloc(bResUsed, 64);
                 printf("SRUSH core: %s ok (%uK, room=%uK)\n", bossSpec->bossPak,
                        (unsigned)(bResUsed >> 10), (unsigned)(g_arena[kArPack].room() >> 10));
-                /* Reuse built-in 58 KiB s_arenaBuf as buf0 + allocate 58 KiB buf1 from PackArena ->
-                 * full 2 x 14,848-word double-buffered OT on ALL stage bosses (including Boss 7 & Final Boss!)
-                 * while leaving 50..216 KiB for boss model palettes & effects! */
-                constexpr uint32_t kBossOtWords = 14848u;
-                if (g_arena[kArPack].room() > 40u * 1024u + kBossOtWords * 4u) {
-                    uint32_t *b1 = reinterpret_cast<uint32_t *>(g_arena[kArPack].alloc(kBossOtWords * 4u, 64));
-                    if (b1) chainEnableBossDoubleBuf(b1, kBossOtWords);
-                }
+                /* The built-in pair (58 KiB) becomes one frame's list, a block here the other's: up to 14,848 words, as
+                 * many as leave 24 KiB (no boss was seen to allocate here later). Water Palace with Blaze gets fewer. */
+                const uint32_t left = g_arena[kArPack].room(), keep = 24u * 1024u;
+                uint32_t words = left > keep ? ((left - keep) / 4u) & ~255u : 0u;
+                if (words > 14848u) words = 14848u;
+                if (words > 7424u)
+                    if (uint32_t *b1 = reinterpret_cast<uint32_t *>(g_arena[kArPack].alloc(words * 4u, 64)))
+                        chainEnableBossDoubleBuf(b1, words);
+                printf("SRUSH core: drawing list %u words\n", (unsigned)words);
             } else {
                 printf("SRUSH core: %s load fail (cap=%u, free: Pack %u Pool %u Overlay %u)\n", bossSpec->bossPak,
                        (unsigned)bCap, (unsigned)g_arena[kArPack].room(), (unsigned)g_arena[kArPool].room(),

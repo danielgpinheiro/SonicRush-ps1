@@ -178,6 +178,7 @@ BOSS = r"""
 #include <math.h>
 #include "limb_asm.hh"
 #define section(x)
+#define SR_LIMB_PAD mips::pad
 #include "render/boss_ps1.cpp"
 psyqo::GPU *g_ps1GPU;
 bool sr_cdReadBlocking(uint32_t, uint32_t, void *) { return false; }
@@ -803,23 +804,23 @@ int main() {
 }
 """, m.pak(), data={"d": dani(raw, 1, False)})
 
-    def near(self, split):
-        # a floor from far in front to behind the camera
-        m = Mesh(6, [(-1, (0, 0, 0))]).limb([(-60, -20, -200, 0), (60, -20, -200, 0), (-60, -20, 200, 0), (60, -20, 200, 0)],
-                                            [(0, 1, 2, 3)])
-        return packets(boss(r"""
+    @reg(82, "whole faces dropped close to the camera")
+    def test_REG_082_near_plane(self):
+        # a floor from far in front to behind the camera, then one wholly behind it, then one wholly in front
+        def floor(z0, z1):
+            m = Mesh(6, [(-1, (0, 0, 0))]).limb([(-60, -20, z0, 0), (60, -20, z0, 0), (-60, -20, z1, 0), (60, -20, z1, 0)],
+                                                [(0, 1, 2, 3)])
+            return packets(boss(r"""
 int main() {
     load();
-    g_boss_split_big = %d;
     s_camEye[2] = 100 << 12;
     boss_model_pose(&g_m[0], nullptr); boss_model_draw(&g_m[0], 0);
     dump();
 }
-""" % split, m.pak()))
-
-    @known_failure(82, "whole faces dropped close to the camera")
-    def test_REG_082_near_plane(self):
-        self.assertTrue(self.near(0), "a floor that passes under the camera is not drawn at all")
+""", m.pak()))
+        self.assertTrue(floor(-200, 200), "a floor that passes under the camera is not drawn at all")
+        self.assertFalse(floor(150, 200), "a floor behind the camera is drawn")
+        self.assertEqual(len(floor(-200, -100)), 1, "a floor in front of the camera is one packet, drawn once")
 
     @reg(83, "hands and feet through the body: too few depth steps in the transform scene")
     def test_REG_083_depth_steps(self):

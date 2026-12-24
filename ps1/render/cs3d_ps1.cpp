@@ -55,7 +55,6 @@ typedef struct {
     u8 hidden;
 } CsInst;
 extern int g_boss_force_sky;
-extern int g_boss_split_big;
 extern int g_boss_depth_fine;
 void *ps1_cs_malloc(size_t n);
 uint32_t ps1_cs_heap_free(void);
@@ -386,11 +385,9 @@ void cs3d_draw_list(int list) {
         /* PlayerDemo's sky (flags & 2) is scaled 0x3ddf10: the boss runtime's sky path (far OT, near limit 2) */
         g_boss_force_sky = in->scale[0] >= 0x40000;
         /* a scene's large pieces (PD42's Extra-boss backdrop and hands) cross the GPU's limits: clipped and split */
-        g_boss_split_big = 1;
         g_boss_depth_fine = s_depthFine;
         const int drawn = boss_ps1_model_draw_ex(bm, bm->palette, &bm->mdl_mtx, vis, 0);
         g_boss_force_sky = 0;
-        g_boss_split_big = 0;
         g_boss_depth_fine = 0;
         if (drawn > 0) s_draws++;
         else s_drawFails++;
