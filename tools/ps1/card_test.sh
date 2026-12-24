@@ -9,10 +9,14 @@ R="python3 tools/ps1/rushcard.py"; FAILS=0; N=0; LAST="?"
 tap() { printf -- '--input %s:%s:1 --input %s:%s:0 ' "$1" "$2" $(($1 + 6)) "$2"; }
 # run NAME FRAMES SRDEBUG args... : the disc is mastered again only when SRDEBUG changes
 run() {
-    local n=$1 f=$2 d=$3 nb=(); shift 3
-    [ "$d" = "$LAST" ] && nb=(--no-build); LAST=$d
-    SRDEBUG="$d" tools/ps1/ds_play.sh --kind playmenudbg --frames "$f" --every 100000 --out "$OUT/$n" ${nb[@]+"${nb[@]}"} "$@" \
-        >"$OUT/$n.txt" 2>&1 || { cat "$OUT/$n.txt"; echo "card_test.sh: $n did not run" >&2; exit 2; }
+    local n=$1 f=$2 d=$3; shift 3
+    if [ "$d" != "$LAST" ]; then SRDEBUG="$d" tools/ps1/mkdisc.sh playmenudbg >/dev/null || exit 2; LAST=$d; fi
+    # one emulator at a time on this computer: a case refused because of another session's run tries again (REGRESS_WAIT s)
+    local end=$((SECONDS + ${REGRESS_WAIT:-1200}))
+    until tools/ps1/ds_play.sh --kind playmenudbg --no-build --frames "$f" --every 100000 --out "$OUT/$n" "$@" >"$OUT/$n.txt" 2>&1; do
+        if grep -q "another session" "$OUT/$n.txt" && [ $SECONDS -lt $end ]; then sleep 0.3; continue; fi
+        cat "$OUT/$n.txt"; echo "card_test.sh: $n did not run" >&2; exit 2
+    done
     LOG="$OUT/$n/run.log"
 }
 ok() { N=$((N + 1)); if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; FAILS=$((FAILS + 1)); fi; }
