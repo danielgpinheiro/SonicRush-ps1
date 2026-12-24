@@ -9,6 +9,7 @@
 #include <psyqo/gpu.hh>
 #include <psyqo/gte-kernels.hh>
 #include <psyqo/gte-registers.hh>
+#include <psyqo/xprintf.h>
 #include "debug_overlay.h"
 #include "gpu_chain.hh"
 #include "render/limb_hot.hh"
@@ -429,7 +430,21 @@ struct DaniCursor {
     bool compact = false;
 };
 
+/* An animation that the pack does not hold (REG-069): said once, and the last one that was there goes on instead of the
+ * bind pose, arms stretched out. The build checks that no pack leaves out what the game asks for (REG-068). */
+volatile uint32_t g_srAnimMissing;
+static int daniPresent(int animId) {
+    static int16_t last;
+    const auto there = [](int a) { return a >= 0 && (unsigned)a < s_pl.nAnims && le32(s_pl.dani + 4 + a * 4) != 0; };
+    if (!s_pl.dani) return animId;
+    if (there(animId)) return last = (int16_t)animId;
+    if (!g_srAnimMissing) printf("SRUSH pm1: player animation %d is missing\n", animId);
+    g_srAnimMissing = g_srAnimMissing + 1;
+    return there(last) ? last : 0;
+}
+
 static DaniCursor daniCursor(int animId, int frameInt) {
+    animId = daniPresent(animId);
     DaniCursor c;
     const uint8_t *chBase = nullptr;
     const uint8_t *pool = nullptr;

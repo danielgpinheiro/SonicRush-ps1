@@ -148,6 +148,21 @@ class Races(Case):
                     self.assertTrue(r.has("SRUSH vs: CPU on its line"), "the rival has no path")
                     self.assertEqual(r.word("g_srChainOverflows"), 0, "packets were dropped")
 
+    @reg(14, "a race or act without a real reserve of memory")
+    def test_REG_014_races(self):
+        """everything a race needs is taken while it loads: what is free then stays free, and nothing was refused"""
+        for z in range(7):
+            for a in (0, 1):
+                if not emu.chosen(f"z{z + 1}{a + 1}"):
+                    continue
+                with self.subTest(f"race z{z + 1}{a + 1}"):
+                    r = self.race(z, a)
+                    used = [p["peak"] for p in r.perf if p["pack"]]
+                    self.assertGreater(len(used), 30)
+                    self.assertLessEqual(used[-1] - used[2], 1, "KiB more than after loading")
+                    self.assertGreaterEqual(2048 - used[-1], 16, "free KiB (debug build)")
+                    self.assertEqual(r.word("g_srHeapSpillFails"), 0, "requests refused")
+
     @reg(136, "debug build: no room for the rival's path in Altitude Limit 1")
     def test_REG_136_altitude_limit_path(self):
         r = self.race(5, 0)

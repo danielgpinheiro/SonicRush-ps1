@@ -353,6 +353,30 @@ static void sample(const std::vector<uint8_t> &d, int a, int f, int32_t p[4][15]
     def test_REG_066_last_frame(self):
         self.both_readers((0, 1, 2, 3), lambda n: [n - 1])
 
+    @reg(69, "a missing animation shows a T-pose without a message")
+    def test_REG_069_missing_animation(self):
+        raw = bytearray(dca([1, 1, 1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))]))
+        struct.pack_into("<f", raw, struct.unpack_from("<I", raw, 20 + 32 + 24)[0], 8.0)      # animation 1: 8 to the right
+        extra = player_sections(bytes(raw))
+        d = bytearray(extra[2][1])
+        struct.pack_into("<I", d, 4 + 4 * 2, 0)                                               # animation 2 is left out
+        extra[2] = ("DANI", bytes(d))
+        m = Mesh(8, [(-1, (0, 0, 0))]).limb([(-1, 1, 0, 0), (1, 1, 0, 0), (-1, -1, 0, 0), (1, -1, 0, 0)], [(0, 1, 2, 3)])
+        pm1(r"""
+int main() {
+    load();
+    static DcPlayer p; p.disp_flags = 4;
+    CHECK(sr::pm1PlayerAttach(&p), "attach");
+    sr::pm1PlayerSetAnim(&p, 1);
+    sr::pm1PlayerStep(&p, 0); sr::pm1PlayerDraw(&p, 0, 0);
+    CHECK(s_world[0][9] == 8 << 12 && !sr::g_srAnimMissing, "animation 1 at %d", s_world[0][9]);
+    sr::pm1PlayerSetAnim(&p, 2);
+    sr::pm1PlayerStep(&p, 0); sr::pm1PlayerDraw(&p, 0, 0);
+    CHECK(sr::g_srAnimMissing > 0, "no message");
+    CHECK(s_world[0][9] == 8 << 12, "the bind pose instead of the last animation: %d", s_world[0][9]);
+}
+""", m.pak(extra))
+
     @reg(85, "a half-blended pose after the end of a blend")
     def test_REG_085_pose_after_a_blend(self):
         raw = dca([1, 1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])

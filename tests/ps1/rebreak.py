@@ -116,6 +116,8 @@ BREAKS = [
     E("REG_040_section_headers", "the size is read as data", (CORE, "reinterpret_cast<const uint16_t *>(laya + 4)", "reinterpret_cast<const uint16_t *>(laya)")),
     E("REG_040_converted_maps", "a map without its size", data=(PACKS + "Z11.PAK", poke(b"LAYA", 0, b"\1\0\1\0"))),
     E("REG_068_animations", "a missing animation", data=(PACKS + "SONF.PAK", poke(b"DANI", 4 + 4 * 10, bytes(4)))),
+    E("REG_069_missing", "nothing is said", (PM1, "    g_srAnimMissing = g_srAnimMissing + 1;\n", "")),
+    E("REG_069_missing", "the bind pose is drawn", (PM1, "    return there(last) ? last : 0;", "    return animId;")),
     E("REG_087_limb_size", "a limb of 70 points", data=(PACKS + "B1.PAK", poke(b"MLIM", 4, struct.pack("<H", 70)))),
     E("REG_087_visibility_data", "a file without the visibility", data=(PACKS + "SONF.PAK", without(b"DVIS"))),
     E("REG_087_cache", "the cache is kept", (PM1, "    invalidatePlayerCache(); /* the joints, the matrices", "    /* the joints, the matrices")),
