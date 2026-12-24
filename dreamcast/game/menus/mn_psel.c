@@ -599,12 +599,24 @@ static void PlayerSelectMenu_Action_FadeOutBack(void) {
 }
 
 /* PlayerSelectMenu_Action_OpenQuitPrompt (host, B): MsgBox 9 (YES / NO) on the host's main screen BG1 */
+#if defined(SRUSH_PS1)
+static void PlayerSelect_ComposeVs(void);
+#endif
 static void PlayerSelectMenu_Action_OpenQuitPrompt(void) {
     PselWork *w = PW;
     w->unk0 = 0;
     SetSpriteA8C(w, w->unk33C ? 1 : 0);
     SetSprite60CAnim3(w);
     SetSprite654Anim3(w);
+#if defined(SRUSH_PS1)
+    if (PS_VS(w)) {   /* the box (priority 0) over the middle of the frame, not in this player's own regions */
+        int i;
+        for (i = 0; i < g_mn_comp.n; i++)
+            if (g_mn_comp.r[i].engine == w->eng)
+                g_mn_comp.r[i].hide_spr |= 4;
+        mn_comp_add(w->eng, MNI(0x10), MNI(0x10), MNI(0xf0), MNI(0xb0), MNI(96), MNI(80), MN_PS1_PANEL, 0xf, 2);
+    }
+#endif
     MsgBox_Create(9, 3, 1, w->eng, 1, 0, 0xc, 0x100010);
     w->unk334 = 0;
     gTaskCurrent->func = PlayerSelectMenu_State_QuitPrompt;
@@ -1210,6 +1222,10 @@ static void PlayerSelectMenu_State_QuitPrompt(void) {
     DrawSubTitle(w, 0, TRUE);
     w->unk0++;
     if (MsgBox_IsClosed()) {
+#if defined(SRUSH_PS1)
+        if (PS_VS(w))
+            PlayerSelect_ComposeVs();
+#endif
         if (!MsgBox_GetResult()) {
             /* Wireless_EnableErrorCallback(0) */
             PlayerSelectMenu_SetLocalQuit(w);
@@ -1322,8 +1338,20 @@ static void PlayerSelect_ComposeVs(void) {
     for (p = 0; p < 2; p++) {
         int e = p * MN_ENGINE_P2;
         mn_num x = MNI(p * 320);
+#if defined(SRUSH_PS1)   /* the pictures as below; what has text pixel for pixel: the plate, the buttons and, once over both halves,
+                          * "please select a character". The dial at half size, between them */
+        mn_comp_add(e + 1, MNI(0), MNI(0), MNI(256), MNI(192), x, MNI(0), MNF(1.25f), 0, 1);
+        mn_comp_add(e, MNI(0), MNI(0), MNI(256), MNI(192), x, MNI(240), MNF(1.25f), 1 << 0 | 1 << 1 | 1 << 3, 1);
+        mn_comp_add(e, MNI(0x36), MNI(0x08), MNI(0xca), MNI(0x81), x + MNI(86), MNI(236), MNF(1.0f), 1 << 1 | 1 << 2, 0);
+        mn_comp_add(e, MNI(0x36), MNI(0x81), MNI(0xca), MNI(0xc0), x + MNI(12), MNI(354), MN_PS1_PANEL, 0xf, 0);
+        if (p == 0)   /* the back button; player 2 has the CPU tag there, which is wider: on the art */
+            mn_comp_add(e, MNI(0x06), MNI(0x4a), MNI(0x2a), MNI(0x6e), x + MNI(4), MNI(256), MN_PS1_PANEL, 0xf, 0);
+        else if (mn_vs_cpu())
+            mn_comp_add(e, MNI(0x02), MNI(0x54), MNI(0x38), MNI(0x6c), x + MNI(4), MNI(140), MN_PS1_PANEL, 0xf, 0);
+#else
         mn_comp_add(e + 1, MNI(0), MNI(0), MNI(256), MNI(192), x, MNI(0), MNF(1.25f), 0, 0);
         mn_comp_add(e, MNI(0), MNI(0), MNI(256), MNI(192), x, MNI(240), MNF(1.25f), 0, 0);
+#endif
         g_mn_comp.br[p].x = x;
         g_mn_comp.br[p].y = MNI(0);
         g_mn_comp.br[p].w = MNI(320);
@@ -1331,6 +1359,9 @@ static void PlayerSelect_ComposeVs(void) {
         g_mn_comp.br[p].engine = (u8)e;
     }
     g_mn_comp.nbr = 2;
+#if defined(SRUSH_PS1)   /* "please select a character", wider than a half: once, over both */
+    mn_comp_add(1, MNI(0), MNI(0x98), MNI(256), MNI(0xb8), MNI(64), MNI(184), MN_PS1_PANEL, 0xf, 0);
+#endif
 }
 
 /* PlayerSelectMenu_Create(mode) for one player: player 1 (gPad, engines 0 / 1) or player 2 of

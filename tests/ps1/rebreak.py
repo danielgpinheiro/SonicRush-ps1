@@ -128,6 +128,8 @@ BREAKS = [
     E("REG_149_own", "a material without light is white", (BOSS, "const uint32_t own = tint15(dif15);\n            if", "const uint32_t own = 0x808080u;\n            if")),
     E("REG_149_own", "the painted colours are not used", (BOSS, "s_paint = (lflags & 2u) != 0 && blink == 0;", "s_paint = false;")),
     E("REG_149_painted", "no limb is marked as painted", data=(PACKS + "B4.PAK", every(b"MLIM", 16, 13, b"\0"))),
+    E("REG_028_two", "the two screens of Battle Play small again", ("dreamcast/game/menus/mn_psel.c", "x + MNI(12), MNI(354), MN_PS1_PANEL, 0xf, 0);", "x + MNI(12), MNI(354), MNF(1.25f), 0xf, 0);")),
+    E("REG_028_two", "the message box small", ("dreamcast/game/menus/mn_timeselect.c", "MNI(96), MNI(240), MN_PS1_PANEL,", "MNI(96), MNI(240), MNF(1.25f),")),
     E("REG_052_boss_panel", "the panel is not in the pack", data=(PACKS + "BSPR.PAK", lambda b: b.replace(struct.pack("<I", fnv("navi_t_eng")), bytes(4)))),
     E("REG_043_player_effects", "the aura is not in the pack", data=(PACKS + "Z3SPR.PAK", lambda b: b.replace(struct.pack("<I", fnv("act__ac_eff_boost")), bytes(4)))),
     E("REG_100_music_table", "a track past its file", data=(PACKS + "MUSIC.TBL", lambda b: b[:72 + 36] + struct.pack("<I", 1 << 20) + b[72 + 40:])),

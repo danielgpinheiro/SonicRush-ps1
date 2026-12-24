@@ -239,7 +239,11 @@ typedef struct {
     u8 hide_bg;                 /* bit l: BG layer l left out of this region */
     u8 hide_spr;                /* 1: the engine's sprites left out of this region */
 } MnRegion;
+#if defined(SRUSH_PS1)
+#define MN_MAX_REGIONS 12
+#else
 #define MN_MAX_REGIONS 8
+#endif
 typedef struct {
     MnRegion r[MN_MAX_REGIONS];
     int n;
@@ -255,7 +259,7 @@ typedef struct {
 extern MnComp g_mn_comp;
 void mn_comp_reset(int base_engine);
 /* src rect (x0,y0)-(x1,y1) of `engine` to (dx,dy) at `scale`; hide_bg = BG
- * layer mask left out, hide_spr = leave the sprites out */
+ * layer mask left out, hide_spr = leave the sprites out (1: all, 2: all but priority 0, 4: priority 0) */
 MnRegion *mn_comp_add(int engine, mn_num x0, mn_num y0, mn_num x1, mn_num y1, mn_num dx, mn_num dy, mn_num scale, int hide_bg,
                       int hide_spr);
 /* the whole 256x192 frame of `engine` at 2.5x */

@@ -1111,7 +1111,7 @@ int mn_sorted(const MnDraw **out) {
                     s_sorted[s_nsorted++].r = r;
                 }
             }
-            if (r->hide_spr)
+            if ((r->hide_spr & 1) || ((r->hide_spr & 2) && p != 0) || ((r->hide_spr & 4) && p == 0))
                 continue;
             {   /* OAM order: Oam_AllocObj lists by oamPrio (lower in front), draw order inside a list */
                 int o;

@@ -790,10 +790,14 @@ static void TimeSelectMenu_Compose(void) {
     mn_comp_add(0, MNI(0), MNI(0), MNI(256), MNI(192), MNI(64), MNI(0), MNF(2.0f), (1 << 1) | (1 << 2) | (1 << 3), 0);
 #if defined(SRUSH_PS1)
     mn_comp_add(1, MNI(0), MNI(0x86), MNI(256), MNI(0xb8), MNI(64), MNI(380), MN_PS1_PANEL, 1 << 2, 0);
+    /* the message box pixel for pixel, without the empty rows over and under its line of text */
+    mn_comp_add(1, MNI(0x10), MNI(36), MNI(0xf0), MNI(50), MNI(96), MNI(212), MN_PS1_PANEL, (1 << 1) | (1 << 2) | (1 << 3), 0);
+    mn_comp_add(1, MNI(0x10), MNI(67), MNI(0xf0), MNI(89), MNI(96), MNI(240), MN_PS1_PANEL, (1 << 1) | (1 << 2) | (1 << 3), 0);
+    mn_comp_add(1, MNI(0x10), MNI(114), MNI(0xf0), MNI(0x80), MNI(96), MNI(284), MN_PS1_PANEL, (1 << 1) | (1 << 2) | (1 << 3), 0);
 #else
     mn_comp_add(1, MNI(0), MNI(0x86), MNI(256), MNI(0xb8), MNI(96), MNI(384), MNF(1.75f), 1 << 2, 0);
-#endif
     mn_comp_add(1, MNI(0x10), MNI(0x10), MNI(0xf0), MNI(0x80), MNI(180), MNI(214), MNF(1.25f), (1 << 1) | (1 << 2) | (1 << 3), 0);
+#endif
 }
 
 static void TimeSelectMenu_Create(s32 a, s32 b) {
