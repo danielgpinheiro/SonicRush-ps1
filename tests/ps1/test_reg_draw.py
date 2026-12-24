@@ -30,7 +30,7 @@ int obj_res_load(ObjRes *r, const char *, const char *, const char *) { g_resLoa
 void obj_res_free(ObjRes *r) { g_resFrees++; r->loaded = 0; }
 }
 uint8_t g_srSector2k[2048];
-bool sr_cdReadBlocking(uint32_t, uint32_t, void *) { return false; } bool sr_ftbFind(const char *, uint32_t *, uint32_t *) { return false; }
+bool sr_cdReadBlocking(uint32_t, uint32_t, void *) { return false; } bool sr_ftbFind(const char *, uint32_t *, uint32_t *) { return false; } bool sr_ftbNeed(const char *, uint32_t *, uint32_t *) { return false; }
 namespace sr { bool cdPagesToVram(uint32_t, uint32_t, uint8_t *, const uint16_t *, const uint16_t *) { return false; }
 void stageLendUiPage(bool) {} static bool g_cam;
 bool bossCamProject24_8(int32_t x, int32_t y, int32_t z, int *sx, int *sy, int *otz, int32_t *sc) { *sx = x >> 8; *sy = y >> 8; *otz = 200 + (z >> 8); *sc = 4096; return g_cam; } }

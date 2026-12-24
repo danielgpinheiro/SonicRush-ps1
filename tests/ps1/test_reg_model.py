@@ -369,10 +369,10 @@ int main() {
     CHECK(sr::pm1PlayerAttach(&p), "attach");
     sr::pm1PlayerSetAnim(&p, 1);
     sr::pm1PlayerStep(&p, 0); sr::pm1PlayerDraw(&p, 0, 0);
-    CHECK(s_world[0][9] == 8 << 12 && !sr::g_srAnimMissing, "animation 1 at %d", s_world[0][9]);
+    CHECK(s_world[0][9] == 8 << 12 && !g_srAnimMissing, "animation 1 at %d", s_world[0][9]);
     sr::pm1PlayerSetAnim(&p, 2);
     sr::pm1PlayerStep(&p, 0); sr::pm1PlayerDraw(&p, 0, 0);
-    CHECK(sr::g_srAnimMissing > 0, "no message");
+    CHECK(g_srAnimMissing > 0, "no message");
     CHECK(s_world[0][9] == 8 << 12, "the bind pose instead of the last animation: %d", s_world[0][9]);
 }
 """, m.pak(extra))
@@ -964,6 +964,47 @@ int main() {
         self.assertTrue(floor(-200, 200), "a floor that passes under the camera is not drawn at all")
         self.assertFalse(floor(150, 200), "a floor behind the camera is drawn")
         self.assertEqual(len(floor(-200, -100)), 1, "a floor in front of the camera is one packet, drawn once")
+
+    @reg(151, "thin dotted lines between the faces of a cutscene's sky")
+    def test_REG_151_sky_seams(self):
+        # skies of eight triangles round a point, some small and some far too large for the GPU: no pixel may stay empty
+        m = Mesh(4, [(-1, (0, 0, 0))]).limb([(-1, 1, 0, 0), (1, 1, 0, 0), (-1, -1, 0, 0), (1, -1, 0, 0)], [(0, 1, 2, 3)])
+        boss(r"""
+static void put(uint8_t *v, double x, double y, double z) {
+    const int16_t s[3] = {(int16_t)lrint(x * 16), (int16_t)lrint(y * 16), (int16_t)lrint(z * 16)};
+    memcpy(v, s, 6);
+}
+int main() {
+    load();
+    s_camEye[2] = 200 << 12;
+    srand(5);
+    int split = 0, holes = 0;
+    for (int n = 0; n < 60; n++) {
+        gpuClear();
+        boss_model_pose(&g_m[0], nullptr); boss_model_draw(&g_m[0], 0);     /* leaves its matrix loaded */
+        gpuClear();
+        static uint8_t v[9 * kVtxBytes];
+        const double tx = (rand() % 200 - 100) / 200., ty = (rand() % 200 - 100) / 200.;
+        for (int i = 0; i < 9; i++) {
+            const double r = i ? (rand() % 2 ? 480 : 1000 + rand() % 600) : 0, a = (i - 1) * M_PI / 4 + (rand() % 100) / 400.;
+            const double x = r * cos(a) + (i ? 0 : rand() % 60 - 30), y = r * sin(a) + (i ? 0 : rand() % 40 - 20);
+            /* in front of the camera, tilted, and never nearer than 40 */
+            put(v + i * kVtxBytes, x, y, std::min(160., x * tx * .4 + y * ty * .4));
+        }
+        s_splitSky = true; s_splitCull = 0; s_splitNear = 16; s_paint = false; s_before = 0;
+        int drawn = 0;
+        for (int i = 1; i <= 8; i++) {
+            const uint8_t fe[8] = {3, 0, 0, 0, 0, (uint8_t)i, (uint8_t)(i % 8 + 1), 0};
+            drawn += skySplitFace(v, fe, 0x24808080u, false, 0, 0);
+        }
+        gpuRun();
+        split += drawn > 8;
+        for (int y = 0; y < 240; y++) for (int x = 0; x < 320; x++) holes += !g_px[y][x].drawn;
+    }
+    CHECK(split > 40, "only %d skies were cut", split);
+    CHECK(holes == 0, "%d empty pixels", holes);
+}
+""", m.pak())
 
     @reg(83, "hands and feet through the body: too few depth steps in the transform scene")
     def test_REG_083_depth_steps(self):

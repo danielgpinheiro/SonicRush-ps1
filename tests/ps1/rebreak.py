@@ -46,6 +46,27 @@ def every(tag, size, at, new):
     return f
 
 
+def long_edge(b):
+    """one face reaches past the next corner, over the edge of its neighbour"""
+    b = bytearray(b)
+    lim, vtx, fac = (section(b, t) for t in (b"MLIM", b"MVTX", b"MFAC"))
+    at = section(b, b"MDLH")[1]
+    while b"_sky" not in bytes(b[at + 4:at + 20]):
+        at += 64
+    fl, fv, ff = struct.unpack_from("<3I", b, at + 52)
+    for li in range(struct.unpack_from("<H", b, at + 30)[0]):
+        _pi, v0, nv, f0, nf = struct.unpack_from("<5H", b, lim[1] + (fl + li) * 16)
+        p = [struct.unpack_from("<3h", b, vtx[1] + (fv + v0 + i) * 12) for i in range(nv)]
+        for f in range(nf):
+            o = fac[1] + (ff + f0 + f) * 8 + 4
+            i, j = b[o], b[o + 1]
+            for k in range(nv):
+                if p[i] != p[j] and all(abs(2 * m - x - y) <= 1 for x, m, y in zip(p[i], p[j], p[k])):
+                    b[o + 1] = k
+                    return bytes(b)
+    raise ValueError("no row of faces")
+
+
 def sonic_colours(b):
     """each entry of the boss palettes shows the colours of the model's first one"""
     b = bytearray(b)
@@ -96,6 +117,8 @@ BREAKS = [
     E("REG_075_precision", "a fixed scale leaves four bits of rotation", (BOSS, "return rShift >= 0 ? (v >> rShift) : (v << -rShift);", "return rShift >= 0 ? ((v >> 8 >> rShift) << 8) : ((v >> 8 << 8) << -rShift);")),
     E("REG_078_joints_of_two_models", "the shared table is not calculated again", (BOSS, "if (s_w && mi < s_nmdls && s_w->worldOwner != m) {", "if (false) {")),
     E("REG_082_near_plane", "faces past the camera's plane are dropped", (BOSS, "if (pi < np && limbIsNear(s_gtePal[pi])) {", "if (false) {")),
+    E("REG_151_sky_corners", "a face of the sky is as long as two of its neighbours", data=(PACKS + "B3.PAK", long_edge)),
+    E("REG_151_sky_seams", "an edge is cut on one side only", (BOSS, "const unsigned cut = (skyLong(a, b) ? 1u : 0u) | (skyLong(b, c) ? 2u : 0u) | (skyLong(c, a) ? 4u : 0u);", "const unsigned cut = skyLong(a, b) || skyLong(b, c) || skyLong(c, a) ? 7u : 0u;")),
     E("REG_083_depth_steps", "arena depth steps in the small scene", ("ps1/render/cs3d_ps1.cpp", "while (s_depthFine < 7", "while (s_depthFine < 7 && false")),
     # ---- converters and converted data
     E("REG_017_red_green_blue", "red and blue exchanged for sprites", ("tools/ps1/pack_zone_spr.py", "return 0x8000 | (b << 10) | (g << 5) | r", "return 0x8000 | (r << 10) | (g << 5) | b")),

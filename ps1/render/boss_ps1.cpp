@@ -547,7 +547,7 @@ static bool tryPackGte(uint32_t dst[8], const int32_t mv[12], unsigned shift, in
 __attribute__((optimize("O2")))
 /* Sky faces too large for the GPU (a vertex behind the near limit, or outside the 11-bit / 1023x511 limits):
  * split in model space at the edge midpoints, each new vertex through GTE RTPS with the limb's matrix still
- * loaded, until the pieces fit (depth 5 = up to 1024 pieces of one face). Sky only: a dome around the camera has
+ * loaded, until the pieces fit. Sky only: a dome around the camera has
  * faces that cross the view's side planes; other models are small enough that a drop is one face at the edge. */
 /* g_boss_depth_fine (TransformDemo, RV-93): 2^n times more buckets a unit. That scene is ~25 units deep, so the
  * stages' 1/8 bucket a unit put a whole character into 3 buckets (hands and feet through the body). What lies past
@@ -600,7 +600,7 @@ static inline void skyProject(SkyV &a) {
     a.sz = (int32_t)readRaw<Register::SZ3>();
     a.vz = (int32_t)readRaw<Register::MAC3>();
 }
-static inline SkyV skyMid(const SkyV &a, const SkyV &b) {
+__attribute__((noinline, optimize("Os"))) static SkyV skyMid(const SkyV &a, const SkyV &b) {
     SkyV m;
     m.x = (int16_t)((a.x + b.x) >> 1); m.y = (int16_t)((a.y + b.y) >> 1); m.z = (int16_t)((a.z + b.z) >> 1);
     m.u = (uint8_t)((a.u + b.u + 1) >> 1); m.v = (uint8_t)((a.v + b.v + 1) >> 1);
@@ -608,22 +608,27 @@ static inline SkyV skyMid(const SkyV &a, const SkyV &b) {
     skyProject(m);
     return m;
 }
-static int skyTri(const SkyV &a, const SkyV &b, const SkyV &c, int depth, uint32_t cmd, bool untextured,
+/* an edge the GPU cannot draw: an end behind the near limit or outside the coordinates' range, or its length */
+__attribute__((noinline, optimize("Os"))) static bool skyLong(const SkyV &a, const SkyV &b) {
+    const int ax = (int16_t)a.sxy, ay = a.sxy >> 16, bx = (int16_t)b.sxy, by = b.sxy >> 16;
+    auto out = [](int v, int most) { return v < -most || v > most; };
+    return a.sz < 2 || b.sz < 2 || out(ax, 1020) || out(bx, 1020) || out(ay, 1020) || out(by, 1020) ||
+           out(ax - bx, 1019) || out(ay - by, 507);
+}
+__attribute__((noinline, optimize("Os"))) static int skyTri(const SkyV &a, const SkyV &b, const SkyV &c, int depth, uint32_t cmd, bool untextured,
                   uint32_t pageHi, uint32_t clutHi) {
     const int minSz = 2;
-    const bool front = a.sz >= minSz && b.sz >= minSz && c.sz >= minSz;
     if (a.sz < minSz && b.sz < minSz && c.sz < minSz) return 0;   /* wholly behind */
-    const int16_t x0 = (int16_t)(a.sxy & 0xFFFF), y0 = (int16_t)(a.sxy >> 16);
-    const int16_t x1 = (int16_t)(b.sxy & 0xFFFF), y1 = (int16_t)(b.sxy >> 16);
-    const int16_t x2 = (int16_t)(c.sxy & 0xFFFF), y2 = (int16_t)(c.sxy >> 16);
-    int16_t minX = x0, maxX = x0, minY = y0, maxY = y0;
-    if (x1 < minX) minX = x1; if (x1 > maxX) maxX = x1; if (y1 < minY) minY = y1; if (y1 > maxY) maxY = y1;
-    if (x2 < minX) minX = x2; if (x2 > maxX) maxX = x2; if (y2 < minY) minY = y2; if (y2 > maxY) maxY = y2;
-    if (front) {
-        if (maxX < 0 || minX >= 320 || maxY < 0 || minY >= 240) return 0;
-        const bool fits = minX >= -1020 && maxX <= 1020 && minY >= -510 && maxY <= 510 &&
-                          (int)maxX - (int)minX < 1020 && (int)maxY - (int)minY < 508;
-        if (fits) {
+    /* what is too large is asked of each edge, not of the triangle: the face on the other side of an edge then cuts it at
+     * the same points, and no line of missing pixels is left between the two (REG-151) */
+    const unsigned cut = (skyLong(a, b) ? 1u : 0u) | (skyLong(b, c) ? 2u : 0u) | (skyLong(c, a) ? 4u : 0u);
+    if (a.sz >= minSz && b.sz >= minSz && c.sz >= minSz) {
+        const int16_t x0 = (int16_t)(a.sxy & 0xFFFF), y0 = (int16_t)(a.sxy >> 16);
+        const int16_t x1 = (int16_t)(b.sxy & 0xFFFF), y1 = (int16_t)(b.sxy >> 16);
+        const int16_t x2 = (int16_t)(c.sxy & 0xFFFF), y2 = (int16_t)(c.sxy >> 16);
+        if ((x0 < 0 && x1 < 0 && x2 < 0) || (x0 >= 320 && x1 >= 320 && x2 >= 320) || (y0 < 0 && y1 < 0 && y2 < 0) ||
+            (y0 >= 240 && y1 >= 240 && y2 >= 240)) return 0;
+        if (!cut) {
             int32_t avg = ((a.sz + b.sz + c.sz) * 1365) >> 12;
             int otz;
             if (s_splitSky) {
@@ -658,13 +663,21 @@ static int skyTri(const SkyV &a, const SkyV &b, const SkyV &c, int depth, uint32
         }
     }
     if (depth <= 0) return 0;
-    const SkyV ab = skyMid(a, b), bc = skyMid(b, c), ca = skyMid(c, a);
-    return skyTri(a, ab, ca, depth - 1, cmd, untextured, pageHi, clutHi) +
-           skyTri(ab, b, bc, depth - 1, cmd, untextured, pageHi, clutHi) +
-           skyTri(ca, bc, c, depth - 1, cmd, untextured, pageHi, clutHi) +
-           skyTri(ab, bc, ca, depth - 1, cmd, untextured, pageHi, clutHi);
+    auto go = [&](const SkyV &p, const SkyV &q, const SkyV &r) {
+        return skyTri(p, q, r, depth - 1, cmd, untextured, pageHi, clutHi);
+    };
+    if (cut == 7) {
+        const SkyV ab = skyMid(a, b), bc = skyMid(b, c), ca = skyMid(c, a);
+        return go(a, ab, ca) + go(ab, b, bc) + go(ca, bc, c) + go(ab, bc, ca);
+    }
+    if (!(cut & 1u)) return skyTri(b, c, a, depth, cmd, untextured, pageHi, clutHi); /* turned until its first edge is cut */
+    if (cut == 5) return skyTri(c, a, b, depth, cmd, untextured, pageHi, clutHi);
+    const SkyV ab = skyMid(a, b);
+    if (cut == 1) return go(a, ab, c) + go(ab, b, c);
+    const SkyV bc = skyMid(b, c);
+    return go(ab, b, bc) + go(a, ab, bc) + go(a, bc, c);
 }
-static SkyV skyVert(const uint8_t *verts, unsigned i) {
+__attribute__((noinline, optimize("Os"))) static SkyV skyVert(const uint8_t *verts, unsigned i) {
     const uint8_t *v = verts + i * kVtxBytes;
     SkyV r;
     r.x = (int16_t)le16(v + 0); r.y = (int16_t)le16(v + 2); r.z = (int16_t)le16(v + 4);
@@ -675,9 +688,9 @@ static SkyV skyVert(const uint8_t *verts, unsigned i) {
 }
 
 /* the near-plane clip (view z >= s_splitNear, Sutherland-Hodgman in model space, the new vertices through RTPS),
- * then the pieces in front that still overflow the GPU's limits split by skyTri (depth 3) */
+ * then the pieces in front that still overflow the GPU's limits split by skyTri (depth 7) */
 static int32_t s_splitNear = 16;
-static SkyV skyLerpNear(const SkyV &a, const SkyV &b) {
+__attribute__((noinline, optimize("Os"))) static SkyV skyLerpNear(const SkyV &a, const SkyV &b) {
     const int32_t t = (int32_t)(((int64_t)(s_splitNear - a.vz) << 12) / (b.vz - a.vz));
     SkyV m;
     m.x = (int16_t)(a.x + (((b.x - a.x) * t) >> 12));
@@ -694,7 +707,7 @@ static SkyV skyLerpNear(const SkyV &a, const SkyV &b) {
     skyProject(m);
     return m;
 }
-static int skyClipTri(const SkyV &a, const SkyV &b, const SkyV &c, uint32_t cmd, bool untextured,
+__attribute__((noinline, optimize("Os"))) static int skyClipTri(const SkyV &a, const SkyV &b, const SkyV &c, uint32_t cmd, bool untextured,
                       uint32_t pageHi, uint32_t clutHi) {
     const SkyV *in[3] = {&a, &b, &c};
     SkyV out[4];
@@ -703,14 +716,14 @@ static int skyClipTri(const SkyV &a, const SkyV &b, const SkyV &c, uint32_t cmd,
         const SkyV &p = *in[i], &q = *in[(i + 1) % 3];
         const bool pin = p.vz >= s_splitNear, qin = q.vz >= s_splitNear;
         if (pin) out[n++] = p;
-        if (pin != qin) out[n++] = skyLerpNear(p, q);
+        if (pin != qin) out[n++] = pin ? skyLerpNear(p, q) : skyLerpNear(q, p); /* the same point from both faces */
     }
     if (n < 3) return 0;
-    int d = skyTri(out[0], out[1], out[2], 3, cmd, untextured, pageHi, clutHi);
-    if (n == 4) d += skyTri(out[0], out[2], out[3], 3, cmd, untextured, pageHi, clutHi);
+    int d = skyTri(out[0], out[1], out[2], 7, cmd, untextured, pageHi, clutHi);
+    if (n == 4) d += skyTri(out[0], out[2], out[3], 7, cmd, untextured, pageHi, clutHi);
     return d;
 }
-static int skySplitFace(const uint8_t *verts, const uint8_t *fe, uint32_t cmd, bool untextured,
+__attribute__((noinline, optimize("Os"))) static int skySplitFace(const uint8_t *verts, const uint8_t *fe, uint32_t cmd, bool untextured,
                         uint32_t pageHi, uint32_t clutHi) {
     const SkyV a = skyVert(verts, fe[4]), b = skyVert(verts, fe[5]), c = skyVert(verts, fe[6]);
     int d = skyClipTri(a, b, c, cmd, untextured, pageHi, clutHi);

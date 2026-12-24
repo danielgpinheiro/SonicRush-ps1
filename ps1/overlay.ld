@@ -13,7 +13,7 @@
 __sru_overlay_slot = 0x801C0000;
 /* The shared region under it: the work arrays of the 2D stage renderer, or the 3D boss runtime (BOSSRT.OVL) in boss
  * acts, 3D cutscenes and Special Stages, which draw no 2D stage (platform/arena.cpp lowSlotBoss / lowSlotStage). */
-__sru_low_slot = __sru_overlay_slot - 44K;
+__sru_low_slot = __sru_overlay_slot - 46K;
 
 __heap_base = __bss_end;
 

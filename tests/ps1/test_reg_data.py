@@ -504,6 +504,38 @@ class Contents(unittest.TestCase):
             self.assertEqual(d[:4], b"DCA1", name)
             self.assertGreater(struct.unpack_from("<H", d, 12)[0], 0, name)
 
+    @reg(151, "thin dotted lines between the faces of a sky")
+    def test_REG_151_sky_corners(self):
+        # a corner of one face in the middle of another's edge: the two are rounded apart and the screen shows between them
+        seen = 0
+        for name in ("B1", "B3", "B6", "BF"):
+            p = pack(name)
+            for at in range(0, len(p["MDLH"]), 64):
+                h = struct.unpack_from("<I16sBx7H7I", p["MDLH"], at)
+                model_name = h[1].split(b"\0")[0].decode()
+                if "_sky" not in model_name:
+                    continue
+                seen += 1
+                edges, corners = set(), set()
+                for li in range(h[7]):
+                    _pi, fv, _nv, ff, nf = struct.unpack_from("<5H", p["MLIM"], (h[14] + li) * 16)
+                    for k in range(nf):
+                        n, *ids = struct.unpack_from("<B3x4B", p["MFAC"], (h[16] + ff + k) * 8)
+                        v = [struct.unpack_from("<3h", p["MVTX"], (h[15] + fv + i) * 12) for i in ids[:n]]
+                        ring = [v[0], v[1], v[3], v[2]] if n == 4 else v
+                        corners |= set(v)
+                        edges |= {(min(a, b), max(a, b)) for a, b in zip(ring, ring[1:] + ring[:1]) if a != b}
+                self.assertGreater(len(edges), 20, model_name)
+                for a, b in edges:
+                    d = [y - x for x, y in zip(a, b)]
+                    long2 = sum(x * x for x in d)
+                    for c in corners - {a, b}:
+                        t = sum((z - x) * y for x, y, z in zip(a, d, c)) / long2
+                        if 0.01 < t < 0.99:
+                            off = sum((z - x - t * y) ** 2 for x, y, z in zip(a, d, c))
+                            self.assertGreater(off, 1.0, f"{model_name}: the corner {c} is inside the edge {a}-{b}")
+        self.assertEqual(seen, 5)
+
     @reg(145, "the 3D objects of the zones have no texture")
     def test_REG_145_objects_have_texture_places(self):
         for z in range(1, 7):

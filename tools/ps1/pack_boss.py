@@ -612,13 +612,80 @@ def _cut_quad(v0: tuple, v1: tuple, v2: tuple, v3: tuple, sx: list[float], sy: l
             for j in range(len(sy) - 1) for i in range(len(sx) - 1)]
 
 
-def _subdivide_quad_grid(v0: tuple, v1: tuple, v2: tuple, v3: tuple, nx: int, ny: int) -> list[tuple]:
-    grid = [[_bilerp_quad(v0, v1, v2, v3, ix / nx, iy / ny) for ix in range(nx + 1)] for iy in range(ny + 1)]
+def _match_cuts(polys: list[tuple], scale: float, match: bool = True) -> list[tuple]:
+    """[(corners, kind, where edge 0-1 is cut, where edge 0-2 is cut)] -> the pieces of every face, [[(corners, kind)]].
+    Two faces that share an edge cut it at the same points: a corner of one inside the other's edge leaves a dotted line
+    of empty pixels between them (REG-151). A quad's opposite edges have the same cuts, so they go on through its row."""
+    def at(v):
+        return tuple(int(round(c * scale)) for c in v[:3]) + (v[8],)
+
+    def one(vs):
+        return len({v[8] for v in vs}) == 1
+
+    def side(a, b, cuts=None):
+        ka, kb = at(a), at(b)
+        turn = kb < ka
+        have = edges.setdefault((kb, ka) if turn else (ka, kb), set())
+        if cuts:
+            have |= {round(1 - c if turn else c, 6) for c in cuts if 0 < c < 1}
+        return {round(1 - c, 6) if turn else c for c in have}
+
+    if not match:
+        return [[(q, 4) for q in _cut_quad(*vs, sx, sy)] if len(sx) + len(sy) > 4 else [(vs, kind)] for vs, kind, sx, sy in polys]
+
+    edges: dict = {}
+    for vs, kind, sx, sy in polys:
+        if kind == 4 and one(vs):
+            side(vs[0], vs[1], sx), side(vs[2], vs[3], sx), side(vs[0], vs[2], sy), side(vs[1], vs[3], sy)
+    before = -1
+    while before != sum(map(len, edges.values())):
+        before = sum(map(len, edges.values()))
+        for vs, kind, _sx, _sy in polys:
+            if kind == 4 and one(vs):
+                a, b, c, d = vs
+                for e, g in (((a, b), (c, d)), ((a, c), (b, d))):
+                    if at(e[0]) != at(e[1]) and at(g[0]) != at(g[1]):
+                        side(*g, side(*e)), side(*e, side(*g))
     out = []
-    for iy in range(ny):
-        for ix in range(nx):
-            out.append((grid[iy][ix], grid[iy][ix + 1], grid[iy + 1][ix], grid[iy + 1][ix + 1]))
+    for vs, kind, _sx, _sy in polys:
+        if not one(vs):
+            out.append([(vs, kind)])
+        elif kind == 4:
+            a, b, c, d = vs
+            sx = sorted({0.0, 1.0} | side(a, b) | side(c, d))
+            sy = sorted({0.0, 1.0} | side(a, c) | side(b, d))
+            out.append([(q, 4) for q in _cut_quad(a, b, c, d, sx, sy)] if len(sx) + len(sy) > 4 else [(vs, 4)])
+        else:
+            # a triangle: the cuts of its edges become corners, joined to one of them
+            ring = []
+            for k in range(3):
+                p, q = vs[k], vs[(k + 1) % 3]
+                ring.append(p)
+                ring += [_bilerp_quad(p, q, p, q, t, 0.0) for t in sorted(side(p, q))]
+            if len(ring) > 3:   # from a point next to two cut edges, so that no piece is a line
+                pieces, todo = [], ring[:]
+                while len(todo) > 3:
+                    area = []
+                    for k in range(len(todo)):
+                        p, q, r = todo[k - 1], todo[k], todo[(k + 1) % len(todo)]
+                        u, w = [q[j] - p[j] for j in range(3)], [r[j] - p[j] for j in range(3)]
+                        x = (u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0])
+                        rest = [v for v in todo if v not in (p, q, r)]
+                        # the rest must not end up on one line
+                        flat = len(todo) == 4 and _tri_area(p, r, rest[0]) < 1e-9
+                        area.append((not flat and sum(c * c for c in x) > 1e-18, -sum((r[j] - p[j]) ** 2 for j in range(3)), k))
+                    k = max(area)[2]
+                    pieces.append(((todo[k - 1], todo[k], todo[(k + 1) % len(todo)]), 3))
+                    del todo[k]
+                out.append(pieces + [(tuple(todo), 3)])
+            else:
+                out.append([(vs, 3)])
     return out
+
+
+def _tri_area(p: tuple, q: tuple, r: tuple) -> float:
+    u, w = [q[j] - p[j] for j in range(3)], [r[j] - p[j] for j in range(3)]
+    return ((u[1] * w[2] - u[2] * w[1]) ** 2 + (u[2] * w[0] - u[0] * w[2]) ** 2 + (u[0] * w[1] - u[1] * w[0]) ** 2) ** 0.5
 
 
 def _cstr(b: bytes) -> str:
@@ -948,6 +1015,8 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         )
         subdiv_edge = (0.35 if is_heavy_sky else (0.20 if is_floor_base else (0.25 if is_sky else 0.30))) * max(max_dim, 1.0)
 
+        whole: list[tuple] = []     # every face of the model with its cuts
+        strips: list[tuple] = []    # how many of them each strip has, and what drawing it needs
         for strip_index, (first, count, _prim) in enumerate(model["strips"]):
             material, vis_node, vis_default = by_strip.get(strip_index, (0, 0xFFFF, 1))
             mat_ti, mflags = (0xFFFF, 0)
@@ -998,36 +1067,27 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
                 poly_verts = [(tuple(v if v[9] & 1 else v[:10] + (own,) for v in fvs), kind) for fvs, kind in poly_verts]
 
             # Expand multi-tile repeated quads and huge arena/sky quads into crisp PS1 sub-quads
-            expanded: list[tuple] = []
             for fvs, kind in poly_verts:
+                sx, sy = [0.0, 1.0], [0.0, 1.0]
                 if kind == 4 and len(set(v[8] for v in fvs)) == 1:
                     v0, v1, v2, v3 = fvs
-                    sx = _tile_cuts(v0, v1, v2, v3, rep_s, rep_t) if full and not moving else [0, 1]
-                    sy = _tile_cuts(v0, v2, v1, v3, rep_s, rep_t) if full and not moving else [0, 1]
-                    if len(sx) > 2 or len(sy) > 2:
-                        expanded += [(sq, 4) for sq in _cut_quad(v0, v1, v2, v3, sx, sy)]
-                        continue
-                    nx = ny = 1
-                    if is_arena_or_sky:
-                        ex = max(
-                            ((v1[0] - v0[0]) ** 2 + (v1[1] - v0[1]) ** 2 + (v1[2] - v0[2]) ** 2) ** 0.5,
-                            ((v3[0] - v2[0]) ** 2 + (v3[1] - v2[1]) ** 2 + (v3[2] - v2[2]) ** 2) ** 0.5,
-                        )
-                        ey = max(
-                            ((v2[0] - v0[0]) ** 2 + (v2[1] - v0[1]) ** 2 + (v2[2] - v0[2]) ** 2) ** 0.5,
-                            ((v3[0] - v1[0]) ** 2 + (v3[1] - v1[1]) ** 2 + (v3[2] - v1[2]) ** 2) ** 0.5,
-                        )
+                    if full and not moving:
+                        sx = _tile_cuts(v0, v1, v2, v3, rep_s, rep_t)
+                        sy = _tile_cuts(v0, v2, v1, v3, rep_s, rep_t)
+                    if is_arena_or_sky and len(sx) == len(sy) == 2:
+                        ex = max(math.dist(v0[:3], v1[:3]), math.dist(v2[:3], v3[:3]))
+                        ey = max(math.dist(v0[:3], v2[:3]), math.dist(v1[:3], v3[:3]))
                         max_div = 3 if ((is_sky and not is_heavy_sky) or is_floor_base) else 2
-                        if ex > subdiv_edge:
-                            nx = min(max_div, int(ex / subdiv_edge) + 1)
-                        if ey > subdiv_edge:
-                            ny = min(max_div, int(ey / subdiv_edge) + 1)
-                    if nx > 1 or ny > 1:
-                        for sq in _subdivide_quad_grid(v0, v1, v2, v3, nx, ny):
-                            expanded.append((sq, 4))
-                        continue
-                expanded.append((fvs, kind))
+                        nx = min(max_div, int(ex / subdiv_edge) + 1) if ex > subdiv_edge else 1
+                        ny = min(max_div, int(ey / subdiv_edge) + 1) if ey > subdiv_edge else 1
+                        sx, sy = [k / nx for k in range(nx + 1)], [k / ny for k in range(ny + 1)]
+                whole.append((fvs, kind, sx, sy))
+            strips.append((len(poly_verts), material, vis_node, vis_default, painted, moving, mat_ti, rep_s, rep_t, flp_s, flp_t, tx, ty, tw, th))
 
+        # boss 5's arena keeps its own cuts: 380 more faces would close 24 of its 85 open corners, the others are the game's
+        cut = iter(_match_cuts(whole, scale, "bs5_base" not in fname))
+        for nfaces, material, vis_node, vis_default, painted, moving, mat_ti, rep_s, rep_t, flp_s, flp_t, tx, ty, tw, th in strips:
+            expanded = [piece for _ in range(nfaces) for piece in next(cut)]
             for fvs, kind in expanded:
                 palette = fvs[0][8]
                 key = (palette, material, vis_node, vis_default, painted)
