@@ -247,7 +247,7 @@ static const int8_t s_sin[64] = {
     -40, -39, -38, -36, -34, -32, -30, -27, -24, -21, -18, -15, -12, -9, -6, -3,
 };
 
-static void buildTintPalette(const StagePack &pack) {
+__attribute__((optimize("Os"))) static void buildTintPalette(const StagePack &pack) {
     const StageSection *pl = stageSection(pack, "BGPL");
     if (!pl || pl->size < 512) return;
     uint16_t tint[256];
@@ -275,6 +275,63 @@ static void animateNeon(const StagePack &pack, unsigned frame) {
         s_bgRgb24[0][i] = ps1Bgr555ToRgb24(bank[i]);
     }
     sr::gpuUploadVram(bank, {.pos = {{.x = 0, .y = 497}}, .size = {{.w = 16, .h = 1}}});
+}
+
+struct BgOut {
+    ChainSpan &bg;
+    uint32_t *p, *pEnd;
+    bool room(unsigned need) {
+        if (p + need <= pEnd) return true;
+        sr::chainSpanEnd(bg, (unsigned)(p - bg.data));
+        bg = sr::chainSpanBegin(240, kBgZ);
+        if (!bg.frag) return false;
+        p = bg.data;
+        pEnd = p + 240;
+        return true;
+    }
+};
+
+/* One textured quad of the backdrop: screen x0..x1, y0..y1 shows nu x nv texels at u, v of the page, mirrored by the map
+ * entry's bits 0x400 / 0x800. A mirrored axis runs from its last texel to one before its first (GPU far-edge rule). */
+static inline bool bgQuadPut(BgOut &o, int x0, int x1, int y0, int y1, unsigned u, unsigned nu, unsigned v, unsigned nv,
+                             unsigned e, uint32_t clut) {
+    if (!o.room(9)) return false;
+    uint32_t u0 = u, u1 = u + nu, v0 = v, v1 = v + nv;
+    if (e & 0x400u) { u0 = u1 - 1u; u1 = u ? u - 1u : 0u; }
+    if (e & 0x800u) { v0 = v1 - 1u; v1 = v ? v - 1u : 0u; }
+    if (u1 > 255u) u1 = 255u;
+    if (v1 > 255u) v1 = 255u;
+    uint32_t *p = o.p;
+    const uint32_t xl = (uint32_t)x0 & 0xffffu, xr = (uint32_t)x1 & 0xffffu, yt = (uint32_t)y0 << 16, yb = (uint32_t)y1 << 16;
+    v0 <<= 8;
+    v1 <<= 8;
+    p[0] = 0x2C808080u;
+    p[1] = yt | xl; p[2] = clut | v0 | u0;
+    p[3] = yt | xr; p[4] = (kBgPageAttr << 16) | v0 | u1;
+    p[5] = yb | xl; p[6] = v1 | u0;
+    p[7] = yb | xr; p[8] = v1 | u1;
+    o.p = p + 9;
+    return true;
+}
+
+/* A corner has 8-bit places, so a far edge at 256 would read 0 (REG-133): the last texel then gets a quad of its own. */
+__attribute__((noinline, optimize("Os"))) static bool bgQuadEdge(BgOut &o, int x0, int x1, int y0, int y1, unsigned u, unsigned nu,
+                                                                unsigned v, unsigned nv, unsigned e, uint32_t clut) {
+    const bool cutU = !(e & 0x400u) && u + nu == 256u, cutV = !(e & 0x800u) && v + nv == 256u && nv > 1u;
+    const int xm = cutU ? x1 - (x1 - x0) / (int)nu : x1, ym = cutV ? y1 - (y1 - y0) / (int)nv : y1;
+    for (int j = 0; j < (cutV ? 2 : 1); j++) {
+        const int ya = j ? ym : y0, yb = j ? y1 : ym;
+        const unsigned va = j ? 255u : v, n = j ? 1u : cutV ? nv - 1u : nv;
+        if (!bgQuadPut(o, x0, xm, ya, yb, u, cutU ? nu - 1u : nu, va, n, e, clut)) return false;
+        if (cutU && !bgQuadPut(o, xm, x1, ya, yb, 255u, 1u, va, n, e, clut)) return false;
+    }
+    return true;
+}
+
+static inline bool bgQuad(BgOut &o, int x0, int x1, int y0, int y1, unsigned u, unsigned nu, unsigned v, unsigned nv, unsigned e,
+                          uint32_t clut) {
+    if (u + nu == 256u || v + nv == 256u) return bgQuadEdge(o, x0, x1, y0, y1, u, nu, v, nv, e, clut);
+    return bgQuadPut(o, x0, x1, y0, y1, u, nu, v, nv, e, clut);
 }
 
 /* Emit one horizontal BG1 tile slice covering screen rows [sy0, sy0 + stripH) from tilemap row ty,
@@ -317,9 +374,9 @@ static void emitBgTileStrip(ChainSpan &bg, unsigned &bgUsed, const uint8_t *entr
     uint32_t lo = colOccLo, hi = colOccHi;
     unsigned tx = (unsigned)baseTx & bwMask;
     uint32_t *p = bg.data + bgUsed, *pEnd = bg.data + 240;
-    const uint32_t yTop = (uint32_t)sy0 << 16, yEnd = (uint32_t)(sy0 + stripH) << 16;
+    const uint32_t yTop = (uint32_t)sy0 << 16;
     const uint32_t clut0 = clutBase << 16, hWord = (uint32_t)stripH << 16;
-    const unsigned vIn = (unsigned)vSub, vOut = (unsigned)(vSub + stripH);
+    const unsigned vIn = (unsigned)vSub;
     const uint32_t *rgbPal = s_bgRgb24[clutBase == kBgTintClut ? 1 : 0];
     auto room = [&](unsigned need) {
         if (p + need <= pEnd) return true;
@@ -381,26 +438,13 @@ static void emitBgTileStrip(ChainSpan &bg, unsigned &bgUsed, const uint8_t *entr
                     }
                 }
             } else {
-                if (!room(9)) return;
-                const uint32_t u = (c & 31u) << 3, v = (c >> 5) << 3;
-                /* mirrored axes run from their last texel to one before their first (GPU far-edge rule) */
-                uint32_t u0 = u, u1 = u + 8u, v0 = v + vIn, v1 = v + vOut;
-                if (e & 0x400u) { u0 = u + 7u; u1 = u ? u - 1u : u; }
-                if (e & 0x800u) {
-                    const uint32_t vLo = v + 8u - vOut; /* the strip's first source row when flipped */
-                    v0 = v + 7u - vIn;
-                    v1 = vLo ? vLo - 1u : vLo;
-                }
-                const uint32_t xl = (uint32_t)sx & 0xffffu, xr = (uint32_t)(sx + 8) & 0xffffu;
-                u1 &= 0xffu;
-                v0 = (v0 & 0xffu) << 8;
-                v1 = (v1 & 0xffu) << 8;
-                p[0] = 0x2C808080u;
-                p[1] = yTop | xl; p[2] = clut0 + ((e >> 12) << 16) + (v0 | u0);
-                p[3] = yTop | xr; p[4] = (kBgPageAttr << 16) | v0 | u1;
-                p[5] = yEnd | xl; p[6] = v1 | u0;
-                p[7] = yEnd | xr; p[8] = v1 | u1;
-                p += 9;
+                /* one mirrored tile; upside down, the strip's first line is the tile's row 7 - vSub */
+                BgOut o{bg, p, pEnd};
+                const unsigned v = ((c >> 5) << 3) + (unsigned)((e & 0x800u) ? 8 - vSub - stripH : vSub);
+                if (!bgQuad(o, sx, sx + 8, sy0, sy0 + stripH, (c & 31u) << 3, 8u, v, (unsigned)stripH, e,
+                            clut0 + ((e >> 12) << 16))) return;
+                p = o.p;
+                pEnd = o.pEnd;
             }
         }
         sx += (int)step << 3;
@@ -414,6 +458,50 @@ static void emitBgTileStrip(ChainSpan &bg, unsigned &bgUsed, const uint8_t *entr
         }
     }
     bgUsed = (unsigned)(p - bg.data);
+}
+
+/* A strip of the fixed sky, stretched: columns of 8 texels are 10 pixels wide, srcH rows of tilemap row ty from its row
+ * vSub fill sy0..sy1. */
+__attribute__((noinline, optimize("Os"))) static void emitBgSkyStrip(ChainSpan &bg, unsigned &bgUsed, const uint8_t *entries,
+                                                                    unsigned bw, bool runs, int sy0, int sy1, int ty, int vSub,
+                                                                    int srcH, const uint32_t occLo[30], const uint32_t occHi[30]) {
+    uint32_t lo = 0xFFFFFFFFu, hi = 0xFFu;
+    for (int r = sy0 >> 3; r <= (sy1 - 1) >> 3; r++) {
+        lo &= occLo[r];
+        hi &= occHi[r];
+    }
+    const auto hidden = [&](unsigned c) { /* column c: pixels 10c .. 10c + 9 */
+        for (unsigned a = (c * 10u) >> 3; a <= (c * 10u + 9u) >> 3; a++)
+            if (!((a < 32u ? lo >> a : hi >> (a - 32u)) & 1u)) return false;
+        return true;
+    };
+    const uint16_t *rowEnt = reinterpret_cast<const uint16_t *>(entries) + (unsigned)ty * bw;
+    const uint8_t *rowRun = s_bgRun + (unsigned)ty * bw;
+    BgOut o{bg, bg.data + bgUsed, bg.data + 240};
+    for (unsigned tx = 0, n; tx < 32u; tx += n) {
+        const unsigned e = rowEnt[tx], c = e & 0x3FFu;
+        n = runs ? rowRun[tx] & 0x7Fu : 1u;
+        if (n > 32u - tx) n = 32u - tx;
+        if (hidden(tx)) { n = 1; continue; }
+        if (c == 0) continue;
+        unsigned w = n;
+        while (w > 1u && hidden(tx + w - 1u)) w--;
+        const uint32_t pal = e >> 12;
+        const int x0 = (int)tx * 10, x1 = x0 + (int)w * 10;
+        if (s_bgCharSolid[c] & 0x80u) {
+            const unsigned sIdx = s_bgCharSolid[c] & 0x0Fu;
+            if (!sIdx) continue;
+            if (!o.room(3)) return;
+            o.p[0] = 0x60000000u | s_bgRgb24[0][(pal << 4) | sIdx];
+            o.p[1] = ((uint32_t)sy0 << 16) | (uint32_t)x0;
+            o.p[2] = ((uint32_t)(sy1 - sy0) << 16) | (uint32_t)(x1 - x0);
+            o.p += 3;
+            continue;
+        }
+        const unsigned v = ((c >> 5) << 3) + (unsigned)((e & 0x800u) ? 8 - vSub - srcH : vSub);
+        if (!bgQuad(o, x0, x1, sy0, sy1, (c & 31u) << 3, w << 3, v, (unsigned)srcH, e, (kBgClut + pal) << 16)) return;
+    }
+    bgUsed = (unsigned)(o.p - bg.data);
 }
 
 /* BG1: 8x8 4bpp tiles with exact 1:1 Dreamcast zonefx_lines() per-band / wave scroll & dual CLUTs. */
@@ -478,70 +566,76 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
         const ZfxLine *zl = zonefx_lines();
         const bool waterOn = (pack.zone == 1) && (g_obj_camera[0].flags & 0x1000000u) &&
                              !(g_obj_camera[0].flags & 0x2000000u);
-        int waterScreenY = kScreenH;
+        int waterY = kScreenH;
         if (waterOn) {
-            waterScreenY = (int)g_obj_camera[0].water - camY;
-            if (waterScreenY < 0) waterScreenY = 0;
-            else if (waterScreenY > kScreenH) waterScreenY = kScreenH;
+            waterY = (int)g_obj_camera[0].water - camY;
+            if (waterY < 0) waterY = 0;
+            else if (waterY > kScreenH) waterY = kScreenH;
+        }
+        int sy = 0;
+        /* The fixed sky of zones 2, 5 and 7 is one picture as wide as the DS screen: 256 pixels, with an edge there when it
+         * repeats (REG-038). As the Dreamcast version (g_bg_zoom, engine/level.c) it is stretched by 5/4. What scrolls
+         * below it was made to repeat. */
+        if (bw == 32u && zonefx_sky_rows() > 0) {
+            int end = zonefx_sky_rows() >= 192 ? kScreenH : zonefx_sky_rows() - row0;
+            if (end > kScreenH) end = kScreenH;
+            const int t0 = (int)zl[0].y + (row0 < 0 ? 0 : row0 + 11);
+            for (int r = 0, h; sy < end; r += h) {
+                const int t = (t0 + r) & (int)(bgH - 1u);
+                h = 8 - (t & 7);
+                int y1 = ((r + h) * 5) >> 2;
+                if (y1 > end) {
+                    y1 = end;
+                    h = ((end - sy) * 4 + 4) / 5;
+                }
+                emitBgSkyStrip(bg, bgUsed, entries, bw, tiles <= kBgCacheMax, sy, y1, t >> 3, t & 7, h, occLo, occHi);
+                if (!bg.frag) return;
+                sy = y1;
+            }
         }
 
-        /* Group consecutive screen rows into vertical bands sharing (x, y, water-bank).
-         * Wave zones (Water Palace underwater wave, Mirage Road heat haze) quantize to 8-px strips
-         * aligned to tile rows so BG1 stays locked at 60 fps (~30 strips total, zero sub-tile splits). */
         /* The view is 24 rows taller than the DS screen on each side and the backdrop's y starts at 0: rows above its top
          * wrapped to the bottom of the map (RV-89: a dark green band over Leaf Storm). Zones 1 and 4 (y 0..48, a picture
          * 512 rows tall) scroll half as far, which stays inside it; zone 6 (y 48, clouds end at row 240) sits at the
          * top; elsewhere a row above the top repeats the first 8 rows (sky). */
         const bool halfY = row0 < 0 && (pack.zone == 0 || pack.zone == 3 || (pack.zone == 8 && pack.act == 0));
         const bool topY = row0 < 0 && pack.zone == 5;
-        const auto lineY = [&](int c) {
-            const int y = (int)zl[c].y;
-            return halfY ? (y >> 1) - row0 : topY ? -row0 : y;
+        const auto line = [&](int r) -> const ZfxLine & {
+            const int d = r + row0;
+            return zl[d < 0 ? 0 : d > 191 ? 191 : d];
         };
-        const auto texRow = [&](int t) { return t < 0 ? t & 7 : t & (int)(bgH - 1u); };
+        /* Water Palace under water, Mirage Road's haze: every line has its own scroll. Strips of up to 8 lines, in step with
+         * the tile rows, take the scroll of their middle line. */
         const bool hasWave = (pack.zone == 1 || pack.zone == 2 || (pack.zone == 7 && pack.act == 1));
-        int sy = 0;
-        while (sy < kScreenH) {
-            const int d0 = sy + row0;
-            const int c0 = d0 < 0 ? 0 : (d0 > 191 ? 191 : d0);
-            const int x0 = (int)(zl[c0].x & (bgW - 1u));
-            const int y0 = lineY(c0);
-            const bool w0 = (sy >= waterScreenY);
-            int syEnd = sy + 1;
-            bool isWaveBand = false;
-            while (syEnd < kScreenH) {
-                const int dn = syEnd + row0;
-                const int cn = dn < 0 ? 0 : (dn > 191 ? 191 : dn);
-                if ((syEnd >= waterScreenY) != w0) break;
-                const int xn = (int)(zl[cn].x & (bgW - 1u));
-                const int yn = lineY(cn);
-                if (xn != x0 || yn != y0) {
-                    if (hasWave && (syEnd - sy) < 8) { isWaveBand = true; syEnd++; continue; }
-                    break;
-                }
-                syEnd++;
+        for (int end; sy < kScreenH; sy = end) {
+            const bool under = sy >= waterY;
+            const int stop = under ? kScreenH : waterY;
+            const ZfxLine a = line(sy);
+            const auto lineY = [&](int r) {
+                const int y = (int)line(r).y;
+                return (halfY ? (y >> 1) - row0 : topY ? -row0 : y) + row0;
+            };
+            end = sy + 1;
+            while (end < stop && line(end).x == a.x && line(end).y == a.y) end++;
+            int from = sy, dy = lineY(sy);
+            if (hasWave && end - sy < 8 && end < stop) {
+                /* the wave moves up and down by 2 rows at the most: that much, a strip stays on its tile row */
+                const int off = (dy + sy) & 7;
+                if (off <= 2) dy -= off;
+                else if (off >= 6) dy += 8 - off;
+                end = sy + (off <= 2 || off >= 6 ? 8 : 8 - off);
+                if (end > stop) end = stop;
+                from = (sy + end) >> 1;
             }
-            const uint32_t clutBase = w0 ? kBgTintClut : kBgClut;
-            if (isWaveBand) {
-                /* Single 8-px strip from nearest tile row (no vertical split inside wave). */
-                const int texY = texRow(y0 + sy + row0);
-                const int h = (syEnd - sy) > 8 ? 8 : (syEnd - sy);
-                emitBgTileStrip(bg, bgUsed, entries, bw, tiles, sy, h, texY >> 3, 0, x0, clutBase, occLo, occHi);
+            const int x0 = (int)(line(from).x & (bgW - 1u));
+            for (int q = sy, h; q < end; q += h) { /* cut at the tile rows */
+                int t = dy + q;
+                t = t < 0 ? t & 7 : t & (int)(bgH - 1u);
+                h = 8 - (t & 7);
+                if (q + h > end) h = end - q;
+                emitBgTileStrip(bg, bgUsed, entries, bw, tiles, q, h, t >> 3, t & 7, x0, under ? kBgTintClut : kBgClut, occLo, occHi);
                 if (!bg.frag) return;
-            } else {
-                int curY = sy;
-                while (curY < syEnd) {
-                    const int texY = texRow(y0 + curY + row0);
-                    const int ty = texY >> 3;
-                    const int vSub = texY & 7;
-                    int h = 8 - vSub;
-                    if (curY + h > syEnd) h = syEnd - curY;
-                    emitBgTileStrip(bg, bgUsed, entries, bw, tiles, curY, h, ty, vSub, x0, clutBase, occLo, occHi);
-                    if (!bg.frag) return;
-                    curY += h;
-                }
             }
-            sy = syEnd;
         }
         sr::chainSpanEnd(bg, bgUsed);
         g_srBenchBgWords = bgUsed;
@@ -855,7 +949,6 @@ static void texSetSlot(unsigned slot, unsigned id) {
 /* Slots lent to the UI (stageLendUiPage): never allocated while lent. */
 static uint32_t s_lentMask;
 
-extern uint32_t g_srBlockMisses;
 static unsigned texAlloc(unsigned id, uint32_t pinMask) {
     for (unsigned i = 0; i < kVramSlots; i++)
         if (!s_texKey[i] && !(s_lentMask & (1u << i))) { texSetSlot(i, id); return i; }
@@ -867,17 +960,21 @@ static unsigned texAlloc(unsigned id, uint32_t pinMask) {
             return i;
         }
     }
-    /* every slot pinned this frame: take any slot that is not lent */
-    g_srBlockMisses++;
-    for (unsigned tries = 0; tries < kVramSlots; tries++) {
-        const unsigned i = s_texNext++ & (kVramSlots - 1);
-        if (!(s_lentMask & (1u << i))) {
-            texSetSlot(i, id);
-            return i;
-        }
-    }
-    return 0;
+    return kVramSlots; /* every slot is in use this frame: texShare */
 }
+
+/* The part of a cell the screen shows, in its pixels: a block at the left edge shows its right side only. */
+struct TexNeed {
+    int8_t u0, v0, u1, v1;
+    void add(const TexNeed &o) {
+        if (o.u0 < u0) u0 = o.u0;
+        if (o.v0 < v0) v0 = o.v0;
+        if (o.u1 > u1) u1 = o.u1;
+        if (o.v1 > v1) v1 = o.v1;
+    }
+};
+static TexNeed s_texNeed[kVramSlots];   /* of the block in each pinned cell, this frame */
+static uint16_t s_texGuest[kVramSlots]; /* id + 1 of the second block in a cell, this frame only */
 
 /* The title card and the results cover the stage: they borrow the block-cache cells of x 768..831, y 0..255
  * (slots 0,1,4,5,8,9,12,13 = one 4bpp texture page at (768,0)) for their background art (ps1_spr.cpp). */
@@ -898,7 +995,7 @@ void stageLendUiPage(bool lend) {
 }
 
 /* Compose the block directly into s_texWords using 32-bit word ops (little-endian PS1: 4 pixels/word). */
-static bool texUploadBlock(const StagePack &pack, unsigned id, unsigned slot) {
+static bool texUploadBlock(const StagePack &pack, unsigned id, unsigned slot, const TexNeed &part = {0, 0, 64, 64}) {
     const StageSection *blk = stageSection(pack, "BLKS");
     const StageSection *chr = stageSection(pack, "CHR0");
     if (!blk || !chr || chr->size < 65536 || id * 128u + 128u > blk->size) return false;
@@ -934,15 +1031,65 @@ static bool texUploadBlock(const StagePack &pack, unsigned id, unsigned slot) {
     const unsigned page = slot >> 4, cell = slot & 15;
     const int x = (int)kVramPageX + (int)(cell & 3) * 32;
     const int y = (int)page * 256 + (int)(cell >> 2) * 64;
+    const unsigned w = (unsigned)(part.u1 - part.u0) >> 1, h = (unsigned)(part.v1 - part.v0);
+    if (w < 32u) /* the part's rows, one after the other */
+        for (unsigned r = 0; r < h; r++)
+            for (unsigned i = 0; i < w; i++) s_texWords[r * w + i] = s_texWords[((unsigned)part.v0 + r) * 32u + ((unsigned)part.u0 >> 1) + i];
+    else if (part.v0)
+        for (unsigned i = 0; i < h * 32u; i++) s_texWords[i] = s_texWords[(unsigned)part.v0 * 32u + i];
     sr::chainWait();
     sr::gpuUploadVram(s_texWords,
-                           {.pos = {{.x = (int16_t)x, .y = (int16_t)y}},
-                            .size = {{.w = 32, .h = 64}}});
+                           {.pos = {{.x = (int16_t)(x + (part.u0 >> 1)), .y = (int16_t)(y + part.v0)}},
+                            .size = {{.w = (int16_t)w, .h = (int16_t)h}}});
     SR_DBG(sr_dbgVramMark(x, y, 32, 64));
     return true;
 }
 
-uint32_t g_srBlockMisses; /* blocks drawn from an evicted cache cell (more blocks on screen than cells) */
+uint32_t g_srBlockMisses; /* blocks not drawn: more on screen than cells, and no cell to share */
+
+/* More blocks on screen than cells (36 at the most, in 4 places of the game; 24 cells are left under the title card): a
+ * block takes the part of another one's cell that the screen does not show. What the screen cuts off at the left edge is
+ * what it shows at the right one, so the blocks of the two edges go together. */
+__attribute__((noinline, optimize("Os"))) static bool texGuestIn(const StagePack &pack, unsigned id, TexNeed n) {
+    n.u0 = (int8_t)((n.u0 + 3) & ~3);
+    n.u1 = (int8_t)(n.u1 & ~3);
+    if (n.u0 >= n.u1) return true; /* 1 to 3 pixels at the edge of the screen */
+    for (unsigned i = 0; i < kVramSlots && g_srViewH == 240; i++) { /* a second view may need the other part */
+        const TexNeed &o = s_texNeed[i];
+        if ((s_lentMask & (1u << i)) || s_texGuest[i] || o.u1 <= o.u0) continue;
+        if (n.u0 < o.u1 && o.u0 < n.u1 && n.v0 < o.v1 && o.v0 < n.v1) continue;
+        if (!texUploadBlock(pack, id, i, n)) return false;
+        s_texGuest[i] = (uint16_t)(id + 1);
+        s_blockSlot[id] = (uint8_t)i;
+        return true;
+    }
+    return false;
+}
+
+/* A block that no cell has room for: another one becomes a guest and leaves its cell. */
+__attribute__((noinline, optimize("Os"))) static void texShare(const StagePack &pack, unsigned id, const TexNeed &n) {
+    if (texGuestIn(pack, id, n)) return;
+    for (unsigned i = 0; i < kVramSlots; i++) {
+        const unsigned key = s_texKey[i];
+        if ((s_lentMask & (1u << i)) || s_texGuest[i] || !key || key > 2048u || !texGuestIn(pack, key - 1u, s_texNeed[i])) continue;
+        s_texKey[i] = 0; /* its block has another cell now */
+        texSetSlot(i, id);
+        s_texNeed[i] = n;
+        texUploadBlock(pack, id, i);
+        return;
+    }
+    g_srBlockMisses++;
+}
+
+static void texFrameBegin() {
+    for (unsigned i = 0; i < kVramSlots; i++) {
+        s_texNeed[i] = {64, 64, 0, 0};
+        if (!s_texGuest[i]) continue; /* a shared cell holds no whole block */
+        s_blockSlot[s_texGuest[i] - 1] = 0xFFu;
+        if (s_texKey[i] && s_texKey[i] <= 2048u) s_blockSlot[s_texKey[i] - 1] = 0xFFu;
+        s_texGuest[i] = s_texKey[i] = 0;
+    }
+}
 
 void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool second) {
     const int kScreenH = g_srViewH;
@@ -956,7 +1103,9 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool s
     const unsigned laH = (la && la->data && la->size >= 4) ? le16(la->data + 2) : 0u;
     const bool laValid = (laW && laH && la->size >= 4 + laW * laH * 2);
     unsigned ids[64];
+    TexNeed need[64];
     unsigned nids = 0;
+    if (!second) texFrameBegin();
     uint32_t occLo[30] = {};
     uint32_t occHi[30] = {};
     const int bx0 = camX >> 6, bx1 = (camX + kScreenW - 1) >> 6;
@@ -977,6 +1126,9 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool s
                 }
                 const int baseX = bx * 64 - camX, baseY = by * 64 - camY;
                 if (baseX >= kScreenW || baseY >= kScreenH || baseX + 64 <= 0 || baseY + 64 <= 0) continue;
+                TexNeed see = {(int8_t)(baseX < 0 ? -baseX : 0), (int8_t)(baseY < 0 ? -baseY : 0),
+                               (int8_t)(baseX + 64 > kScreenW ? kScreenW - baseX : 64),
+                               (int8_t)(baseY + 64 > kScreenH ? kScreenH - baseY : 64)};
                 if (id < 2048u) {
                     const uint16_t box = s_blockBox[id];
                     if (!box) continue;
@@ -1012,8 +1164,8 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool s
                     }
                 }
                 bool known = false;
-                for (unsigned k = 0; k < nids; k++) if (ids[k] == id) { known = true; break; }
-                if (!known && nids < 64) ids[nids++] = id;
+                for (unsigned k = 0; k < nids; k++) if (ids[k] == id) { known = true; need[k].add(see); break; }
+                if (!known && nids < 64) { need[nids] = see; ids[nids++] = id; }
             }
         }
     }
@@ -1022,13 +1174,21 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool s
     if (!second) pinMask = 0;
     for (unsigned k = 0; k < nids; k++) {
         const unsigned sl = texFind(ids[k]);
-        if (sl < kVramSlots) pinMask |= (1u << sl);
+        if (sl < kVramSlots) {
+            pinMask |= (1u << sl);
+            if (s_texGuest[sl] != ids[k] + 1u) s_texNeed[sl].add(need[k]);
+        }
     }
     unsigned uploaded = 0;
     for (unsigned k = 0; k < nids; k++) {
         if (texFind(ids[k]) != kVramSlots) continue;
         const unsigned slot = texAlloc(ids[k], pinMask);
+        if (slot == kVramSlots) {
+            if (ids[k] < 2048u) texShare(pack, ids[k], need[k]);
+            continue;
+        }
         pinMask |= (1u << slot);
+        s_texNeed[slot] = need[k];
         if (!texUploadBlock(pack, ids[k], slot)) {
             if (ids[k] < 2048u) s_blockSlot[ids[k]] = 0xFFu;
             s_texKey[slot] = 0;
@@ -1050,6 +1210,7 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool s
                     const unsigned id = layerId(*map, w, h, bx, by);
                     if (!id || texFind(id) != kVramSlots) continue;
                     const unsigned slot = texAlloc(id, pinMask);
+                    if (slot == kVramSlots) { uploaded++; break; }
                     pinMask |= (1u << slot);
                     if (!texUploadBlock(pack, id, slot)) {
                         if (id < 2048u) s_blockSlot[id] = 0xFFu;

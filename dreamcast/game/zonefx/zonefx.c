@@ -707,6 +707,9 @@ void zonefx_view_load(const void *src) {
 }
 void zonefx_set_view_only(int on) { s_view_only = on != 0; }
 
+#if defined(SRUSH_PS1)
+int zonefx_sky_rows(void) { return s_bg_kind == BG_Z2 || s_bg_kind == BG_Z5 || s_bg_kind == BG_Z7 ? s_n0 : 0; }
+#endif
 const ZfxLine *zonefx_lines(void) { return s_lines; }
 int zonefx_water_row(void) {
     return s_fx_kind == 2 ? (s_water_row < 0 ? 0 : s_water_row > 192 ? 192 : s_water_row) : 192;

@@ -19,6 +19,14 @@ SECTIONS {
         .testovl {
             __sru_testovl_start = .;
             KEEP(*(.testovl))
+            /* The texts of the SDK's assertions (function names with their arguments, 8 KiB) are there while the program
+             * starts and gone afterwards: a crash later still stops with its registers, without the sentence. */
+            *libpsyqo.a:cdrom-device*.o(.rodata*.str*)
+            *libpsyqo.a:gpu.o(.rodata*.str*)
+            *libpsyqo.a:spu.o(.rodata*.str*)
+            *libpsyqo.a:kernel.o(.rodata*.str*)
+            *libpsyqo.a:font.o(.rodata*.str*)
+            *libpsyqo.a:iso9660-parser.o(.rodata*.str*)
             . = ALIGN(4);
             __sru_testovl_end = .;
         }

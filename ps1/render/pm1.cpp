@@ -232,7 +232,7 @@ inline uint32_t isqrt32(uint32_t n) {
 }
 
 /* Build s_palette from s_world (with optional row-vector root rotation R_root[9] in Q12). */
-void buildPalette(const int32_t *rootRot) {
+__attribute__((optimize("Os"))) void buildPalette(const int32_t *rootRot) {
     const Section *pal = sec("MPAL");
     const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
     for (unsigned p = 0; p < s_h.np && p < 64; p++) {

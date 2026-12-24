@@ -57,6 +57,9 @@ void zonefx_draw_tr(void);
 void zonefx_commit_palettes(void);
 
 /* state for tests / other modules */
+#if defined(SRUSH_PS1)
+int zonefx_sky_rows(void);               /* zones 2, 5 and 7: the window rows of the fixed sky, else 0 */
+#endif
 const ZfxLine *zonefx_lines(void);       /* the 192 window rows of the BG */
 int  zonefx_bldy_level(void);            /* current EVY (0..16) */
 int  zonefx_water_row(void);             /* first tinted row of the window (192 = none) */

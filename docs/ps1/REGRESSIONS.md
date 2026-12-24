@@ -26,15 +26,15 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 |---|---|---|---|---|---|
 | Memory: heap, arenas, overlay slot | 16 | 10 | 4 | 2 | 0 |
 | Video memory, texture edges, colours | 14 | 10 | 3 | 1 | 0 |
-| Drawing list, GPU and its DMA | 9 | 4 | 2 | 3 | 0 |
-| 2D stages, sprites, HUD and effects | 29 | 16 | 3 | 8 | 2 |
+| Drawing list, GPU and its DMA | 9 | 5 | 2 | 2 | 0 |
+| 2D stages, sprites, HUD and effects | 29 | 21 | 3 | 4 | 1 |
 | 3D models and animation | 28 | 20 | 4 | 4 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
 | Audio | 13 | 9 | 1 | 2 | 1 |
 | Game flow and logic | 16 | 12 | 0 | 3 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **145** | 90 | 20 | 30 | 5 |
+| **All** | **145** | 96 | 20 | 25 | 4 |
 
 How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
 9 only by hand (`docs/ps1/regression-manual.md`), 3 not at all (the reason is in the entry).
@@ -93,14 +93,14 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-033 | Test hung while loading video memory | GPUSTAT bit 26 is no wait inside an upload | `58099a67` | p04 report | DS only | fixed | high | L1: `test_REG_033_no_command_ready_wait_while_loading`; proven |
 | REG-034 | Sprites drawn with the wrong page | The ordering table is last in, first out; the page word was its own piece | `d581ecb7` (`bac.cpp`) | p05 report | PX | fixed | high | L4: `test_REG_034_texture_pages`; proven |
 | REG-035 | Monitors without their icon | Two sprite orders shared one ordering-table bucket | `13981712` (`ps1/render/ps1_spr.cpp`) | user 2026-12-02; AG | DS | fixed | high | L3: `test_REG_035_sprite_orders`; proven |
-| REG-036 | Holes when two dense layers need more than 32 blocks | The block cache is too small and each miss stalls | — | RV-29 | code review | open | medium | L4: `test_REG_036_block_cache`; proven |
+| REG-036 | Holes when two dense layers need more than 32 blocks | 32 cells; views need up to 36 blocks (4 places of all acts), and 24 cells are left under the title card. A block without a cell threw out one that was in use | `ps1/render/stage.cpp` `texShare` (the blocks cut off by opposite edges of the screen share a cell) | RV-29 | counted over every view of the packs, 2026-12-24 | fixed | high | L3: `test_REG_036_shared_cells`; proven. L4: `test_REG_036_block_cache`; proven |
 
 ### 2D stages, sprites, HUD and effects
 
 | ID | Symptom | Root cause | Fix | Evidence | Environment | Status | Confidence | Check |
 |---|---|---|---|---|---|---|---|---|
 | REG-037 | A green band at the top of act 1 | The view is 240 lines, the DS's 192; the extra rows wrapped to the bottom of the backdrop | `4d5b4db2` (`ps1/render/stage.cpp` `drawBg`) | RV-89; user 2026-12-22 (R5) | DS, PX | fixed | high | L3: `test_REG_037_backdrop_rows`; proven |
-| REG-038 | A seam at x = 256 in the backdrops of zones 2 and 7, a weak one in zone 5 | The backdrop is 256 wide, the screen 320 | — | RV-81 | DS | open | high | L3: `test_REG_038_no_seam_in_the_other_zones`; proven. L3: `test_REG_038_seam`, known failure |
+| REG-038 | A seam at x = 256 in the backdrops of zones 2 and 7, a weak one in zone 5 | The sky of these zones is 256 wide, the screen 320; the Dreamcast version stretches it | `ps1/render/stage.cpp` `emitBgSkyStrip` (the fixed sky stretched by 5/4) | RV-81 | DS | fixed | high | L3: `test_REG_038_seam`, `test_REG_038_no_seam_in_the_other_zones`; proven |
 | REG-039 | HUD cut off or too close to the top and bottom | Margins of 0, then 12 lines | `216fc378` (`bossex_ps1.cpp`), `8746ed52` (`ps1/game/core.cpp`: 20 lines) | user 2026-12-07 and 2026-12-22 (R11); RV-97 | DS, PX | fixed then returned | high | L3: `test_hud_margin`; proven |
 | REG-040 | Camera shakes up and down in the act intro | The 4-byte size header of a map section was read as data (`LAYA` / `LAYB` first, `SPLT` later); camera and title card also ran in the wrong order | `03b5ba1e`, `0ea9291c` (`ps1/game/core.cpp`) | user 2026-12-02; AG 12-01, 12-02 | DS | fixed then returned | high | L3: `test_REG_040_section_headers`, `test_REG_040_converted_maps`; proven |
 | REG-041 | Falls through the floor of Leaf Storm | Collision tables not remapped to the converted tiles, and the header above | `03b5ba1e` (`rushconv/stage.py`, `ps1/game/core.cpp`) | AG 12-01 | DS | fixed | high | L3: `test_same_as_reference`; proven |
@@ -115,18 +115,18 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-050 | Title card and results without background | The code was a stub | `5f0e3c33` (`pack_uibg.py`, `ps1/render/ps1_spr.cpp`) | RV-20, RV-21 | DS | fixed | high | L1, L4: `test_REG_050_backgrounds`, `test_REG_050_draw_functions_are_real`; proven |
 | REG-051 | No 3D character on title card and results | Never called | `338a9e41` (`ps1/render/pm1.cpp`) | RV-34, RV-35 | DS | fixed | high | L4: `test_REG_051_characters`; proven |
 | REG-052 | Boss health bar without its grey box | The picture was not in the pack | `19c5e9c3` (`pack_zone_spr.py`) | user 2026-12-07 | DS | fixed | high | L2: `test_REG_052_boss_panel`; proven |
-| REG-053 | Black lines where wave strips are taller than 8 rows | `isWaveBand` assumes 8 rows | — | RV-30; the test shows it with shorter waves too, in the last 24 lines of the screen | code review | open | medium | L3: `test_REG_053_short_waves`; proven. L3: `test_REG_053_tall_waves`, known failure |
+| REG-053 | Black lines between or inside the wave strips | A strip could be taller than the 8 rows that were drawn | `ps1/render/stage.cpp` `drawBg` | RV-30; the test shows it with shorter waves too, in the last 24 lines of the screen | code review | fixed | high | L3: `test_REG_053_short_waves`, `test_REG_053_tall_waves`; proven |
 | REG-054 | Navigator face never drawn, in the boss fights and on the zone map | Bosses: `UI_TEX_FACE` is skipped. Zone map: the face files (360 and 406 KB) do not fit in the menus' memory (425 KB with everything else) | — | RV-31 | code review | open | high | L1: `test_REG_054_navigator_face`, known failure |
 | REG-055 | Title card, navigator and demo label only in English | Only English art is packed | — | RV-38 | code review | open | high | L2: `test_REG_055_languages`, known failure |
 | REG-056 | Second, darker player image missing in fast moves | `dcp_model_afterimage` has no caller | — | RV-83 | code review | open | high | L1: `test_REG_056_afterimage`, known failure |
 | REG-057 | Leaf Storm: rope animation wrong | While he hangs on the rope the game moves the player in depth and shows him in perspective from the middle of the view (0x200 clear); `pm1PlayerDraw` drew him flat, so he left the rope | `ps1/render/pm1.cpp` `emitInDepth` | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L3: `test_REG_057_player_in_depth`; L5; proven |
-| REG-058 | Mirage Road: heat haze background wrong | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5: by hand only |
+| REG-058 | Mirage Road: heat haze background wrong | The haze strips began at a whole tile row whatever the scroll said, so the picture jumped by up to 7 rows and moved in blocks; 28 of its mirrored tiles were stretched (REG-133) | `ps1/render/stage.cpp` `drawBg` | user 2026-12-06; P19 brief WP7 | DS, frames 2026-12-24 | fixed | high | L3: `test_REG_058_haze`; L5; proven |
 | REG-059 | Night Carnival: post lights wrong | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5: by hand only |
 | REG-060 | Night Carnival: hook rotates wrongly | The parts were chosen by material instead of by DS shape, the model kept its flat view while the player rode it, and the player too (REG-057) | `tools/ps1/pack_zone_gmk.py` (shape of each limb), `ps1/render/pm1.cpp` `emitGmkModel` | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L2: `test_REG_060_hook_parts`; L5; proven |
 | REG-061 | Huge Crisis: crane drawn wrongly | The shape numbers were used as material numbers: other parts of the crane were drawn | as REG-060 | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L2: `test_REG_061_crane_parts`; L5; proven |
-| REG-062 | Water Palace: underwater lines and background wrong | unknown; parts of the water were fixed later in `276d7750` | — | user 2026-12-06; P19 brief WP7 | not recorded | unclear | medium | L5: by hand only |
+| REG-062 | Water Palace: underwater lines and background wrong | The same strips as REG-058, under water, and 28 stretched mirrored tiles (REG-133) | `ps1/render/stage.cpp` `drawBg`; parts of the water earlier in `276d7750` | user 2026-12-06; P19 brief WP7 | DS, frames 2026-12-24 | fixed | medium | L3: `test_REG_053_tall_waves`, `test_REG_133_backdrop_tiles_at_the_page_end`; L5; proven |
 | REG-063 | Altitude Limit: white border on parachute and platform | unknown; mirrored edges were fixed later in `13eea128` | — | user 2026-12-06; P19 brief WP7 | not recorded | unclear | medium | L5: by hand only |
-| REG-133 | Some mirrored backdrop tiles drawn stretched: Water Palace (28 cells, under water), Mirage Road (28), Dead Line (1) | A tile in the last column or row of its page, mirrored on the other axis only: its far edge is 256 and wraps to 0 (the cause of REG-016, still in `emitBgTileStrip`) | — | found while writing the tests, 2026-12-23; cells counted in the stage packs | host GPU; not looked at on screen | open | medium | L3: `test_REG_133_backdrop_tiles_at_the_page_end`, known failure |
+| REG-133 | Some mirrored backdrop tiles drawn stretched: Water Palace (28 cells, under water), Mirage Road (28), Dead Line (1) | A tile in the last column or row of its page, mirrored on the other axis only: its far edge is 256 and wraps to 0 (the cause of REG-016) | `ps1/render/stage.cpp` `bgQuadEdge` (the last texel in a quad of its own) | found while writing the tests, 2026-12-23; cells counted in the stage packs | host GPU; not looked at on screen | fixed | high | L3: `test_REG_133_backdrop_tiles_at_the_page_end`; proven |
 | REG-143 | Character select: a white box with hard edges behind the dial and the name | The dial's regions showed BG2, the white base of the DS's other screen | `mn_psel.c` `PlayerSelect_Compose` | Dreamcast port `6d32489e`, 2026-12-23 | DS | fixed | low | L1: `test_REG_143_no_white_base`; proven |
 
 ### 3D models and animation

@@ -52,7 +52,7 @@ ObjCamera g_obj_camera[3]; static ZfxLine g_lines[192];
 int zonefx_bldy_level(void) { return 0; }
 void zonefx_host_palettes(const uint16_t *, const uint16_t *, int) {} void zonefx_host_reinit_palettes(void) {}
 void zonefx_init(struct Level *, int, int) {} void zonefx_update(void) {}
-const ZfxLine *zonefx_lines(void) { return g_lines; } const uint16_t *zonefx_palette(int) { return nullptr; }
+const ZfxLine *zonefx_lines(void) { return g_lines; } static int g_sky; int zonefx_sky_rows(void) { return g_sky; } const uint16_t *zonefx_palette(int) { return nullptr; }
 }
 /* a made-up stage: its backdrop's cell (x, y) uses character (y % 32) * 32 + x % 32 and colour row y / 32 + 2 * (x / 32),
  * so every screen pixel tells which backdrop pixel it shows */
@@ -280,6 +280,35 @@ int main() {
     }
 }""")
 
+    @reg(36, "holes: more blocks on screen than cache cells")
+    def test_REG_036_shared_cells(self):
+        run_render(STAGE, r"""
+int main() {
+    static uint8_t chr[65536]; static uint16_t blk[80 * 64], map[2 + 80];
+    for (int i = 0; i < 65536; i++) chr[i] = 1 + (i * 31 + (i >> 8) * 7) % 255;
+    for (int b = 1; b < 80; b++) for (int t = 0; t < 64; t++) blk[b * 64 + t] = (uint16_t)(1 + (b * 131 + t * 37) % 1000 | (t + b) % 4 << 10);
+    map[0] = 10; map[1] = 8; for (int i = 1; i < 80; i++) map[2 + i] = i;
+    g_pack.numBlocks = 80; g_pack.count = 3;
+    g_pack.sections[0] = {"BLKS", (uint8_t *)blk, sizeof blk}; g_pack.sections[1] = {"LAYA", (uint8_t *)map, sizeof map};
+    g_pack.sections[2] = {"CHR0", chr, sizeof chr};
+    for (int b = 1; b < 80; b++) s_blockBox[b] = 0x8000 | 7 << 6 | 7 << 9;
+    memset(s_blockSlot, 0xFF, sizeof s_blockSlot);
+    stageLendUiPage(true);                                          /* 24 cells, up to 30 blocks on screen */
+    srand(1);
+    for (int k = 0; k < 40; k++) {
+        const int cx = 64 + rand() % 200, cy = 64 + rand() % 140;
+        gpuClear(); stageDraw(g_pack, cx, cy, 0, false); gpuRun();
+        CHECK(!g_srBlockMisses, "camera %d,%d: %d blocks without a cell", cx, cy, g_srBlockMisses);
+        for (int sy = 0; sy < 240; sy += 3) for (int sx = 3; sx < 317; sx++) {
+            const int x = cx + sx, y = cy + sy, b = map[2 + (y >> 6) * 10 + (x >> 6)], t = blk[b * 64 + (y / 8 % 8) * 8 + x / 8 % 8], c = t & 1023;
+            const int want = chr[((c / 32) * 8 + (t & 0x800 ? 7 - y % 8 : y % 8)) * 256 + (c % 32) * 8 + (t & 0x400 ? 7 - x % 8 : x % 8)];
+            const Pixel &p = g_px[sy][sx]; CHECK(p.drawn, "camera %d,%d: a hole at %d,%d", cx, cy, sx, sy);
+            const int got = g_vram[((p.page >> 4 & 1) << 8) + p.v][((p.page & 15) << 6) + p.u / 2] >> (p.u & 1 ? 8 : 0) & 255;
+            CHECK(got == want, "camera %d,%d: wrong pixel at %d,%d", cx, cy, sx, sy);
+        }
+    }
+}""")
+
     @reg(37, "a band of the backdrop's bottom at the top of the screen")
     def test_REG_037_backdrop_rows(self):
         run_render(STAGE, r"""
@@ -324,7 +353,7 @@ int main() {
     def test_REG_016_backdrop_tiles(self):
         run_render(STAGE, "#define WRAP 0", self.MIRRORED)
 
-    @known_failure(133, "mirrored backdrop tiles in the last column or row of their page are drawn stretched")
+    @reg(133, "mirrored backdrop tiles in the last column or row of their page are drawn stretched")
     def test_REG_133_backdrop_tiles_at_the_page_end(self):
         run_render(STAGE, "#define WRAP 1", self.MIRRORED)
 
@@ -344,7 +373,7 @@ int main() {
     def test_REG_053_short_waves(self):
         run_render(STAGE, "#define LINES 208", self.WAVE % "wave <= 2 || wave == 8 || wave == 16")
 
-    @known_failure(53, "black lines where wave strips are taller than 8 rows")
+    @reg(53, "black lines where wave strips are taller than 8 rows")
     def test_REG_053_tall_waves(self):
         run_render(STAGE, "#define LINES 240", self.WAVE % "true")
 
@@ -370,19 +399,54 @@ int main() {
         steps = [step(x) for x in range(w * 8)]
         return w * 8, steps[-1], max(steps[:-1])
 
-    def check_seams(self, zones):
-        for z in zones:
+    @reg(38, "a seam in the backdrop")
+    def test_REG_038_no_seam_in_the_other_zones(self):
+        for z in (1, 3, 4, 6):
             width, seam, own = self.seam(z)
             self.assertTrue(width >= 320 + 192 or seam <= own,
                             f"zone {z}: {width} pixels wide, the step at its edge is {seam:.1f}, its strongest own edge {own:.1f}")
 
-    @reg(38, "a seam in the backdrop")
-    def test_REG_038_no_seam_in_the_other_zones(self):
-        self.check_seams([1, 3, 4, 6])
-
-    @known_failure(38, "a seam at x = 256 in the backdrops of zones 2 and 7")
+    @reg(38, "a seam at x = 256 in the backdrops 256 pixels wide")
     def test_REG_038_seam(self):
-        self.check_seams([2, 7])
+        """the fixed sky of zones 2, 5 and 7 fills the screen once, in its proportions, down to what scrolls below it"""
+        run_render(STAGE, r"""
+#include <math.h>
+int main() {
+    for (int zone : {1, 4, 6}) for (int flips = 0; flips < 2; flips++) for (int y0 : {0, 5, 34}) for (int n0 = 0; n0 <= 192; n0 += 12) {
+        backdrop(zone, 0, 32, 64, flips); g_sky = n0;
+        for (int i = 0; i < 192; i++) g_lines[i] = {(uint16_t)(i < n0 ? 0 : 77), (uint16_t)(i < n0 ? y0 : 30)};
+        drawBackdrop();
+        const int end = n0 == 0 ? 0 : n0 == 192 ? 240 : n0 + 24;
+        for (int sy = 10; sy < 240; sy++) for (int sx = 0; sx < 320; sx++) {
+            const Pixel &p = g_px[sy][sx]; CHECK(p.drawn && g_hits[sy][sx] == 1, "zone %d, %d lines: pixel %d,%d drawn %d times", zone + 1, end, sx, sy, g_hits[sy][sx]);
+            if (flips) continue;                                     /* which texel: REG-133 */
+            const double x = sy < end ? sx * .8 : sx + 77 & 255, y = sy < end ? y0 + sy * .8 : 30 + sy - 24;
+            if (sy >= end && sy < 24) continue;
+            CHECK(fabs(bgCol(p) - x) <= (sy < end ? 1.5 : 0), "zone %d, %d lines: pixel %d,%d shows column %d", zone + 1, end, sx, sy, bgCol(p));
+            CHECK(fabs(bgRow(p) - y) <= (sy < end ? 1.5 : 0), "zone %d, %d lines: line %d shows %d", zone + 1, end, sy, bgRow(p));
+        }
+    }
+}""")
+
+    @reg(58, "Mirage Road's heat haze is blocky")
+    def test_REG_058_haze(self):
+        run_render(STAGE, r"""
+#include <math.h>
+int main() {
+    for (int t = 0; t < 96; t += 7) {
+        backdrop(2, 0, 64, 64);                                  /* zonefx.c bg_zone3_lines */
+        for (int i = 0; i < 192; i++) {
+            const double c = 2 * M_PI * i / 24;
+            g_lines[i] = {(uint16_t)(40 + (int)floor(2 * sin(2 * M_PI * t / 96 - c))), (uint16_t)(9 + (int)floor(sin(2 * M_PI * t / 144 - c)))};
+        }
+        drawBackdrop();
+        for (int sy = 24; sy < 216; sy++) for (int sx = 0; sx < 320; sx += 7) {
+            const Pixel &p = g_px[sy][sx]; const ZfxLine &l = g_lines[sy - 24];
+            CHECK(p.drawn && g_hits[sy][sx] == 1, "line %d drawn %d times", sy, g_hits[sy][sx]);
+            CHECK(abs(bgCol(p) - (l.x + sx)) <= 3 && abs(bgRow(p) - (l.y + sy - 24)) <= 3, "line %d: %d,%d for %d,%d", sy, bgCol(p), bgRow(p), l.x + sx, l.y + sy - 24);
+        }
+    }
+}""")
 
 
 class Menus(unittest.TestCase):

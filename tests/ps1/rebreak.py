@@ -64,7 +64,7 @@ def E(test, bug, *edits, **k):
 BREAKS = [
     # ---- 2D renderer
     E("REG_016_every_pixel_of_a_sprite", "a mirrored sprite starts at its far edge", (SPR, "        a = end - 1u;\n        b = start ? start - 1u : start;", "        a = end;\n        b = start;")),
-    E("REG_016_backdrop_tiles", "a mirrored tile starts at its far edge", (STG, "u0 = u + 7u; u1 = u ? u - 1u : u;", "u0 = u + 8u; u1 = u;")),
+    E("REG_016_backdrop_tiles", "a mirrored tile starts at its far edge", (STG, "{ u0 = u1 - 1u; u1 = u ? u - 1u : 0u; }", "{ u0 = u1; u1 = u; }")),
     E("REG_016_packer", "no guard column", ("tools/ps1/pack_zone_spr.py", "(fx == 0 or fx + pw <= PAGE - 2)", "True")),
     E("REG_035_sprite_orders", "two orders share a bucket", (SPR, "(kObjPrioZ[prio] + order)", "(kObjPrioZ[prio] + (order >> 1))")),
     E("REG_042_far_objects", "16-bit positions", (SPR, "int32_t sx = s->screen ? px : (px - camX);", "int32_t sx = s->screen ? px : ((int16_t)px - camX);")),
@@ -75,8 +75,8 @@ BREAKS = [
     E("REG_048_water_surface", "the surface moves with the world", (SPR, "drawObjSprAt(&s_waterSpr, camX + x, wy", "drawObjSprAt(&s_waterSpr, (camX & ~63) + x, wy")),
     E("REG_049_rotated_corners", "the fourth corner is rounded on its own", (SPR, "            if (k == 2) continue;\n", ""), (SPR, "        xs[2] = xs[1] + xs[3] - xs[0];\n        ys[2] = ys[1] + ys[3] - ys[0];\n", "")),
     E("REG_021_block_pixels", "a mirrored packed quad is drawn as one plain sprite", (STG, "                if (b0 & 0xC00) {", "                if (false) {")),
-    E("REG_037_backdrop_rows", "rows above the backdrop wrap to its bottom", (STG, "return t < 0 ? t & 7 : t & (int)(bgH - 1u);", "return t & (int)(bgH - 1u);")),
-    E("REG_053_short_waves", "strips are cut to the wrong height", (STG, "const int h = (syEnd - sy) > 8 ? 8 : (syEnd - sy);", "const int h = (syEnd - sy) > 7 ? 7 : (syEnd - sy);")),
+    E("REG_037_backdrop_rows", "rows above the backdrop wrap to its bottom", (STG, "t = t < 0 ? t & 7 : t & (int)(bgH - 1u);", "t &= (int)(bgH - 1u);")),
+    E("REG_053_short_waves", "strips are cut to the wrong height", (STG, "                if (q + h > end) h = end - q;\n", "                if (q + h > end) h = end - q;\n                if (end - sy == 8 && h > 7) h = 7, end = q;\n")),
     E("REG_038_no_seam", "a colour jump at the backdrop's edge", data=(PACKS + "Z31.PAK", lambda b: (ISO / "Z21.PAK").read_bytes())),
     E("REG_027_panels", "a panel at 1.5", ("dreamcast/game/menus/mn_internal.h", "#define MN_PS1_PANEL MNF(2.0f)", "#define MN_PS1_PANEL MNF(1.5f)")),
     # ---- models
@@ -206,6 +206,11 @@ BREAKS = [
     E("REG_142_defeat", "the lower half is not turned", (BOSS, "right ^ half ^ (unsigned)id", "right ^ (unsigned)id")),
     E("REG_142_defeat", "no flash", (BOSS, "    ps1SprMasterBright(1, (int16_t)boss_brightness());", "")),
     E("REG_143_no_white", "the dial with the white base", ("dreamcast/game/menus/mn_psel.c", "MNI(418), MNI(132), MNF(1.0f), 1 << 2, 0", "MNI(418), MNI(132), MNF(1.0f), 0, 0")),
+    E("REG_036_shared_cells", "blocks do not share a cell", (STG, "    if (texGuestIn(pack, id, n)) return;\n", "    g_srBlockMisses++; return;\n")),
+    E("REG_038_seam", "the sky repeats", (STG, "if (bw == 32u && zonefx_sky_rows() > 0) {", "if (false) {")),
+    E("REG_053_tall_waves", "a strip of the waves ends too early", (STG, "end = sy + (off <= 2 || off >= 6 ? 8 : 8 - off);", "end = sy + 9;"), (STG, "h = 8 - (t & 7);\n                if (q + h > end) h = end - q;", "h = end - q > 8 ? 8 : end - q;\n                if (end - sy == 9) end = sy + 8, q++;")),
+    E("REG_058_haze", "the strips forget the row they start at", (STG, "if (off <= 2) dy -= off;", "if (off <= 7) dy -= off;")),
+    E("REG_133_backdrop", "a far edge at 256", (STG, "    if (u + nu == 256u || v + nv == 256u) return bgQuadEdge", "    if (false) return bgQuadEdge"), (STG, "    if (u1 > 255u) u1 = 255u;\n    if (v1 > 255u) v1 = 255u;\n", "    u1 &= 255u; v1 &= 255u;\n")),
     E("REG_057_player_in_depth", "the player is drawn flat at his place", (PM1, "    const bool inDepth = !(p->disp_flags & 0x200);", "    const bool inDepth = false;")),
     E("REG_060_hook_parts", "the parts are not named", data=(PACKS + "Z4GMK.PAK", every(b"MLIM", 16, 14, bytes(2)))),
     E("REG_061_crane_parts", "the parts are not named", data=(PACKS + "Z5GMK.PAK", every(b"MLIM", 16, 14, bytes(2)))),
