@@ -82,6 +82,7 @@ BREAKS = [
     E("REG_023_untwiddle", "rows and columns exchanged", ("tools/ps1/pack_menus.py", "                my |= 1 << (2 * b)\n                mx |= 1 << (2 * b + 1)", "                mx |= 1 << (2 * b)\n                my |= 1 << (2 * b + 1)")),
     E("REG_067_large_positions", "positions cut at 16 units", ("tools/ps1/pack_player.py", "while t_shift < 12 and max_t * (4096 >> t_shift) > 32700.0:", "while False:")),
     E("REG_077_full_width_faces", "the far edge wraps to 0", ("tools/ps1/pack_boss.py", "t = int(round(u * (size - 1)))", "t = int(round(u * size)) % size")),
+    E("REG_140_notes", "only the new voice is written", ("ps1/audio/spu.cpp", "(uint16_t)(now - s_keyOnLine[v]) >= 2", "true")),
     E("REG_101_noise", "noise read as unsigned", ("dreamcast/game/sound/snd_drv.c", "if (h->type == 2) v = v * 5 / 2;", "")),
     E("REG_012_stage_sections", "a boss without its colours", data=(PACKS + "Z73.PAK", without(b"CLUT"))),
     E("REG_015_acts", "the gimmick colours on the stage's row", (PM1, "s_gmk.clutY = 506;", "s_gmk.clutY = 497;")),

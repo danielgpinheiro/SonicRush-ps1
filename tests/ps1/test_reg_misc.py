@@ -109,6 +109,42 @@ class Sound(unittest.TestCase):
             worst = max(worst, abs(1200 * math.log2(pitch[rate] * 44100 / 4096 / rate)))
         self.assertLess(worst, 6, f"{worst:.1f} cents")
 
+    @reg(140, "a note is lost when another one starts right after it")
+    def test_REG_140_notes_in_a_row(self):
+        # the SPU as measured on consoles: it takes the key-on registers every 1,536 cycles, the last write counts
+        spu = text("ps1/audio/spu.cpp")
+        out = run_cpp(r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+static long t; static uint32_t heard; static long started[24], late;
+struct Reg { int base; uint16_t v = 0; long due = -1;
+    void take() { if (due >= 0 && t >= due) { for (int i = 0; i < 16; i++) if (v >> i & 1) { heard |= 1u << (base + i);
+        if (due - started[base + i] > late) late = due - started[base + i]; } due = -1; } }
+    void operator=(uint16_t x) { take(); v = x; due = (t / 1536 + 1) * 1536; } };
+static Reg SPU_KEY_ON_LOW{0}, SPU_KEY_ON_HIGH{16}; static uint16_t SPU_KEY_OFF_LOW, SPU_KEY_OFF_HIGH;
+struct Line { operator uint16_t() const { return (uint16_t)(t / 2150); } }; static struct { Line value; } COUNTERS[2];
+struct SPUVoice { uint16_t volumeLeft, volumeRight, sampleRate, sampleStartAddr, adsrLo, adsrHi, currentVolume; };
+static SPUVoice SPU_VOICES[24];
+static uint32_t s_keyed; static uint16_t s_keyOnLine[24];
+""" + "\n".join(func(spu, f) for f in ("uint16_t currentLine(", "void keyOn(", "void PS1SpuVoicePlay(", "void PS1SpuVoiceStop(")) + r"""
+int main() {
+    int lost = 0, back = 0;
+    for (int run = 0; run < 20000; run++) {
+        t += 100000 + rand() % 5000; SPU_KEY_ON_LOW.take(); SPU_KEY_ON_HIGH.take(); heard = 0;
+        const int n = 2 + rand() % 5, first = rand() % 18; uint32_t want = 0;
+        for (int i = 0; i < n; i++) { started[first + i] = t; PS1SpuVoicePlay(first + i, 0x1000, 4096, 1, 1); want |= 1u << (first + i); t += 200 + rand() % 3000; }
+        t += 5000; SPU_KEY_ON_LOW.take(); SPU_KEY_ON_HIGH.take(); lost += heard != want;
+        t += 50000; started[3] = t; PS1SpuVoicePlay(3, 0, 1, 1, 1); t += 1600; SPU_KEY_ON_LOW.take(); heard = 0;
+        PS1SpuVoiceStop(1u << 3); PS1SpuVoicePlay(4, 0, 1, 1, 1); started[4] = t; t += 1600; SPU_KEY_ON_LOW.take(); back += heard >> 3 & 1;
+    }
+    printf("%d %d %ld", lost, back, late);
+}""")
+        lost, back, late = map(int, out.split())
+        self.assertEqual(lost, 0, "of 20,000 groups of notes, groups with a lost note")
+        self.assertEqual(back, 0, "a stopped voice started again")
+        self.assertLess(late, 3 * 2150, "a note starts over too late")
+
 
 if __name__ == "__main__":
     unittest.main()

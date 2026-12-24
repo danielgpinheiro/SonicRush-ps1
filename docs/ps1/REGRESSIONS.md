@@ -30,13 +30,13 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | 2D stages, sprites, HUD and effects | 28 | 12 | 3 | 11 | 2 |
 | 3D models and animation | 24 | 16 | 4 | 4 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
-| Audio | 12 | 8 | 1 | 2 | 1 |
+| Audio | 13 | 9 | 1 | 2 | 1 |
 | Game flow and logic | 16 | 12 | 0 | 3 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **139** | 81 | 20 | 33 | 5 |
+| **All** | **140** | 82 | 20 | 33 | 5 |
 
-How they are covered: 109 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
+How they are covered: 110 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
 9 only by hand (`docs/ps1/regression-manual.md`), 3 not at all (the reason is in the entry).
 
 ## Entries
@@ -185,6 +185,7 @@ How they are covered: 109 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-104 | Effects late or lost in 30 fps scenes | The sequencer moves a fixed step per update | — | RV-63 | code review | open | medium | L5: by hand only |
 | REG-105 | Low notes up to 17 cents off; restart of a jingle can be lost; a missing bank is silent | Loop size; stop and start in one sample; result ignored | — | RV-65, RV-67, RV-68 | code review | open | medium | L3: `test_REG_105_note_pitch`, known failure |
 | REG-139 | **Blaze's music in the acts with two layers: upside down in Dead Line a boss's music plays; in Water Palace nothing changes under water, and out of the water another track can start** | Blaze's music starts on layer 1, whose track is already on channel 1. `audio_music_play_layers` takes that as the base channel, so layer 1 becomes channel 2, which holds other music (`z3es__SEQ_boss`) | `81f109f2` (`ps1/audio/audio_ps1.cpp`): two layers are always channels 0 and 1 | the emulator test, 2026-12-23 (channel 2 for 1,000 frames in `z72`); the channels in `MUSIC.TBL`. Not listened to | DS | fixed | high | L4: `test_REG_139_blaze_layers`; proven |
+| REG-140 | A note or effect is missing when another one starts right after it (consoles only; no emulator shows it) | The SPU looks at the key-on registers every 1,536 cycles and only the last write counts; the driver wrote one voice at a time | `ps1/audio/spu.cpp` `keyOn` (as nugget `b3151893`, which lost 55 of 128 notes on an SCPH-1000 and an SCPH-5501) | upstream's measurement; code review, 2026-12-23 | not reproduced here | fixed | high | L3: `test_REG_140_notes_in_a_row`; proven |
 
 ### Game flow and logic
 

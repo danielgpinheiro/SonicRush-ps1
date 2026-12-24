@@ -6,6 +6,7 @@
  */
 #include "audio/spu.hh"
 
+#include <common/hardware/counters.h>
 #include <common/hardware/dma.h>
 #include <common/hardware/hwregs.h>
 #include <common/hardware/spu.h>
@@ -87,6 +88,35 @@ void uploadPsgLoops() {
         }
     }
     PS1SpuWrite(PS1_SPU_PSG_BASE, buf, sizeof(buf));
+}
+
+uint32_t s_keyed = 0;        /* voices started a moment ago */
+uint16_t s_keyOnLine[24];
+
+/* The scanline counter; a single read can return a wrong value (nugget, psyqo/src/spu.cpp). */
+uint16_t currentLine() {
+    uint16_t line = COUNTERS[1].value;
+    for (unsigned i = 0; i < 4; i++) {
+        const uint16_t again = COUNTERS[1].value;
+        if (again == line) break;
+        line = again;
+    }
+    return line;
+}
+
+/* REG-140: the SPU looks at the key-on registers once every two samples (1,536 CPU cycles) and a second write before
+ * that replaces the first: of two notes started in a row the first was lost. So the voices keyed on less than two
+ * scanlines (2,150 cycles each) ago are written again; a note that had begun starts over, 0.1 ms in at the most. */
+void keyOn(int voice) {
+    const uint16_t now = currentLine();
+    for (int v = 0; v < 24; v++)
+        if ((uint16_t)(now - s_keyOnLine[v]) >= 2) s_keyed &= ~(1u << v);
+    s_keyed |= 1u << voice;
+    s_keyOnLine[voice] = now;
+    if (voice < 16)
+        SPU_KEY_ON_LOW = (uint16_t)s_keyed;
+    else
+        SPU_KEY_ON_HIGH = (uint16_t)(s_keyed >> 16);
 }
 
 }  // namespace
@@ -174,10 +204,7 @@ void PS1SpuVoicePlay(int voice, uint32_t addr, uint32_t pitch, uint16_t volL, ui
     v.adsrLo = 0x00ff;
     v.adsrHi = 0x0000;
     v.currentVolume = 0x7fff;
-    if (voice < 16)
-        SPU_KEY_ON_LOW = (uint16_t)(1u << voice);
-    else
-        SPU_KEY_ON_HIGH = (uint16_t)(1u << (voice - 16));
+    keyOn(voice);
 }
 
 void PS1SpuVoiceVolume(int voice, uint16_t volL, uint16_t volR) {
@@ -193,6 +220,7 @@ void PS1SpuVoicePitch(int voice, uint32_t pitch) {
 }
 
 void PS1SpuVoiceStop(uint32_t voiceMask) {
+    s_keyed &= ~voiceMask;
     SPU_KEY_OFF_LOW = (uint16_t)(voiceMask & 0xffffu);
     SPU_KEY_OFF_HIGH = (uint16_t)((voiceMask >> 16) & 0x00ffu);
 }
