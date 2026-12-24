@@ -504,6 +504,21 @@ class Contents(unittest.TestCase):
             self.assertEqual(d[:4], b"DCA1", name)
             self.assertGreater(struct.unpack_from("<H", d, 12)[0], 0, name)
 
+    @reg(150, "the final boss's sky is in bands of colour")
+    def test_REG_150_sky_ramp(self):
+        p = pack("BF")
+        deep = [t for t in (struct.unpack_from("<BBH4H", p["MTEX"], at) for at in range(0, len(p["MTEX"]), 12)) if t[1] & 16]
+        self.assertEqual(len(deep), 1, "textures with 8 bits a texel")
+        page, _how, slot, x, y, w, h = deep[0]
+        self.assertEqual((w, h), (8, 256))
+        self.assertLessEqual(slot % 20 + 7, 20, "its colours go over the end of a row of slots")
+        pal = struct.unpack_from("<112H", p["MTPL"], slot * 32)
+        rows = [[pal[p["MTPG"][page * 32768 + (y + r) * 128 + x + c]] for c in range(w)] for r in range(h)]
+        self.assertGreater(len({c for r in rows for c in r}), 100)
+        for a, b in zip(rows, rows[1:]):
+            step = max(abs((m >> k & 31) - (n >> k & 31)) for m, n in zip(a, b) for k in (0, 5, 10))
+            self.assertLessEqual(step, 2, "from one row to the next")
+
     @reg(151, "thin dotted lines between the faces of a sky")
     def test_REG_151_sky_corners(self):
         # a corner of one face in the middle of another's edge: the two are rounded apart and the screen shows between them

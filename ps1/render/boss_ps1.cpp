@@ -2140,7 +2140,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
             const uint8_t *te = texS->data + (mh.ft + texIdx) * 12u;
             const unsigned pg = te[0];
             const unsigned palIdx = le16(te + 2);
-            pageHi = (texpageAttr(pg) | blend) << 16;
+            pageHi = (texpageAttr(pg) | blend | (te[1] & 16u) << 3) << 16; /* 16: 8 bits a texel (REG-150) */
             if (ovrClut != 0xFFFFu) clutHi = clutAttr(ovrClut) << 16;
             else if (blink == 1)    clutHi = s_whiteClutHi;
             else if (blink == 2)    clutHi = s_redClutHi;

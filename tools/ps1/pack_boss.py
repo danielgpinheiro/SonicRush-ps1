@@ -903,6 +903,11 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         rows = [tex["pixels"][y * tex["w"] * 2:(y + 1) * tex["w"] * 2] * (2 if how & 4 else 1) for y in range(tex["h"])]
         parsed[mi]["textures"][ti] = tex | {"w": tex["w"] * (2 if how & 4 else 1), "h": tex["h"] * (2 if how & 8 else 1),
                                             "pixels": b"".join(rows) * (2 if how & 8 else 1)}
+    # a sky's colour ramp keeps all its colours (REG-150): 8 bits a texel, TEX flag 16
+    for model, fname in zip(parsed, dcm_names):
+        for tex in model["textures"] if full and "_sky" in fname else ():
+            n = len(set(struct.unpack("<%dH" % (tex["w"] * tex["h"]), tex["pixels"])))
+            tex["deep"] = tex["format"] == 0 and tex["w"] <= 16 and 32 < n <= 255
     pages_obj, texture_records, raw_cluts = rcm._pack_textures([t for m in parsed for t in m["textures"]])
     pages = pages_obj.pages if hasattr(pages_obj, "pages") else list(pages_obj)
 
@@ -965,12 +970,13 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
             tex_cursor += 1
             how = twice.get((mdl_index, ti), 0)
             if ti in trans_tex_idxs:
+                assert not rec["deep"], fname
                 # Set STP bit 15 on non-zero colors for clean PS1 semi-transparency
                 cols = list(struct.unpack("<16H", cluts[rec["pal"]]))
                 cols = [(c | 0x8000) if c != 0 else 0 for c in cols]
                 cluts[rec["pal"]] = bytearray(struct.pack("<16H", *cols))
             m_tex_pals.append(rec["pal"])
-            m_texs.append(struct.pack(rcm.TEX_FMT, rec["page"], rec["flags"] & 0x3 | how, rec["pal"], rec["x"], rec["y"],
+            m_texs.append(struct.pack(rcm.TEX_FMT, rec["page"], rec["flags"] & 0x3 | how | (16 if rec["deep"] else 0), rec["pal"], rec["x"], rec["y"],
                                       rec["w"] >> (how >> 2 & 1), rec["h"] >> (how >> 3)))
         model_mat_cluts.append([
             m_tex_pals[mat[0]] if (mat[0] < len(m_tex_pals)) else -1

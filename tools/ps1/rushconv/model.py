@@ -249,18 +249,30 @@ def _pack_textures(textures: list[dict]) -> tuple[Pages, list[dict], bytes]:
         keys.append(key)
         if key not in unique:
             raw = struct.unpack("<%dH" % (tex["w"] * tex["h"]), tex["pixels"])
-            palette, indices = quantize(list(raw), tex["format"])
-            unique[key] = {"key": key, "w": tex["w"], "h": tex["h"], "flags": tex["flags"],
+            if tex.get("deep"):
+                # 8 bits a texel (REG-150): two texels of this 4-bit page each, and its colours in slots side by side
+                cols = sorted({_rgb555(p, tex["format"]) for p in raw})
+                at = {c: i for i, c in enumerate(cols)}
+                palette = [_bgr555(*c) for c in cols] + [0] * (-len(cols) % 16)
+                indices = [n for p in raw for n in (at[_rgb555(p, tex["format"])] & 15, at[_rgb555(p, tex["format"])] >> 4)]
+            else:
+                palette, indices = quantize(list(raw), tex["format"])
+            unique[key] = {"key": key, "deep": bool(tex.get("deep")), "w": tex["w"], "h": tex["h"], "flags": tex["flags"],
                            "palette": palette, "indices": indices}
             order.append(unique[key])
     pages = Pages()
     for entry in sorted(order, key=lambda e: (-e["h"], -e["w"], e["key"])):
-        page, x, y = pages.place(entry["w"], entry["h"])
-        pages.write(page, x, y, entry["w"], entry["h"], entry["indices"])
-        entry.update(page=page, x=x, y=y)
-    cluts = [struct.pack("<16H", *entry["palette"])
-             for entry in sorted(order, key=lambda e: e["key"])]
-    pal_index = {entry["key"]: i for i, entry in enumerate(sorted(order, key=lambda e: e["key"]))}
+        wide = entry["w"] * (2 if entry["deep"] else 1)
+        page, x, y = pages.place(wide, entry["h"])
+        pages.write(page, x, y, wide, entry["h"], entry["indices"])
+        entry.update(page=page, x=x // 2 if entry["deep"] else x, y=y)
+    cluts, pal_index = [], {}
+    for entry in sorted(order, key=lambda e: (not e["deep"], e["key"])):    # the deep ones first: in the first row of slots
+        pal_index[entry["key"]] = len(cluts)
+        pal = entry["palette"]
+        cluts += [struct.pack("<16H", *pal[i:i + 16]) for i in range(0, len(pal), 16)]
+        if entry["deep"] and len(cluts) > 20:
+            raise ValueError("the colours of the 8-bit textures do not fit in one row")
     records = [unique[key] | {"pal": pal_index[key]} for key in keys]
     return pages, records, b"".join(cluts)
 

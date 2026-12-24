@@ -965,6 +965,18 @@ int main() {
         self.assertFalse(floor(150, 200), "a floor behind the camera is drawn")
         self.assertEqual(len(floor(-200, -100)), 1, "a floor in front of the camera is one packet, drawn once")
 
+    @reg(150, "the final boss's sky is in bands of colour")
+    def test_REG_150_eight_bit_page(self):
+        m = Mesh(8, [(-1, (0, 0, 0))]).limb(self.QUAD, [(0, 1, 2, 3)])
+        pak = m.pak()
+        old = struct.pack("<BBHHHHH", 0, 0, 0, 0, 0, 256, 256)
+        self.assertEqual(pak.count(old), 1)
+        for how, bits in ((0, 0), (16, 1)):
+            w = packets(boss(r"""
+int main() { load(); s_camEye[2] = 200 << 12; boss_model_pose(&g_m[0], nullptr); boss_model_draw(&g_m[0], 0); dump(); }
+""", pak.replace(old, old[:1] + bytes([how]) + old[2:])))[0][1]
+            self.assertEqual(w[4] >> 23 & 3, bits, "the depth of the texture page")
+
     @reg(151, "thin dotted lines between the faces of a cutscene's sky")
     def test_REG_151_sky_seams(self):
         # skies of eight triangles round a point, some small and some far too large for the GPU: no pixel may stay empty
