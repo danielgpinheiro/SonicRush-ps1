@@ -27,14 +27,14 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | Memory: heap, arenas, overlay slot | 16 | 10 | 4 | 2 | 0 |
 | Video memory, texture edges, colours | 14 | 10 | 3 | 1 | 0 |
 | Drawing list, GPU and its DMA | 9 | 4 | 2 | 3 | 0 |
-| 2D stages, sprites, HUD and effects | 29 | 13 | 3 | 11 | 2 |
-| 3D models and animation | 26 | 18 | 4 | 4 | 0 |
+| 2D stages, sprites, HUD and effects | 29 | 16 | 3 | 8 | 2 |
+| 3D models and animation | 28 | 20 | 4 | 4 | 0 |
 | CD and loading | 7 | 3 | 1 | 2 | 1 |
 | Audio | 13 | 9 | 1 | 2 | 1 |
 | Game flow and logic | 16 | 12 | 0 | 3 | 1 |
 | Speed | 6 | 1 | 1 | 4 | 0 |
 | Build, disc and test tools | 7 | 5 | 1 | 1 | 0 |
-| **All** | **143** | 85 | 20 | 33 | 5 |
+| **All** | **145** | 90 | 20 | 30 | 5 |
 
 How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs by a known-failure test,
 9 only by hand (`docs/ps1/regression-manual.md`), 3 not at all (the reason is in the entry).
@@ -119,11 +119,11 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-054 | Navigator face never drawn, in the boss fights and on the zone map | Bosses: `UI_TEX_FACE` is skipped. Zone map: the face files (360 and 406 KB) do not fit in the menus' memory (425 KB with everything else) | — | RV-31 | code review | open | high | L1: `test_REG_054_navigator_face`, known failure |
 | REG-055 | Title card, navigator and demo label only in English | Only English art is packed | — | RV-38 | code review | open | high | L2: `test_REG_055_languages`, known failure |
 | REG-056 | Second, darker player image missing in fast moves | `dcp_model_afterimage` has no caller | — | RV-83 | code review | open | high | L1: `test_REG_056_afterimage`, known failure |
-| REG-057 | Leaf Storm: rope animation wrong | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5: by hand only |
+| REG-057 | Leaf Storm: rope animation wrong | While he hangs on the rope the game moves the player in depth and shows him in perspective from the middle of the view (0x200 clear); `pm1PlayerDraw` drew him flat, so he left the rope | `ps1/render/pm1.cpp` `emitInDepth` | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L3: `test_REG_057_player_in_depth`; L5; proven |
 | REG-058 | Mirage Road: heat haze background wrong | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5: by hand only |
 | REG-059 | Night Carnival: post lights wrong | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5: by hand only |
-| REG-060 | Night Carnival: hook rotates wrongly | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5: by hand only |
-| REG-061 | Huge Crisis: crane drawn wrongly | unknown | — | user 2026-12-06; P19 brief WP7 | not recorded | open | medium | L5: by hand only |
+| REG-060 | Night Carnival: hook rotates wrongly | The parts were chosen by material instead of by DS shape, the model kept its flat view while the player rode it, and the player too (REG-057) | `tools/ps1/pack_zone_gmk.py` (shape of each limb), `ps1/render/pm1.cpp` `emitGmkModel` | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L2: `test_REG_060_hook_parts`; L5; proven |
+| REG-061 | Huge Crisis: crane drawn wrongly | The shape numbers were used as material numbers: other parts of the crane were drawn | as REG-060 | user 2026-12-06; seen in frames 2026-12-24 | DS | fixed | high | L2: `test_REG_061_crane_parts`; L5; proven |
 | REG-062 | Water Palace: underwater lines and background wrong | unknown; parts of the water were fixed later in `276d7750` | — | user 2026-12-06; P19 brief WP7 | not recorded | unclear | medium | L5: by hand only |
 | REG-063 | Altitude Limit: white border on parachute and platform | unknown; mirrored edges were fixed later in `13eea128` | — | user 2026-12-06; P19 brief WP7 | not recorded | unclear | medium | L5: by hand only |
 | REG-133 | Some mirrored backdrop tiles drawn stretched: Water Palace (28 cells, under water), Mirage Road (28), Dead Line (1) | A tile in the last column or row of its page, mirrored on the other axis only: its far edge is 256 and wraps to 0 (the cause of REG-016, still in `emitBgTileStrip`) | — | found while writing the tests, 2026-12-23; cells counted in the stage packs | host GPU; not looked at on screen | open | medium | L3: `test_REG_133_backdrop_tiles_at_the_page_end`, known failure |
@@ -159,6 +159,8 @@ How they are covered: 113 by a proven test, 4 by an unproven one, 14 open bugs b
 | REG-087 | Limb and pose limits unchecked: over 64 points, full arena, stale cache, visibility guess, one animation slot | Checks missing in packers and renderer | — | RV-45 to RV-49 | code review, never seen | open | medium | L2: `test_REG_087_limb_size`; proven |
 | REG-141 | Blaze's bosses have the colours of Sonic's (bosses 2 to 6 and F; in boss 1 the colours are the same) | The pack gave Blaze's palette files (`*_2p`) the colours of Sonic's (`*_1p`); boss 1 asked for fixed file numbers | `pack_boss.py` `_build_mpls`, `boss1.c` | Dreamcast port `6d32489e`, 2026-12-23 | pack compared with the game's files | fixed | medium | L2: `test_REG_141_blaze_boss_colours`; proven |
 | REG-142 | A boss's defeat has no radial lines and no white flash at the cuts | Never drawn (the Dreamcast port had not drawn them either) | `boss_ps1.cpp` `bossPs1DrawScreenFx`, `pack_boss.py` `_defeat_lines` | Dreamcast port `6d32489e`, 2026-12-23 | DS | fixed | medium | L3: `test_REG_142_defeat_screen`; proven |
+| REG-144 | The 3D objects of zones 2 to 6 (wheel, hand, table, hook, crane, glider) are not drawn at all | The linker merged the strings of `ZONES.OVL` into its last part, which is read only for a race: the objects had no model name | `ps1/build.mk` (`-fno-merge-constants` for the overlay's files) | found while fixing REG-060, 2026-12-24; since P17 | DS | fixed | high | L1: `test_REG_144_overlay_parts_keep_their_strings`; proven |
+| REG-145 | The 3D objects of all zones are drawn in one flat colour | The vertices were cut to 12 bytes in P17 and this packer never wrote the place in the texture page; the crane's mirrored textures were never made | `tools/ps1/pack_zone_gmk.py` | found while fixing REG-060, 2026-12-24; since P17 | DS | fixed | high | L2: `test_REG_145_objects_have_texture_places`; proven |
 
 ### CD and loading
 

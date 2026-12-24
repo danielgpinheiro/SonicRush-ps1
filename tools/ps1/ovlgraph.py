@@ -13,11 +13,27 @@ The objcopy'd EXE has the section removed by nugget's rule; the .testovl binary 
 import subprocess
 import sys
 
+from pathlib import Path
+
 PREFIX = "mipsel-none-elf-"
 
 
 def run(args):
     return subprocess.run(args, capture_output=True, text=True, check=True).stdout
+
+
+def called_name(caller, names, objs):
+    """the overlays share their addresses, so one address has several names: the one the caller's own object file asks for"""
+    if len(names) > 1:
+        for o in objs:
+            have = {x.split()[-1] for x in run([PREFIX + "nm", "--defined-only", o]).splitlines()}
+            if caller not in have:
+                continue
+            jals = {x.split()[-1] for x in run([PREFIX + "objdump", "-r", o]).splitlines() if "R_MIPS_26" in x}
+            asked = jals & names or have & names  # another file's, else its own
+            if len(asked) == 1:
+                return min(asked)
+    return "|".join(sorted(names))
 
 
 def main():
@@ -79,10 +95,19 @@ def main():
     cur = None
     bad = 0
     entries = set()
+    func = ""
+    names = {}
+    for line in symbols.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[1] in "Tt":
+            names.setdefault(int(parts[0], 16), set()).add(parts[2])
+    calls = {}
     for line in disasm.splitlines():
         if line.startswith("Disassembly of section "):
             cur = line.split()[-1].rstrip(":")
             continue
+        if line.endswith(">:"):
+            func = line.split("<", 1)[1][:-2]
         if cur in ovls or "\tjal\t" not in line:
             continue
         try:
@@ -91,8 +116,13 @@ def main():
             continue
         if slot is not None and slot <= target < slot + 256 * 1024:
             bad += 1
-            entries.add(line.rsplit("<", 1)[-1].rstrip(">") if "<" in line else hex(target))
+            calls.setdefault(target, func)
     if bad and "-v" in sys.argv:
+        # the object files of a game build are in playz11[dbg] (mkdisc.sh)
+        home = Path(elf).resolve().parent
+        home = home if list(home.glob("*/*.o")) else home.parent / ("playz11dbg" if home.name.endswith("dbg") else "playz11")
+        objs = sorted(home.glob("*/*.o"))
+        entries = {called_name(f, names.get(t) or {hex(t)}, objs) for t, f in calls.items()}
         # resident -> overlay calls are legal only while that overlay is the loaded one (core.cpp guards each by
         # its scene state); listed for review
         print(f"ovlgraph: {bad} resident calls into the slot, {len(entries)} entry points: " + ", ".join(sorted(entries)))

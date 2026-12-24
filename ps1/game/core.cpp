@@ -1462,6 +1462,7 @@ static int32_t s_dbgAutoPress = 0;   /* SRDEBUG autopress=N */
 static uint32_t s_dbgCrash;          /* SRDEBUG crash=N[h] */
 static int32_t s_dbgSpecialAt = -1;  /* SRDEBUG ssat=N */
 static int32_t s_dbgRingAt = -1;     /* SRDEBUG ssring=N */
+static int32_t s_dbgAt[2] = {-1, 0};   /* SRDEBUG at=X,Y: the act starts there */
 static int32_t s_dbgItem[2] = {-1, 0}; /* SRDEBUG item=K,N: the contents of item box K at stage frame N */
 static bool s_dbgRumble = false;     /* SRDEBUG rumble=1: each change of the motor bytes on the TTY */
 static void readDebugTxt() {
@@ -1490,6 +1491,13 @@ static void readDebugTxt() {
             for (c += 5; *c >= '0' && *c <= '9'; c++) s_dbgItem[0] = s_dbgItem[0] * 10 + (*c - '0');
             if (*c == ',')
                 for (c++; *c >= '0' && *c <= '9'; c++) s_dbgItem[1] = s_dbgItem[1] * 10 + (*c - '0');
+            c--;
+        }
+        if (strncmp(c, "at=", 3) == 0) { /* the player held at X,Y for the act's first second */
+            s_dbgAt[0] = 0;
+            for (c += 3; *c >= '0' && *c <= '9'; c++) s_dbgAt[0] = s_dbgAt[0] * 10 + (*c - '0');
+            if (*c == ',')
+                for (c++; *c >= '0' && *c <= '9'; c++) s_dbgAt[1] = s_dbgAt[1] * 10 + (*c - '0');
             c--;
         }
         if (strncmp(c, "story=", 6) == 0) {
@@ -2504,6 +2512,14 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
         printf("SRUSH debug: item %d\n", (int)s_dbgItem[0]);
         obj_give_item(&s_player, s_dbgItem[0]);
         s_dbgItem[0] = -1;
+    }
+    if (s_dbgAt[0] >= 0 && s_hasUi && !ui_titlecard_active()) {
+        static uint32_t held;
+        s_player.x = s_dbgAt[0] << 8;
+        s_player.y = s_dbgAt[1] << 8;
+        s_player.vel_y = 0;
+        if (++held == 40) objects_respawn_view(); /* the camera is there */
+        if (held == 60) s_dbgAt[0] = -1;
     }
     if (s_dbgRingAt > 0 && s_hasUi && !ui_titlecard_active() && (int32_t)g_dcp_world.frame >= s_dbgRingAt) {
         if (!s_player.gimmick && !s_ssPending && g_dcp_world.frame < (uint32_t)s_dbgRingAt + 240u) { /* held there until it takes him */

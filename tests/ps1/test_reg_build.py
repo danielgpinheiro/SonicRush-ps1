@@ -83,6 +83,20 @@ class Program(unittest.TestCase):
         self.assertEqual(sorted(got - ok), [], "new calls: check that each runs only while its overlay is loaded, then add "
                                                "it to tests/ps1/data/overlay_calls.txt")
 
+    @reg(144, "the 3D objects of zones 2 to 6 are not drawn")
+    def test_REG_144_overlay_parts_keep_their_strings(self):
+        """ZONES.OVL: the battle part is read only for a race, and a race elsewhere takes the parts of zones 4 to 7"""
+        parts = (("start", "zone45", "gmk_wheel gmk_hand gmk_table"), ("zone45", "zone67", "gmk_slide gmk_crane"),
+                 ("zone67", "end", "gmk_glider"))
+        for d, how in ((RELEASE, "playmenu"), (DEBUG, "playmenudbg")):
+            s = symbols(need(d / "srush.elf", f"tools/ps1/mkdisc.sh {how}"))
+            at = {n: s["__sru_zonesovl_start" if n == "start" else f"__sru_zo_{n}"][0][0] - SLOT for n in ("start", "zone45", "zone67", "end")}
+            ovl = need(d / "iso/ZONES.OVL", f"tools/ps1/mkdisc.sh {how}").read_bytes()
+            for a, b, names in parts:
+                for n in names.split():
+                    where = ovl.find(f"mod__{n}__{n}\0".encode())
+                    self.assertTrue(at[a] <= where < at[b], f"{how}: the name of {n} is at {where:x}, outside its part {at[a]:x}..{at[b]:x}")
+
     @reg(124, "floating point in console code")
     def test_REG_124_no_floating_point(self):
         elf = release("srush.elf")

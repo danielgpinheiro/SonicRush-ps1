@@ -377,6 +377,35 @@ class Contents(unittest.TestCase):
             most = max(struct.unpack_from("<5H", lim, i)[2] for i in range(0, len(lim), 16)) if lim else 0  # zone 7 has no 3D gimmicks
             self.assertLessEqual(most, 64, name)
 
+    @reg(145, "the 3D objects of the zones have no texture")
+    def test_REG_145_objects_have_texture_places(self):
+        for z in range(1, 7):
+            p = pack(f"Z{z}GMK")
+            for at in range(0, len(p["MDLH"]), 64):
+                h = struct.unpack_from("<I16sBx7H7I", p["MDLH"], at)
+                name = h[1].split(b"\0")[0].decode()
+                for li in range(h[7]):
+                    _pi, fv, nv, _ff, _nf, mat = struct.unpack_from("<5HB", p["MLIM"], (h[14] + li) * 16)
+                    ti = struct.unpack_from("<H", p["MMAT"], (h[12] + mat) * 28)[0]
+                    x, y, w, hh = struct.unpack_from("<4H", p["MTEX"], (h[13] + ti) * 12 + 4)
+                    uv = [struct.unpack_from("<BB", p["MVTX"], (h[15] + v) * 12 + 8) for v in range(fv, fv + nv)]
+                    self.assertGreater(len(set(uv)), 1, f"{name}, limb {li}: one texel for every corner")
+                    self.assertTrue(all(x <= u < x + w and y <= v < y + hh for u, v in uv), f"{name}, limb {li}: {uv} outside its texture")
+
+    def shown_by_shape(self, zone, name, every):
+        """the objects name the parts they show by DS shape (Obj.shapes): each limb must carry its own"""
+        lim = pack(f"Z{zone}GMK")["MLIM"]
+        shapes = {struct.unpack_from("<H", lim, i + 14)[0] for i in range(0, len(lim), 16)}
+        self.assertEqual(sum(1 << s for s in shapes), every, name)
+
+    @reg(60, "Night Carnival: the hook shows the wrong parts")
+    def test_REG_060_hook_parts(self):
+        self.shown_by_shape(4, "gmk_slide", 0x3FF)
+
+    @reg(61, "Huge Crisis: the crane shows the wrong parts")
+    def test_REG_061_crane_parts(self):
+        self.shown_by_shape(5, "gmk_crane", 0x1FFF)
+
     @reg(77, "texture strips wrong on bosses: the far edge wraps to the near one")
     def test_REG_077_full_width_faces(self):
         for size in (8, 32, 64, 128, 256):

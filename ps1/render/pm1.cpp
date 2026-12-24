@@ -173,7 +173,7 @@ bool loadHeader() {
     s_h = s_models[0]; return s_nmodels != 0;
 }
 
-void prepareMaps() {
+__attribute__((optimize("Os"))) void prepareMaps() {
     const Section *t = sec("MTEX");
     s_npage = s_nclut = 0;
     for (unsigned i = 0; i < 256; i++) { s_pageMap[i] = -1; s_clutMap[i] = -1; }
@@ -908,7 +908,7 @@ inline uint16_t shiftColour(uint16_t c, int r, int g, int b) {
     return (uint16_t)((c & 0x8000u) | (unsigned)b << 10 | (unsigned)g << 5 | (unsigned)r);
 }
 
-void applyPaletteShift(const int sh[3]) {
+__attribute__((optimize("Os"))) void applyPaletteShift(const int sh[3]) {
     const unsigned slot = (unsigned)(s_plp - s_plv);
     const uint32_t want = (uint8_t)sh[0] | (uint32_t)(uint8_t)sh[1] << 8 | (uint32_t)(uint8_t)sh[2] << 16;
     if (want == s_shiftNow[slot]) return;
@@ -1138,7 +1138,7 @@ bool pm1PlayerAttachSecond(DcPlayer *p) {
     return true;
 }
 
-bool pm1PlayerAttach(DcPlayer *p) {
+__attribute__((optimize("Os"))) bool pm1PlayerAttach(DcPlayer *p) {
     s_plv[1].who = nullptr;
     s_plp = &s_plv[0];
     if (!s_pl.ok) return false;
@@ -1281,6 +1281,22 @@ bool pm1PlayerRepeat(const Pm1Drawn &d, int32_t camDx, int32_t camDy) {
     return chainReplay(d.from, d.to, 160, 860, (int)camDx, (int)camDy);
 }
 
+/* s_palette at (sx, sy) from the middle of a 240-line view and z px towards the camera, which looks from the view's middle */
+__attribute__((noinline, optimize("Os"))) static void emitInDepth(int sx, int sy, int z, int zShift, int32_t cz) {
+    constexpr int32_t kPx = 1241; /* 1 px in model units, Q12 (4096 / 0x34cc) */
+    const int effShift = (int)s_h.shift - zShift, midY = g_srViewH / 2;
+    const int32_t at[3] = {toVtxScale(sx * kPx, effShift), toVtxScale((sy + 120 - midY) * kPx, effShift),
+                           -toVtxScale(z * kPx, effShift)};
+    if (cz + at[2] < cz / 6) return; /* at the camera */
+    const unsigned np = s_h.np > 64 ? 64 : s_h.np;
+    for (unsigned i = 0; i < np; i++) {
+        packGteMat(s_gtePal[i], s_palette[i], s_h.shift, zShift, cz);
+        for (int k = 0; k < 3; k++) s_gtePal[i][5 + k] += (uint32_t)at[k];
+    }
+    s_gteCacheValid = false;
+    emitCurrentModel(0, midY - 120, kStageH, zShift, cz + at[2], nullptr, true);
+}
+
 void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
     s_lastDraw = {};
     plFor(p);
@@ -1331,7 +1347,10 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
                             (uint32_t)rz;
     bool useCachedGte = false;
     const bool posed = plPoseCached(frameInt);
-    if (posed && s_gteCacheValid && s_gteCacheRot == rotKey) {
+    /* 0x200 clear (on the rope of Leaf Storm, the hook of Night Carnival, a crane): seen from the view's middle at
+     * the player's own depth, like the object that carries them (StageObj_Draw3DEx) */
+    const bool inDepth = !(p->disp_flags & 0x200);
+    if (!inDepth && posed && s_gteCacheValid && s_gteCacheRot == rotKey) {
         useCachedGte = true;
     } else {
         if (!posed) plPose(frameInt);
@@ -1355,6 +1374,10 @@ void pm1PlayerDraw(const DcPlayer *p, int32_t camX, int32_t camY) {
     const int effShift = (int)s_h.shift - zShift;
     const int32_t cz = (int32_t)(((uint32_t)kStageZMilli << effShift) / 1000u);
     applyPlayerShift(p);
+    if (inDepth) { /* pm1PlayerRepeat moves flat pictures only: s_lastDraw stays empty */
+        emitInDepth(sx, sy, (p->z >> 8) + ((-16 * r[5]) >> 12), zShift, cz);
+        return;
+    }
     const uint32_t from = chainUsed();
     emitCurrentModel(sx, sy, kStageH, zShift, cz, nullptr, useCachedGte);
     s_lastDraw = {from, chainUsed(), (int16_t)sx, (int16_t)sy};
@@ -1478,7 +1501,7 @@ void drawPoseInView(const int32_t rot[9], int32_t scaleQ12, const int32_t trans[
 
 /* DC G3i_LookAt_ (dcp_model_titlecard_view): z = normalize(eye - at), x = normalize(up x z) with up = (0,1,0),
  * y = z x x; camRot[i*3+j] = view.m[i][j] (columns x, y, z). eye / at in Q12 DS units. */
-static void lookAtRot(const int32_t eye[3], const int32_t at[3], int32_t camRot[9]) {
+static __attribute__((optimize("Os"))) void lookAtRot(const int32_t eye[3], const int32_t at[3], int32_t camRot[9]) {
     int32_t z[3], x[3], y[3];
     int32_t d[3] = {(eye[0] - at[0]) >> 6, (eye[1] - at[1]) >> 6, (eye[2] - at[2]) >> 6}; /* Q6: squares fit */
     uint32_t l = isqrt32((uint32_t)(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
@@ -1511,7 +1534,7 @@ static void posePlayerCurrent() {
     s_gteCacheValid = false;
 }
 
-void pm1PlayerDrawTitleCard(const DcPlayer *p, const int32_t eye[3], const int32_t at[3], int32_t mx, int32_t my,
+__attribute__((optimize("Os"))) void pm1PlayerDrawTitleCard(const DcPlayer *p, const int32_t eye[3], const int32_t at[3], int32_t mx, int32_t my,
                             int zoom, int32_t lightQ12, int bucket) {
     plFor(p);
     if (!p || !s_pl.ok || plModel() >= (int)s_nmodels) return;
@@ -1562,7 +1585,7 @@ void pm1PlayerDrawTitleCard(const DcPlayer *p, const int32_t eye[3], const int32
     chainSubOtEnd(sub, kSubOtNodes, bucket);
 }
 
-void pm1PlayerDrawResults(const int32_t pos[3], int32_t scaleQ12, uint16_t rotY, int32_t jnt, int32_t vis,
+__attribute__((optimize("Os"))) void pm1PlayerDrawResults(const int32_t pos[3], int32_t scaleQ12, uint16_t rotY, int32_t jnt, int32_t vis,
                           int32_t frameFx, int bucket) {
     if (!s_pl.ok || s_nmodels == 0) return;
     s_h = s_models[0];
@@ -2032,12 +2055,14 @@ __attribute__((optimize("Os"))) bool pm1LoadGmkFromCd(uint32_t pakLba, uint32_t 
 }
 
 /* Render one 3D stage gimmick from s_gmk (StageObj_LoadModelSimple: Wheel2D, Hand2d, GmkTable,
- * CraneSlide, Crane, Glider, RopeC). Supports vis-node mask, material-shape mask, textured & flat. */
+ * CraneSlide, Crane, Glider, RopeC). `shapes`: the parts the object shows (ObjModelView.shapes; the packer put each
+ * limb's DS shape in its last field). `offaxis` (disp_flags 0x200): seen from its own middle, else from the
+ * view's (om_place: dcm_camera_stage). */
 static void emitGmkModel(unsigned mIdx, int screenX, int screenY, int hFocal, int zShift, int32_t cz,
-                         const int32_t rot[9], uint32_t visMask, uint32_t matMask) {
+                         const int32_t rot[9], uint32_t shapes, bool offaxis) {
     const Section *lim = gmkSec("MLIM"), *vtx = gmkSec("MVTX"), *fac = gmkSec("MFAC"),
                   *mat = gmkSec("MMAT"), *tex = gmkSec("MTEX");
-    if (!lim || !vtx || !fac || !mat || mIdx >= s_gmk.nmodels) return;
+    if (!lim || !vtx || !fac || !mat || !tex || mIdx >= s_gmk.nmodels) return;
     const Header &mh = s_gmk.models[mIdx];
 
     int32_t m[12];
@@ -2045,128 +2070,52 @@ static void emitGmkModel(unsigned mIdx, int screenX, int screenY, int hFocal, in
     m[3] = rot[1]; m[4] = rot[4]; m[5] = rot[7];
     m[6] = rot[2]; m[7] = rot[5]; m[8] = rot[8];
     m[9] = 0;      m[10] = 0;     m[11] = 0;
+    int ofx = screenX + 160, ofy = screenY + 120;
+    if (!offaxis) { /* the place in model units (1 px = 4096 / 0x34cc = 1241 / 4096), y up */
+        const int midY = g_srViewH / 2;
+        m[9] = (ofx - 160) * 1241;
+        m[10] = (midY - ofy) * 1241;
+        ofx = 160;
+        ofy = midY;
+    }
 
     uint32_t gteMat[8];
     packGteMat(gteMat, m, mh.shift, zShift, cz);
     gteLoadFast(gteMat);
-    write<Register::OFX>((uint32_t)(screenX + 160) << 16);
-    write<Register::OFY>((uint32_t)(screenY + 120) << 16);
+    write<Register::OFX>((uint32_t)ofx << 16);
+    write<Register::OFY>((uint32_t)ofy << 16);
     write<Register::H>((uint32_t)hFocal);
 
-    const uint32_t pageHi = ((uint32_t)(s_gmk.pageX / 64u) | (s_gmk.pageY ? (1u << 4) : 0u)) << 16;
-
+#if SR_LIMB_ASM /* the player's loop (limb_hot.S); every part of these models is textured and opaque (pack_zone_gmk.py) */
+    ChainFast cf;
+    chainFastBegin(cf);
+    SrLimbDrawArgs da = {};
+    da.arena = cf.arena;
+    da.ot = cf.ot;
+    da.used = cf.used;
+    da.cap = cf.cap;
+    da.zShift = 8;
+    da.tintRgb = 0x00808080u;
+    da.pageHi = ((uint32_t)(s_gmk.pageX / 64u) | (s_gmk.pageY ? (1u << 4) : 0u)) << 16;
     for (unsigned li = 0; li < mh.nl; li++) {
         const uint8_t *le = lim->data + (mh.fl + li) * 16u;
-        const unsigned vis = le[11];
-        if (vis < 32 && !((visMask >> vis) & 1u)) continue;
-        const unsigned material = le[10];
-        if (material < 32 && !((matMask >> material) & 1u)) continue;
-
-        const unsigned fv = *(const uint16_t *)(le + 2), nv = *(const uint16_t *)(le + 4);
-        const unsigned ff = *(const uint16_t *)(le + 6), nf = *(const uint16_t *)(le + 8);
-        const uint8_t *me = mat->data + (mh.fm + material) * 28u;
-        const unsigned ti = *(const uint16_t *)me;
-        const uint16_t mflags = *(const uint16_t *)(me + 2);
-        if (mflags & 0x80u) continue;
-
-        const bool semiTrans = (mflags & 0x10u) != 0;
-        const bool hasTex = (ti < mh.nt) && tex;
-        uint32_t clutHi = 0, flatBgr = 0x00808080u;
-        if (hasTex) {
-            const uint8_t *te = tex->data + (mh.ft + ti) * 12u;
-            const unsigned cl = *(const uint16_t *)(te + 2);
-            if (cl >= 20u) continue;
-            clutHi = (((uint32_t)s_gmk.clutY << 6) | cl) << 16;
-        } else {
-            const uint32_t diff = le32(me + 4);
-            const uint32_t r = (diff >> 16) & 0xFFu;
-            const uint32_t g = (diff >> 8) & 0xFFu;
-            const uint32_t b = diff & 0xFFu;
-            flatBgr = (b << 16) | (g << 8) | r;
-        }
-
-        const uint8_t *baseV = vtx->data + (mh.fv + fv) * kVtxBytes;
-        const unsigned countV = nv > 64 ? 64 : nv;
-        const bool cullBack = (mflags & kMfCullBack) != 0;
-        const bool cullFront = (mflags & kMfCullFront) != 0;
-        const unsigned cullMode = (cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u);
-
-        for (unsigned k = 0; k < countV; k++) {
-            const uint8_t *vk = baseV + k * kVtxBytes;
-            write<Register::VXY0>((uint32_t)le16(vk) | ((uint32_t)le16(vk + 2) << 16));
-            write<Register::VZ0>(le16(vk + 4));
-            asm volatile("nop\nnop" ::: "memory");
-            Kernels::rtps();
-            s_rec[k].sxy = (int32_t)readRaw<Register::SXY2>();
-            s_rec[k].sz = (int32_t)(uint16_t)readRaw<Register::SZ3>();
-            s_uv[k] = le16(vk + 8);
-        }
-
-        for (unsigned fi = 0; fi < nf; fi++) {
-            const uint8_t *fe = fac->data + (mh.ff + ff + fi) * 8u;
-            const unsigned n = fe[0] == 4 ? 4 : 3;
-            const unsigned i0 = fe[4], i1 = fe[5], i2 = fe[6];
-            if (s_rec[i0].sz < 16 || s_rec[i1].sz < 16 || s_rec[i2].sz < 16) continue;
-            const unsigned i3 = (n == 4) ? fe[7] : i2;
-            if (n == 4 && s_rec[i3].sz < 16) continue;
-            const int32_t sxy0 = s_rec[i0].sxy, sxy1 = s_rec[i1].sxy, sxy2 = s_rec[i2].sxy;
-            if (cullMode) {
-                const int x0 = (int16_t)sxy0, y0 = sxy0 >> 16;
-                const int x1 = (int16_t)sxy1, y1 = sxy1 >> 16;
-                const int x2 = (int16_t)sxy2, y2 = sxy2 >> 16;
-                const int cross1 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
-                bool cull = (cullMode == 1) ? (cross1 >= 0) : (cross1 <= 0);
-                if (cull && n == 4) {
-                    const int32_t sxy3 = s_rec[i3].sxy;
-                    const int x3 = (int16_t)sxy3, y3 = sxy3 >> 16;
-                    const int cross2 = (x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1);
-                    cull = (cullMode == 1) ? (cross2 >= 0) : (cross2 <= 0);
-                }
-                if (cull) continue;
-            }
-            const int dz = (s_rec[i0].sz + s_rec[i1].sz + s_rec[i2].sz + s_rec[i3].sz) >> 2;
-            int b = 160 + (dz >> 6);
-            if (b < 160) b = 160;
-            else if (b > 860) b = 860;
-            if (hasTex) {
-                if (n == 4) {
-                    uint32_t *p = chainPrim(9, b);
-                    if (!p) break;
-                    p[0] = semiTrans ? 0x2E808080u : 0x2C808080u;
-                    p[1] = (uint32_t)sxy0;          p[2] = clutHi | s_uv[i0];
-                    p[3] = (uint32_t)sxy1;          p[4] = pageHi | s_uv[i1];
-                    p[5] = (uint32_t)sxy2;          p[6] = s_uv[i2];
-                    p[7] = (uint32_t)s_rec[i3].sxy; p[8] = s_uv[i3];
-                } else {
-                    uint32_t *p = chainPrim(7, b);
-                    if (!p) break;
-                    p[0] = semiTrans ? 0x26808080u : 0x24808080u;
-                    p[1] = (uint32_t)sxy0; p[2] = clutHi | s_uv[i0];
-                    p[3] = (uint32_t)sxy1; p[4] = pageHi | s_uv[i1];
-                    p[5] = (uint32_t)sxy2; p[6] = s_uv[i2];
-                }
-            } else {
-                if (n == 4) {
-                    uint32_t *p = chainPrim(6, b);
-                    if (!p) break;
-                    p[0] = 0xE1000200u;
-                    p[1] = (semiTrans ? 0x2A000000u : 0x28000000u) | flatBgr;
-                    p[2] = (uint32_t)sxy0;
-                    p[3] = (uint32_t)sxy1;
-                    p[4] = (uint32_t)sxy2;
-                    p[5] = (uint32_t)s_rec[i3].sxy;
-                } else {
-                    uint32_t *p = chainPrim(5, b);
-                    if (!p) break;
-                    p[0] = 0xE1000200u;
-                    p[1] = (semiTrans ? 0x22000000u : 0x20000000u) | flatBgr;
-                    p[2] = (uint32_t)sxy0;
-                    p[3] = (uint32_t)sxy1;
-                    p[4] = (uint32_t)sxy2;
-                }
-            }
-        }
+        if (!((shapes >> (le[14] & 31u)) & 1u)) continue;
+        const uint8_t *me = mat->data + (mh.fm + le[10]) * 28u;
+        const unsigned ti = le16(me), cull = le16(me + 2) & (kMfCullBack | kMfCullFront);
+        if (ti >= mh.nt) continue;
+        da.clutHi = (((uint32_t)s_gmk.clutY << 6) | le16(tex->data + (mh.ft + ti) * 12u + 2)) << 16;
+        da.verts = vtx->data + (mh.fv + le16(le + 2)) * kVtxBytes;
+        da.nv = le16(le + 4);
+        da.faces = fac->data + (mh.ff + le16(le + 6)) * 8u;
+        da.nf = le16(le + 8);
+        da.cullMode = cull == kMfCullBack ? 1u : cull == kMfCullFront ? 2u : 0u;
+        srLimbDraw(&da);
     }
+    cf.used = da.used;
+    cf.prims = da.prims;
+    cf.words = da.words;
+    chainFastEnd(cf);
+#endif
 }
 
 /* Render a StageObj_LoadModelSimple 3D effect model (eff_barrier / eff_magnet):
@@ -2365,16 +2314,6 @@ void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY, const Dc
             scaledM[row * 3 + 2] = (baseM[row * 3 + 2] * sc) >> 12;
         }
 
-        uint32_t visMask = 0xFFFFFFFFu, matMask = 0xFFFFFFFFu;
-        if (strcmp(shortName, "gmk_crane") == 0) {
-            matMask = v.shapes;
-        } else if (strcmp(shortName, "gmk_slide") == 0) {
-            visMask = 0;
-            if (v.shapes & 0x01fu) visMask |= (1u << 1);
-            if (v.shapes & 0x3e0u) visMask |= (1u << 2);
-            if (!visMask) continue;
-        }
-
         const Header &mh = s_gmk.models[mIdx];
         const int zShift = (mh.shift > 9) ? (int)(mh.shift - 9) : 0;
         const int effShift = (int)mh.shift - zShift;
@@ -2387,7 +2326,7 @@ void pm1DrawObjectModels(const DcPlayer *p, int32_t camX, int32_t camY, const Dc
             const int sx = (int)((v.x >> 8) - camX - 160);
             const int sy = (int)(((v.y + rep * v.rep_dy) >> 8) - camY - 120);
             if (sx < -280 || sx > 280 || sy < -240 || sy > g_srViewH) continue;
-            emitGmkModel((unsigned)mIdx, sx, sy, kStageH, zShift, cz, scaledM, visMask, matMask);
+            emitGmkModel((unsigned)mIdx, sx, sy, kStageH, zShift, cz, scaledM, v.shapes, v.persp != 0);
         }
     }
 

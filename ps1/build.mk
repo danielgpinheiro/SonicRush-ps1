@@ -113,5 +113,11 @@ endif
 include $(ROOT)/../SonicRush_nugget/psyqo/psyqo.mk
 
 # Tiny hot inner-loop units compiled at -O2 (placed AFTER psyqo.mk so -O2 overrides -Os without bloating .text)
+# ZONES.OVL is read in parts (overlay.ld: the battle part only for a race, a zone's part freed in a race elsewhere): each
+# file keeps its own strings, or the linker merges them all into one part (REG-144: the 3D objects lost their names)
+ZONES_OVL_OBJS := $(addsuffix .o,$(addprefix objects/obj_,water pwater mirage pmirage carnival pcarnival crisis pcrisis altitude paltitude deadline pdeadline)) game/vs_ps1.o vs/vs.o vs/vs_cpu.o
+$(ZONES_OVL_OBJS): CPPFLAGS += -fno-merge-constants
+$(ZONES_OVL_OBJS): $(ROOT)/ps1/build.mk
+
 render/pm1.o render/stage.o objects/obj_colmap.o ui/ui_data.o player/dcp_probe.o player/dcp_object.o player/dcp_math.o objects/obj_manager.o ui/ui_draw.o objects/obj_rect.o objects/obj_ring.o render/ps1_spr.o gpu_chain.o render/sp3d_ps1.o render/sp_ps1.o special/sp_math.o special/sp_map.o special/sp_gimmick.o special/sp_player.o special/sp_camera.o special/sp_core.o special/sp_model.o special/sp_sprite.o: CPPFLAGS += -O2
 

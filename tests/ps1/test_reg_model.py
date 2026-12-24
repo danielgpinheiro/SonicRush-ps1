@@ -585,7 +585,7 @@ int main() {
         out = packets(pm1(r"""
 int main() {
     load();
-    static DcPlayer p; p.x = 160 << 8; p.y = 120 << 8;
+    static DcPlayer p; p.x = 160 << 8; p.y = 120 << 8; p.disp_flags = 0x200;
     CHECK(sr::pm1PlayerAttach(&p), "attach");
     for (int i = 0; i < 3; i++) { sr::pm1PlayerDraw(&p, 0, 0); CHECK(s_gteCacheValid, "no cache"); }
     dump();
@@ -595,6 +595,33 @@ int main() {
         self.assertEqual(n, 3)
         self.assertEqual(out[:n], out[n:2 * n])
         self.assertEqual(out[:n], out[2 * n:])
+
+    @reg(57, "Leaf Storm: Sonic leaves the rope he swings on")
+    def test_REG_057_player_in_depth(self):
+        """on the rope, the hook and the crane (0x200 clear) the player is drawn at his depth, seen from the middle of the view"""
+        m = Mesh(9, [(-1, (0, 0, 0))]).limb([(-1, -1, 0, 0), (1, -1, 0, 0), (0, 2, 0, 0)], [(0, 1, 2)])
+        raw = dca([1], lambda f: [((0, 0, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        places = [(x, y, z) for x in (100, 160, 230) for y in (80, 120, 160) for z in (-120, -40, 0, 60)]
+        # rot3 0x40 turns the model to the front: its middle is 16 px under the player's place
+        out = packets(pm1("""
+int main() {
+    load();
+    static DcPlayer p; p.rot3 = 0x40;
+    CHECK(sr::pm1PlayerAttach(&p), "attach");
+    static const int at[][3] = {""" + ", ".join("{%d, %d, %d}" % p for p in places) + """};
+    for (auto &a : at) { p.x = a[0] << 8; p.y = a[1] << 8; p.z = a[2] << 8; sr::pm1PlayerDraw(&p, 0, 0); }
+    dump();
+}
+""", m.pak(player_sections(raw)), asm=True))
+        self.assertEqual(len(out), len(places))
+        dist = 50.39 * 3.2998
+        for (x, y, z), pk in zip(places, out):
+            pts = corners(pk[1])
+            k = dist / (dist - z)
+            self.assertAlmostEqual(sum(c[0] for c in pts) / 3, 160 + (x - 160) * k, delta=1.5, msg=f"x at {x, y, z}")
+            self.assertAlmostEqual(sum(c[1] for c in pts) / 3, 120 + (y + 16 - 120) * k, delta=1.5, msg=f"y at {x, y, z}")
+            wide = max(c[0] for c in pts) - min(c[0] for c in pts)
+            self.assertAlmostEqual(wide, 2 * 3.2998 * k, delta=1.5, msg=f"size at {x, y, z}")
 
 
 class Bosses(unittest.TestCase):

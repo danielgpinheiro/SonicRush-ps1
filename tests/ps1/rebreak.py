@@ -35,6 +35,17 @@ def poke(tag, at, new):
     return f
 
 
+def every(tag, size, at, new):
+    """the same bytes in each entry of a table"""
+    def f(b):
+        b = bytearray(b)
+        _at, off, n = section(b, tag)
+        for o in range(off + at, off + n, size):
+            b[o:o + len(new)] = new
+        return bytes(b)
+    return f
+
+
 def sonic_colours(b):
     """each entry of the boss palettes shows the colours of the model's first one"""
     b = bytearray(b)
@@ -195,6 +206,11 @@ BREAKS = [
     E("REG_142_defeat", "the lower half is not turned", (BOSS, "right ^ half ^ (unsigned)id", "right ^ (unsigned)id")),
     E("REG_142_defeat", "no flash", (BOSS, "    ps1SprMasterBright(1, (int16_t)boss_brightness());", "")),
     E("REG_143_no_white", "the dial with the white base", ("dreamcast/game/menus/mn_psel.c", "MNI(418), MNI(132), MNF(1.0f), 1 << 2, 0", "MNI(418), MNI(132), MNF(1.0f), 0, 0")),
+    E("REG_057_player_in_depth", "the player is drawn flat at his place", (PM1, "    const bool inDepth = !(p->disp_flags & 0x200);", "    const bool inDepth = false;")),
+    E("REG_060_hook_parts", "the parts are not named", data=(PACKS + "Z4GMK.PAK", every(b"MLIM", 16, 14, bytes(2)))),
+    E("REG_061_crane_parts", "the parts are not named", data=(PACKS + "Z5GMK.PAK", every(b"MLIM", 16, 14, bytes(2)))),
+    E("REG_144_overlay_parts", "the linker merges the strings", ("ps1/build.mk", "$(ZONES_OVL_OBJS): CPPFLAGS += -fno-merge-constants\n", ""), tier="build", build=["playmenu", "playmenudbg"]),
+    E("REG_145_objects", "the places in the texture are not written", data=(PACKS + "Z3GMK.PAK", every(b"MVTX", 12, 8, bytes(2)))),
 ]
 
 
