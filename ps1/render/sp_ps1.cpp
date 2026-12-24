@@ -132,7 +132,7 @@ const Toc *find(const char *name) {
 }
 bool openPak() {
     uint32_t size = 0;
-    if (!sr_ftbFind("SP.PAK", &s_pakLba, &size)) return false;
+    if (!sr_ftbNeed("SP.PAK", &s_pakLba, &size)) return false;
     uint8_t *sec = static_cast<uint8_t *>(heapAlloc(2048, false));
     if (!sec || !sr_cdReadBlocking(s_pakLba, 1, sec) || memcmp(sec, "SRVF", 4)) return false;
     s_ntoc = *reinterpret_cast<uint32_t *>(sec + 4);

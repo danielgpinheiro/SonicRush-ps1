@@ -195,7 +195,7 @@ void cs3d_scene(const char *pack) {
     /* CS3D.BIN (pack_cs3d.py): sector 0 indexes the packs, {name[16], first sector, size} */
     uint32_t base = 0, all = 0;
     bool found = false;
-    if (sr_ftbFind("CS3D.BIN", &base, &all) && sr_cdReadBlocking(base, 1, s_scratch) &&
+    if (sr_ftbNeed("CS3D.BIN", &base, &all) && sr_cdReadBlocking(base, 1, s_scratch) &&
         memcmp(s_scratch, "CS3D", 4) == 0) {
         const uint32_t n = (uint32_t)(s_scratch[4] | s_scratch[5] << 8);
         for (uint32_t i = 0; i < n && 8u + (i + 1u) * 24u <= 2048u; i++) {

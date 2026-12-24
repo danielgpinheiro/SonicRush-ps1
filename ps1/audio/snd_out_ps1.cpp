@@ -307,7 +307,7 @@ bool ps1AudioLoadIcon(void) {
         s_spuInited = true;
     }
     uint32_t lba = 0, sz = 0;
-    return sr_ftbFind("LOADICON.BIN", &lba, &sz) && sz == PS1_SPU_ICON_BYTES &&
+    return sr_ftbNeed("LOADICON.BIN", &lba, &sz) && sz == PS1_SPU_ICON_BYTES &&
            streamCdToSpu(lba, 0, sz, PS1_SPU_ICON_BASE);
 }
 
@@ -320,7 +320,7 @@ int ps1AudioBootPreload(void) {
 
     uint32_t lba = 0, sz = 0;
     /* 1. Preload CORE.SRB wave blob into 0x01000..0x30FFF (192 KiB cap). */
-    if (!g_srSndCoreLoaded && sr_ftbFind("CORE.SRB", &lba, &sz) && sz >= sizeof(SrbHeader)) {
+    if (!g_srSndCoreLoaded && sr_ftbNeed("CORE.SRB", &lba, &sz) && sz >= sizeof(SrbHeader)) {
         SrbHeader hdr;
         if (readCdRange(lba, 0, sizeof(hdr), reinterpret_cast<uint8_t *>(&hdr)) &&
             hdr.magic == SRB_MAGIC && hdr.version == SRB_VERSION &&
@@ -333,7 +333,7 @@ int ps1AudioBootPreload(void) {
     }
 
     /* 2. Preload JINGLE.SRB ("PS1JINGL" v1) into 0x31000..0x38FFF (32 KiB cap). */
-    if (!g_srSndJingleLoaded && sr_ftbFind("JINGLE.SRB", &lba, &sz) && sz >= 16u) {
+    if (!g_srSndJingleLoaded && sr_ftbNeed("JINGLE.SRB", &lba, &sz) && sz >= 16u) {
         uint8_t hdr[16 + kMaxJingles * 36u];
         const uint32_t headBytes = sz < sizeof(hdr) ? sz : (uint32_t)sizeof(hdr);
         if (readCdRange(lba, 0, headBytes, hdr) && memcmp(hdr, "PS1JINGL", 8) == 0 && le16(hdr + 8) == 1u) {

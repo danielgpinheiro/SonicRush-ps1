@@ -164,6 +164,7 @@ class Stages(Case):
     def test_REG_147_scroll_speed(self):
         r = boss(1, 2, 1)
         fps = [p["fps"] for p in r.perf if p["t"] * 60 > next(f for f, v in r.at("s_bossStarted") if v) + 300]
+        self.assertTrue(fps, "so slow that the fight is never reached")
         self.assertGreater(sorted(fps)[len(fps) // 2], 13, "frames a second, the middle value of the fight")
 
     @reg(54, "the navigator's face is never drawn")

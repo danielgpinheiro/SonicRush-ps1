@@ -354,7 +354,7 @@ bool g_ps1UiBgBoss = false; /* core.cpp: the stage is a 3D boss stage (art goes 
 __attribute__((optimize("Os"))) static bool uiBgLoad(int idx, const char *id) {
     if (idx == s_uiBgCur) return true;
     uint32_t lba = 0, size = 0;
-    if (!sr_ftbFind("UIBG.BIN", &lba, &size) || size < (uint32_t)(idx + 1) * 32768u) return false;
+    if (!sr_ftbNeed("UIBG.BIN", &lba, &size) || size < (uint32_t)(idx + 1) * 32768u) return false;
     s_uiPageX = g_ps1UiBgBoss ? 960 : 768;
     s_uiPageY = g_ps1UiBgBoss ? 256 : 0;
     if (!g_ps1UiBgBoss) sr::stageLendUiPage(true);
@@ -528,7 +528,7 @@ __attribute__((optimize("Os"))) bool ps1NaviFromCd(int chara, int lang, const ui
                                                     unsigned pages, uint8_t *scratch32k) {
     uint32_t lba = 0, size = 0;
     s_naviN = 0;
-    if (!sr_ftbFind(chara ? "NAVI_C.PAK" : "NAVI_T.PAK", &lba, &size) || !sr_cdReadBlocking(lba, 1, scratch32k)) return false;
+    if (!sr_ftbNeed(chara ? "NAVI_C.PAK" : "NAVI_T.PAK", &lba, &size) || !sr_cdReadBlocking(lba, 1, scratch32k)) return false;
     if (memcmp(scratch32k, "NVBF", 4) != 0) return false;
     const uint8_t *h = scratch32k + 4;
     if (le16(h + 6) > pages) h += 8;          /* the final boss: the variant with fewer faces */

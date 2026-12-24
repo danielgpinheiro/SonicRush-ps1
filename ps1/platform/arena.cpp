@@ -80,7 +80,7 @@ bool lowSlotIsBoss() { return s_lowBoss; }
 bool lowSlotBoss() {
     if (s_lowBoss) return true;
     uint32_t lba = 0, size = 0;
-    if (!sr_ftbFind("BOSSRT.OVL", &lba, &size) || size == 0 || size > (uint32_t)(__sru_overlay_slot - __sru_low_slot)) return false;
+    if (!sr_ftbNeed("BOSSRT.OVL", &lba, &size) || size == 0 || size > (uint32_t)(__sru_overlay_slot - __sru_low_slot)) return false;
     if (!sr_cdReadBlocking(lba, (size + 2047u) >> 11, __sru_low_slot)) return false;
     syscall_flushCache();
     s_lowBoss = true;

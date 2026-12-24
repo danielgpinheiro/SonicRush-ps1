@@ -21,5 +21,7 @@ void loadingScene();
 void loadingTick();
 /* the load is over: puts the corner back and gives the hidden buffer a valid picture. Once a frame, before its list. */
 void loadingEnd();
+/* something else was drawn over both framebuffers during the load (disc_error.cpp): start again */
+void loadingForget();
 
 }  // namespace sr

@@ -137,7 +137,7 @@ void loadRoute(int who, int chara) {
     uint32_t lba = 0, sz = 0;
     s_route[who] = nullptr;
     s_routeSize[who] = 0;
-    if (!sr_ftbFind(name, &lba, &sz) || !sz) { printf("SRUSH vs: %s missing\n", name); return; }
+    if (!sr_ftbNeed(name, &lba, &sz) || !sz) { printf("SRUSH vs: %s missing\n", name); return; }
     uint8_t *p = arenaAny((sz + 2047u) & ~2047u);
     if (!p || !sr_cdReadBlocking(lba, (sz + 2047u) >> 11, p)) { printf("SRUSH vs: no room for %s\n", name); return; }
     s_route[who] = p;

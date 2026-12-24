@@ -239,6 +239,9 @@ class Pictures(Case):
         self.assertGreater(light, .5, "results")
 
 
+BLUE = lambda r, g, b: r < 16 and g < 16 and 60 < b < 90      # noqa: E731  (the disc error screen)
+
+
 class Disc(Case):
     @reg(88, "a lost answer of the CD drive stops the console")
     def test_REG_088_lost_answer(self):
@@ -255,8 +258,31 @@ class Disc(Case):
         self.assertRegex(out, r"z22/blz bound .* mod=1 obj=1 ui=1 aud=1")
         self.assertGreater(w["g_srCoreTick"][-1], 300, "the act does not run")
 
-    @known_failure(94, "a file that cannot be read: the act starts half empty, without a word")
+    @reg(94, "a file that cannot be read: the act starts half empty, without a word")
     def test_REG_094_missing_file(self):
+        for f in ("Z1SPR.PAK", "MENUS.OVL", "Z_Z1S.SRB"):
+            with self.subTest(f):
+                r = scenario("missing_" + f[:-4].lower(), "story=0,1,0 card=0" if f[0] == "Z" else "card=0", 2400, disc_edit=self.without(f), every=20)
+                self.assertTrue(r.has(f"SRUSH disc error: {f} is not on the disc"), "no message")
+                self.assertEqual(r.word("g_srDiscErrorShown"), 1)
+                self.message(r.shots(2200)[-1][1])
+
+    @reg(94, "a file that cannot be read: the act starts half empty, without a word")
+    def test_REG_094_failed_read(self):
+        """every attempt of one read fails: the message, and after START the act loads as if nothing had happened"""
+        r = scenario("cdfail", "cddrop=20 cddropmore=2 cdretry=240 story=0,0,0 card=0", 4600, every=10)
+        self.assertEqual([r.word(w) for w in ("g_srDiscErrors", "g_srDiscErrorShown", "g_srCdGiveUps")], [1, 0, 0])
+        self.assertTrue(r.has("z11/son bound .* obj=1 ui=1 aud=1"), "the act does not start")
+        shown = [p for f, p in r.shots() if emu.share(p, (0, 0, 320, 80), BLUE) > .95]
+        self.assertTrue(shown, "no message on the screen")
+        self.message(shown[-1])
+
+    def message(self, p):
+        self.assertGreater(emu.share(p, (0, 0, 320, 80), BLUE), .95, "not the error screen")
+        self.assertGreater(emu.share(p, (100, 80, 220, 95), YELLOW), .05, "no title")
+        self.assertGreater(emu.share(p, (30, 105, 290, 155), lambda r, g, b: min(r, g, b) > 200), .05, "no text")
+
+    def without(self, name):
         def drop(f):
             """one file out of the file table: its hash is changed and the table's checksum made right again"""
             import filetable
@@ -267,17 +293,16 @@ class Disc(Case):
             assert at % emu.SECTOR == emu.HEAD and len(body) <= 4000
             raw = bytearray(b"".join(data[at + k * emu.SECTOR:at + k * emu.SECTOR + 2048] for k in range(2)))
             for i in range(n):
-                if struct.unpack_from("<I", raw, 16 + 12 * i)[0] == filetable.path_hash("DATA/Z1SPR.PAK"):
+                if struct.unpack_from("<I", raw, 16 + 12 * i)[0] == filetable.path_hash("DATA/" + name):
                     struct.pack_into("<I", raw, 16 + 12 * i, 1)
                     break
             else:
-                raise RuntimeError("Z1SPR.PAK is not in the table")
+                raise RuntimeError(name + " is not in the table")
             struct.pack_into("<I", raw, 12, filetable.zlib.crc32(raw[16:16 + 12 * n]))
             for k in range(2):
                 f.seek(at + k * emu.SECTOR)
                 f.write(raw[k * 2048:(k + 1) * 2048])
-        r = scenario("missing_file", "story=0,1,0 card=0", 2400, disc_edit=drop)
-        self.assertFalse(r.has("z12/son bound .* obj=0"), "the act runs with no objects, sprites or HUD, and no message")
+        return drop
 
 
 class Sound(Case):

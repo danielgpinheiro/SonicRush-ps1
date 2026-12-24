@@ -471,7 +471,7 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     ensureAudioInit();
 
     /* 1. Load MENUS.OVL into OverlaySlot (0x801C0000). */
-    if (!sr_ftbFind("MENUS.OVL", &lba, &sz) || sz == 0 || sz > SR_ARENA_OVERLAY_BYTES) {
+    if (!sr_ftbNeed("MENUS.OVL", &lba, &sz) || sz == 0 || sz > SR_ARENA_OVERLAY_BYTES) {
         printf("SRUSH menus: MENUS.OVL missing or oversized (%u B)\n", (unsigned)sz);
         return false;
     }
@@ -490,7 +490,7 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     }
 
     /* 2. Load TRIG.BIN (dcp_sin / dcp_cos for affine & 3D menu models). */
-    if (!sr_ftbFind("TRIG.BIN", &lba, &sz) || sz < 16640) {
+    if (!sr_ftbNeed("TRIG.BIN", &lba, &sz) || sz < 16640) {
         printf("SRUSH menus: TRIG.BIN missing\n");
         return false;
     }
@@ -501,7 +501,7 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
 
     /* 4. Read MNDATA.PAK TOC into PackArena (6 sectors = 12 KiB). */
     uint32_t mnLba = 0, mnSz = 0;
-    if (!sr_ftbFind("MNDATA.PAK", &mnLba, &mnSz) || mnSz < 2048) {
+    if (!sr_ftbNeed("MNDATA.PAK", &mnLba, &mnSz) || mnSz < 2048) {
         printf("SRUSH menus: MNDATA.PAK missing\n");
         return false;
     }
@@ -523,7 +523,7 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
 
     /* 5. Load MN3D.PAK (Sonic + Blaze .pm1 + sets 0/1/2 DANI/DVIS) into PackArena & stream VRAM tail. */
     uint32_t m3Lba = 0, m3Sz = 0;
-    if (sr_ftbFind("MN3D.PAK", &m3Lba, &m3Sz) && m3Sz >= 2048) {
+    if (sr_ftbNeed("MN3D.PAK", &m3Lba, &m3Sz) && m3Sz >= 2048) {
         uint8_t *pm = g_arena[kArPack].mark();
         uint8_t *hdrSec = g_arena[kArPack].alloc(2048, 64);
         uint32_t resBytes = m3Sz;
@@ -855,13 +855,13 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         g_arena[kArOverlay].reset();
         uint32_t bLba = lba, bSz = sz;
         if (!lowSlotBoss()) { printf("SRUSH core: BOSSRT.OVL load fail\n"); return false; }
-        if (!sr_ftbFind("BOSSEX.OVL", &lba, &sz) || sz == 0) { printf("SRUSH core: BOSSEX.OVL missing\n"); return false; }
+        if (!sr_ftbNeed("BOSSEX.OVL", &lba, &sz) || sz == 0) { printf("SRUSH core: BOSSEX.OVL missing\n"); return false; }
         const uint32_t ovlAligned = (sz + 2047u) & ~2047u;
         uint8_t *ovlDst = g_arena[kArOverlay].alloc(ovlAligned, 64);
         if (!ovlDst || !sr_cdReadBlocking(lba, ovlAligned >> 11, ovlDst)) { printf("SRUSH core: BOSSEX.OVL fail\n"); return false; }
         syscall_flushCache();
 
-        if (!sr_ftbFind("TRIG.BIN", &lba, &sz) || sz < 16640) return false;
+        if (!sr_ftbNeed("TRIG.BIN", &lba, &sz) || sz < 16640) return false;
         uint8_t *trigBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
         if (!trigBuf || !sr_cdReadBlocking(lba, (sz + 2047u) >> 11, trigBuf)) return false;
         const s16 *trig = reinterpret_cast<const s16 *>(trigBuf);
@@ -878,7 +878,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         }
 #endif
         /* Load BSPR.PAK (ex_fix_moji, itm_ring, ex_vs) into OverlaySlot */
-        if (sr_ftbFind("BSPR.PAK", &lba, &sz) && sz >= 2048) {
+        if (sr_ftbNeed("BSPR.PAK", &lba, &sz) && sz >= 2048) {
             uint8_t *pm = g_arena[kArOverlay].mark();
             uint8_t *hdrSec = g_arena[kArOverlay].alloc(2048, 64);
             uint32_t sprResAligned = 0;
@@ -992,7 +992,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     g_ps1UiBgBoss = bossSpec != nullptr; /* title-card art page: (960,256) on boss stages, else lent (768,0) */
     /* 0. Load overlay into 0x801C0000: BOSS<N>.OVL on boss stages, else ZONES.OVL on normal stages. */
     if (bossSpec) {
-        if (!sr_ftbFind(bossSpec->ovlFile, &lba, &sz) || sz == 0) {
+        if (!sr_ftbNeed(bossSpec->ovlFile, &lba, &sz) || sz == 0) {
             printf("SRUSH core: %s missing\n", bossSpec->ovlFile);
             return false;
         }
@@ -1006,7 +1006,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         if (!lowSlotBoss()) { printf("SRUSH core: BOSSRT.OVL load fail\n"); return false; }
         bossSpec->regFn();
         s_bt.ovlLba = lba;
-    } else if (sr_ftbFind("ZONES.OVL", &lba, &sz) && sz > 0) {
+    } else if (sr_ftbNeed("ZONES.OVL", &lba, &sz) && sz > 0) {
         /* the battle code at its end only for a race (overlay.ld: at a sector) */
         const uint32_t full = (uint32_t)(__sru_zonesovl_end - __sru_overlay_slot);
         if (!s_vsLoading) sz = (uint32_t)(__sru_vs_start - __sru_overlay_slot);
@@ -1022,11 +1022,11 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     }
 
     /* 1. Read TRIG.BIN, PHYS.BIN, and auto-detect stage PAK (Z11..Z72, Z81..Z92). */
-    if (!sr_ftbFind("TRIG.BIN", &lba, &sz) || sz < 16640) { printf("SRUSH core: TRIG fail\n"); return false; }
+    if (!sr_ftbNeed("TRIG.BIN", &lba, &sz) || sz < 16640) { printf("SRUSH core: TRIG fail\n"); return false; }
     uint8_t *trigBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
     if (!trigBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, trigBuf)) { printf("SRUSH core: TRIG read\n"); return false; }
 
-    if (!sr_ftbFind("PHYS.BIN", &lba, &sz) || sz < 64) { printf("SRUSH core: PHYS fail\n"); return false; }
+    if (!sr_ftbNeed("PHYS.BIN", &lba, &sz) || sz < 64) { printf("SRUSH core: PHYS fail\n"); return false; }
     uint8_t *physBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
     if (!physBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, physBuf)) { printf("SRUSH core: PHYS read\n"); return false; }
     const uint32_t physSz = sz;
@@ -1054,6 +1054,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             break;
         }
     }
+    if (!foundStage && forcePak) (void)sr_ftbNeed(forcePak, &lba, &sz); /* the story asks for it: an error screen */
     if (!foundStage) { printf("SRUSH core: stage PAK missing\n"); return false; }
 
     rlvl_header_t *hdrBuf = reinterpret_cast<rlvl_header_t *>(g_arena[kArPack].alloc(sizeof(rlvl_header_t), 64));
@@ -1145,7 +1146,15 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         const char *sdat = sound_stage_sdat(g_dcp_world.zone, g_dcp_world.act, s_chara);
         sr_heapSpill(1);   /* the bank's tables (10 KiB) live as long as the stage */
         if (sdat && sound_load_bank(sdat) == 0) s_hasAudio = true;
-        else printf("SRUSH core: sound bank %s not loaded\n", sdat ? sdat : "-");
+        else {
+            printf("SRUSH core: sound bank %s not loaded\n", sdat ? sdat : "-");
+            char file[16];
+            if (sdat && snprintf(file, sizeof(file), "Z_%s.SRB", sdat) > 0) {
+                for (char *c = file; *c; c++)
+                    if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
+                (void)sr_ftbNeed(file, &lba, &sz);
+            }
+        }
         sr_heapSpill(0);
         sound_hooks_reset_players();
     }
@@ -1159,7 +1168,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     if (bossSpec && !strcmp(bossSpec->name, "z73")) modFile = s_chara ? "BLZ7.PAK" : "SON7.PAK";
     if (bossSpec && !strcmp(bossSpec->name, "zf3")) modFile = s_chara ? "BLZF.PAK" : "SONF.PAK";
     if (s_vsLoading) modFile = "BATTLE.PAK"; /* both characters in one */
-    if (!sr_ftbFind(modFile, &lba, &sz)) modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
+    if (!sr_ftbNeed(modFile, &lba, &sz)) modFile = s_chara ? "BLZ.PAK" : "M06.PAK";
     if (!sr_ftbFind(modFile, &lba, &sz)) modFile = "M06.PAK";
     Arena &modArena = bossSpec ? g_arena[kArPack] : g_arena[kArPool];
     if (sr_ftbFind(modFile, &lba, &sz) && sz >= 2048) {
@@ -1209,7 +1218,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
         if (s_vsLoading) sprName[0] = 'V'; /* the battle's sprites instead of the story screens' */
         sprName[1] = (char)('0' + zIdx);
     }
-    if (!sr_ftbFind(sprName, &lba, &sz)) sr_ftbFind("LSSPR.PAK", &lba, &sz);
+    if (!sr_ftbNeed(sprName, &lba, &sz)) sr_ftbFind("LSSPR.PAK", &lba, &sz);
     if (lba != 0 && sz >= 2048) {
         uint8_t *probeMark = g_arena[kArOverlay].mark();
         uint8_t *hdrSec = g_arena[kArOverlay].alloc(2048, 64);
@@ -1244,7 +1253,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     ps1NaviForget();
     bool hasGmk = false;
     if (bossSpec) {
-        if (sr_ftbFind(bossSpec->bossPak, &lba, &sz) && sz >= 2048) {
+        if (sr_ftbNeed(bossSpec->bossPak, &lba, &sz) && sz >= 2048) {
             bossPakReset();
             bossPakAllocWork();
             uint8_t *scrMark = g_arena[kArOverlay].mark();
@@ -1288,7 +1297,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
     } else {
         char gmkName[16] = "Z1GMK.PAK";
         gmkName[1] = (char)('0' + zIdx);
-        if (sr_ftbFind(gmkName, &lba, &sz) && sz >= 2048) {
+        if (sr_ftbNeed(gmkName, &lba, &sz) && sz >= 2048) {
             uint8_t *probeMark = g_arena[kArOverlay].mark();
             uint8_t *hdrSec = g_arena[kArOverlay].alloc(2048, 64);
             uint32_t gmkResAligned = 0;
@@ -1639,6 +1648,16 @@ static void readDebugTxt() {
             g_srCardFail = v;
             printf("SRUSH debug: card gone at write %d\n", (int)v);
         }
+        if (strncmp(c, "cddropmore=", 11) == 0) {
+            uint32_t v = 0;
+            for (c += 11; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
+            g_srCdDropMore = v;
+        }
+        if (strncmp(c, "cdretry=", 8) == 0) {
+            uint32_t v = 0;
+            for (c += 8; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
+            g_srCdRetryTest = v;
+        }
         if (strncmp(c, "cddrop=", 7) == 0) {
             uint32_t v = 0;
             for (c += 7; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
@@ -1692,7 +1711,9 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
 
 #if SR_MODEL_BENCH
     uint32_t lba = 0, sz = 0;
-    s_hasMenusDisc = sr_ftbFind("MENUS.OVL", &lba, &sz) && sr_ftbFind("MNDATA.PAK", &lba, &sz);
+    s_hasMenusDisc = sr_ftbFind("MENUS.OVL", &lba, &sz) || sr_ftbFind("MNDATA.PAK", &lba, &sz);
+    sr_ftbFullDisc(s_hasMenusDisc); /* from here a missing file stops at the disc error screen */
+    if (s_hasMenusDisc) s_hasMenusDisc = sr_ftbNeed("MENUS.OVL", &lba, &sz) && sr_ftbNeed("MNDATA.PAK", &lba, &sz);
     s_soakMode = s_hasMenusDisc && sr_ftbFind("SOAK.TAG", &lba, &sz);
     if (s_soakMode) g_srCard.mode = SR_CARD_OFF;
     g_srSoakCycle = 0;
@@ -1759,10 +1780,10 @@ bool coreStart(const uint8_t *ftb, uint32_t files, psyqo::CDRomDevice *cd) {
     chainSetExternalArena(nullptr, nullptr, 0);
     arenaSetMergedPackPool(false);
     SR_DBG(sr_dbgVramReset());
-    if (!sr_ftbFind("TRIG.BIN", &lba, &sz) || sz < 16640) return false;
+    if (!sr_ftbNeed("TRIG.BIN", &lba, &sz) || sz < 16640) return false;
     uint8_t *trigBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
     if (!trigBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, trigBuf)) return false;
-    if (!sr_ftbFind("PHYS.BIN", &lba, &sz) || sz < 64) return false;
+    if (!sr_ftbNeed("PHYS.BIN", &lba, &sz) || sz < 64) return false;
     uint8_t *physBuf = g_arena[kArPack].alloc((sz + 2047u) & ~2047u, 64);
     if (!physBuf || !sr_cdReadBlocking(lba, (sz + 2047u) / 2048u, physBuf)) return false;
     const uint32_t physSz = sz;
@@ -1817,7 +1838,7 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
     SR_DBG(sr_dbgVramReset());
     ensureSaveBackend();
     ensureAudioInit();
-    if (!sr_ftbFind("CUTSCENE.OVL", &lba, &sz) || sz == 0 || sz > SR_ARENA_OVERLAY_BYTES) {
+    if (!sr_ftbNeed("CUTSCENE.OVL", &lba, &sz) || sz == 0 || sz > SR_ARENA_OVERLAY_BYTES) {
         printf("SRUSH cutscene: CUTSCENE.OVL missing\n");
         return false;
     }
@@ -1842,7 +1863,7 @@ static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, 
     {
         uint32_t tl = 0, ts = 0;
         uint8_t *trigBuf = nullptr;
-        if (!sr_ftbFind("TRIG.BIN", &tl, &ts) || ts < 16640 ||
+        if (!sr_ftbNeed("TRIG.BIN", &tl, &ts) || ts < 16640 ||
             !(trigBuf = g_arena[kArPack].alloc((ts + 2047u) & ~2047u, 64)) ||
             !sr_cdReadBlocking(tl, (ts + 2047u) >> 11, trigBuf)) {
             printf("SRUSH cutscene: TRIG.BIN missing\n");
@@ -1901,7 +1922,7 @@ static bool startSpecialInternal(int stage) {
     SR_DBG(sr_dbgVramReset());
     ensureSaveBackend();
     ensureAudioInit();
-    if (!sr_ftbFind("SPECIAL.OVL", &lba, &sz) || sz == 0 || sz > SR_ARENA_OVERLAY_BYTES) {
+    if (!sr_ftbNeed("SPECIAL.OVL", &lba, &sz) || sz == 0 || sz > SR_ARENA_OVERLAY_BYTES) {
         printf("SRUSH special: SPECIAL.OVL missing\n");
         return false;
     }
@@ -2487,7 +2508,7 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
                 stagePakForRequest(req.zone, req.act, pakName);
             }
             uint32_t plba = 0, psz = 0;
-            if (!sr_ftbFind(pakName, &plba, &psz)) {
+            if (!sr_ftbNeed(pakName, &plba, &psz)) {
                 /* never silently swap in another stage: say so and stay in the menus */
                 printf("SRUSH core: %s is not on this disc\n", pakName);
                 if (req.kind == MENU_REQ_DEMO) demo_stop();

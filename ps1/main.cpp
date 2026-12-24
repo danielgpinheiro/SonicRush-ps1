@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "srbuild.h"
+#include "render/disc_error.hh"
 #include "render/loading.hh"
 #include "srush.hh"
 
@@ -45,6 +46,7 @@
 
 /* the IRQ guard (platform/irq_guard.cpp) and platform/cdread.cpp read these */
 psyqo::GPU *g_ps1GPU = nullptr;
+PS1Pad *g_ps1Pad = nullptr; /* render/disc_error.cpp */
 psyqo::CDRomDevice *g_ps1CDRom = nullptr;
 
 volatile uint32_t g_srFrame = 0, g_srBootDone = 0, g_srPass = 0, g_srFail = 0, g_srPad = 0, g_srPad2 = 0;
@@ -172,7 +174,7 @@ static void crashBox(const uint32_t *w, int n) {
 /* no frame finished for 45 s (no load is that long): the same box with where the program is, once; it goes on */
 static void hangWatch() {
     static uint32_t frame, since;
-    if (g_srFrame != frame) {
+    if (g_srFrame != frame || g_srDiscErrorShown) {
         frame = g_srFrame;
         since = 0;
     }
@@ -279,6 +281,7 @@ void SrApp::prepare() {
 void SrApp::createScene() {
     m_font.uploadSystemFont(gpu(), {{.x = 704, .y = 0}}); /* 64-word slot between CHR0 and the block textures */
     m_pad.initialize();
+    g_ps1Pad = &m_pad;
     /* port 2: read every frame once a pad is there, probed every 32nd frame while empty (pad.cpp); Battle Play's
      * lobby forces it (setPollPort2(true)). P03 forced it every frame: ~105 us of ACK timeout a frame (RV-10). */
     m_pad.setPollPort2(false);
@@ -335,6 +338,9 @@ psyqo::Coroutine<> SrApp::boot() {
                 ftbFind(ftb, files, "TEST.OVL", &lba, &size);
     }
     test(sr::kTestFtb, ftbOk);
+#if SR_CORE
+    if (!ftbOk) sr::discReadError(false); /* no file can be found: only a restart reads the directory again */
+#endif
     if (ftbOk) sr_ftbBind(ftb, files);
     {
         const uint32_t before = g_srDirSeeks;

@@ -43,7 +43,7 @@ extern "C" int sr_vfs_mount(const char *ftbName, void *toc, uint32_t cap) {
     uint32_t lba = 0, size = 0;
     s_toc = nullptr;
     s_tocCount = 0;
-    if (!sr_ftbFind(ftbName, &lba, &size) || !toc || cap < 2048) return -1;
+    if (!sr_ftbNeed(ftbName, &lba, &size) || !toc || cap < 2048) return -1;
     uint8_t *t = static_cast<uint8_t *>(toc);
     if (!sr_cdReadBlocking(lba, 1, t) || memcmp(t, "SRVF", 4) != 0) return -1;
     const uint32_t count = le32(t + 4), tocBytes = 12u + count * 12u;

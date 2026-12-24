@@ -415,7 +415,7 @@ bool PS1XaInit() {
     if (!g_ps1CDRom || !g_ps1GPU) return false;
 
     uint32_t lba = 0, sz = 0;
-    if (!sr_ftbFind("MUSIC.TBL", &lba, &sz) || sz < 24u) {
+    if (!sr_ftbNeed("MUSIC.TBL", &lba, &sz) || sz < 24u) {
         printf("SRUSH xa: MUSIC.TBL not on disc\n");
         return false;
     }

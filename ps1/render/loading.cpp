@@ -118,6 +118,10 @@ void loadingTick() {
     gp0(0xe1000000u | mode);
 }
 
+void loadingForget() {
+    s_timing = s_shown = false;
+}
+
 void loadingEnd() {
     s_timing = false;
     s_showAt = kLoadingShowAt;
@@ -139,5 +143,6 @@ void loadingEnable(bool) {}
 void loadingScene() {}
 void loadingTick() {}
 void loadingEnd() {}
+void loadingForget() {}
 }  // namespace sr
 #endif

@@ -26,6 +26,7 @@ platform/pad.cpp \
 platform/perf.cpp \
 platform/stack.cpp \
 render/loading.cpp \
+render/disc_error.cpp \
 render/stage.cpp \
 render/bac.cpp \
 render/bench.cpp

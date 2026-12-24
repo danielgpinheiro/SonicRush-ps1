@@ -17,6 +17,7 @@
 
 #include <common/hardware/dma.h>
 #include <psyqo/cdrom-device.hh>
+#include <psyqo/gpu.hh>
 #include <psyqo/hardware/cdrom.hh>
 #include <psyqo/hardware/sbus.hh>
 #include <psyqo/kernel.hh>
@@ -25,6 +26,7 @@
 #include "srbuild.h"
 #include "platform/cdread.hh"
 #include "platform/perf.hh"
+#include "render/disc_error.hh"
 #include "render/loading.hh"
 
 #include <psyqo/kernel.hh>
@@ -37,7 +39,7 @@ volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks, g_srCdRetries, g_sr
 /* ~3 s plus one 2x-speed sector time (1/150 s = 105 lines) per sector of the read */
 constexpr uint32_t kCdWaitHbl = 3u * 15734u, kCdSectorHbl = 105u;
 static uint32_t s_waitHbl;
-volatile uint32_t g_srCdDropTest;
+volatile uint32_t g_srCdDropTest, g_srCdDropMore, g_srCdRetryTest;
 alignas(4) uint8_t g_srSector2k[2048];
 
 namespace {
@@ -182,7 +184,13 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
                 setState(SrReadState::READ);
 #if SR_DEBUG_OVERLAY || SR_TEST
                 /* test aid (SRDEBUG.TXT cddrop=N): read N loses its READN, as a drive that drops a command */
-                if (g_srCdDropTest && --g_srCdDropTest == 0) break;
+                if (g_srCdDropTest && --g_srCdDropTest == 0) {
+                    if (g_srCdDropMore) {
+                        g_srCdDropMore = g_srCdDropMore - 1;
+                        g_srCdDropTest = 1;
+                    }
+                    break;
+                }
 #endif
                 psyqo::Hardware::CDRom::Command.send(psyqo::Hardware::CDRom::CDL::READN);
                 break;
@@ -268,6 +276,14 @@ bool sr_ftbFind(const char *name, uint32_t *lba, uint32_t *size) {
     return false;
 }
 
+static bool s_fullDisc;
+void sr_ftbFullDisc(bool full) { s_fullDisc = full; }
+bool sr_ftbNeed(const char *name, uint32_t *lba, uint32_t *size) {
+    if (sr_ftbFind(name, lba, size)) return true;
+    if (s_fullDisc) sr::discFileMissing(name);
+    return false;
+}
+
 uint32_t sr_ftbCount() { return s_ftbCount; }
 
 void sr_cdSetPreReadHook(void (*fn)()) { s_preReadHook = fn; }
@@ -325,6 +341,18 @@ static int cdRun(uint32_t lba, uint32_t count, void *dst, void (*poll)(void *), 
     return ret == -1 ? -1 : success ? 1 : 0;
 }
 
+/* three attempts failed. After the player's START the drive starts afresh: it refuses to read after its lid was open */
+static void cdFailed(int r) {
+    sr::discReadError(r == 0);
+    volatile bool done = false;
+    g_ps1CDRom->reset([&done](bool) { done = true; });
+    for (uint32_t from = *const_cast<const volatile uint32_t *>(&psyqoFrameCounter); !done;) {
+        psyqo::Kernel::Internal::pumpCallbacks();
+        /* the reset still holds the drive after 10 s: nothing more can be asked of it */
+        if (*const_cast<const volatile uint32_t *>(&psyqoFrameCounter) - from > 600u) sr::discReadError(false);
+    }
+}
+
 static void cdCount(int attempt, uint32_t sectors) {
     if (attempt) {
         g_srCdRetries = g_srCdRetries + 1;
@@ -343,17 +371,16 @@ bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst) {
     const bool bounce = dst == g_srSector2k;
     if (bounce && count == 1 && lba == s_sector2kLba) return true;
     if (bounce) s_sector2kLba = kNoSector;
-    for (int attempt = 0; attempt < 3; attempt++) {
+    for (int attempt = 0;; attempt++) {
         cdCount(attempt, count);
         s_read.plain();
         const int r = cdRun(lba, count, dst, nullptr, nullptr);
-        if (r < 0) return false;
-        if (r) {
+        if (r > 0) {
             if (bounce && count == 1) s_sector2kLba = lba;
             return true;
         }
+        if (r < 0 || attempt % 3 == 2) cdFailed(r);
     }
-    return false;
 }
 
 bool sr_cdReadBytes(uint32_t lba, uint32_t off, uint32_t size, void *dst) {
@@ -379,7 +406,7 @@ bool sr_cdReadBytes(uint32_t lba, uint32_t off, uint32_t size, void *dst) {
         return true;
     }
     s_sector2kLba = kNoSector;
-    for (int attempt = 0; attempt < 3; attempt++) {
+    for (int attempt = 0;; attempt++) {
         cdCount(attempt, count);
         s_read.plain();
         s_read.m_bytes = d;
@@ -387,15 +414,16 @@ bool sr_cdReadBytes(uint32_t lba, uint32_t off, uint32_t size, void *dst) {
         s_read.m_len = size;
         const int r = cdRun(lba, count, d, nullptr, nullptr);
         s_read.plain();
-        if (r < 0) return false;
-        if (!r) continue;
+        if (r <= 0) {
+            if (r < 0 || attempt % 3 == 2) cdFailed(r);
+            continue;
+        }
         if (end) {
             __builtin_memcpy(d + size - end, g_srSector2k, end);
             s_sector2kLba = lba + count - 1;
         }
         return true;
     }
-    return false;
 }
 
 namespace {
@@ -435,8 +463,7 @@ bool sr_cdStream(uint32_t lba, uint32_t count, void *buf, uint32_t bufSectors, S
         const int r = cdRun(lba + c.done, count - c.done, buf, streamPoll, &c);
         if (r > 0) streamPoll(&c);
         s_read.plain();
-        if (r < 0) return false;
-        if (r == 0 && ++fails >= 3) return false;
+        if (r <= 0 && (++fails % 3 == 0 || r < 0)) cdFailed(r);
     }
     return c.ok;
 }
