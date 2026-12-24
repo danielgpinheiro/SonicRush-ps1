@@ -567,7 +567,11 @@ void ui_navi_stage_end(void) {
 void ui_navi_stage_start(void) {
     static const char *k_lang[6] = { "jpn", "eng", "fra", "deu", "ita", "spa" };   /* data_0207b9bc */
     char dir[128], id[48], path[200];
+#ifdef __mips__
+    int c = navi_chara(), l = 1;   /* the sizes are the same in every language; the pictures: NAVI_T / NAVI_C.PAK */
+#else
     int c = navi_chara(), l = ui_lang();
+#endif
     NaviB_Destroy();
     NaviMsg_Destroy();
     BossHelp_Destroy();

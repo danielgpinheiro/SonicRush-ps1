@@ -290,6 +290,7 @@ extern "C" void *ps1_event_state_room(u32 bytes) {
 }
 static bool startSpecialInternal(int stage);
 static int s_spProfAt = 1500;
+static uint16_t s_dbgProgress = 0;  /* SRDEBUG progress=N: the story progress the stage sees (the navigator speaks from 4) */
 static int s_dbgSpecial[3] = {-1, 0, 0};  /* SRDEBUG special=stage 0..6,quota,player: a Special Stage at boot */
 static int s_dbgCutscene[3] = {-1, 0, 0}; /* SRDEBUG cutscene=kind,id,character: run once before the menus */
 static bool startCutsceneInternal(CsKind kind, int id, int zone, int character, const char *returnBank, CsAfter after);
@@ -1218,6 +1219,7 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
 
     /* 6. On boss stages: load B<N>.PAK into PackArena & upload boss VRAM/CLUTs; else load optional Z<N>GMK.PAK. */
     pm1ClearGmk();
+    ps1NaviForget();
     bool hasGmk = false;
     if (bossSpec) {
         if (sr_ftbFind(bossSpec->bossPak, &lba, &sz) && sz >= 2048) {
@@ -1231,6 +1233,11 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             if (!scr) scr = chainBorrow(32768u);
             uint32_t bResUsed = 0;
             const bool bossOk = scr && bossPakLoadFromCd(lba, sz, bDst, bCap, scr, &bResUsed);
+            if (bossOk) {
+                uint16_t nx[4], ny[4];
+                const unsigned free = bossPakFreePages(nx, ny, 4);
+                if (!ps1NaviFromCd(s_chara, forceLang >= 0 && forceLang < 6 ? forceLang : 1, nx, ny, free, scr)) printf("SRUSH core: no navigator (%u pages)\n", free);
+            }
             chainBegin();
             if (bossOk) {
                 g_arena[kArPack].alloc(bResUsed, 64);
@@ -1325,6 +1332,9 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             if (s_restartLives >= 0) g_ui_game.save_lives[s_chara ? 1 : 0] = (u8)s_restartLives;
             g_ui_game.save_progress[0] = s_hasMenusDisc ? gSaveData.unkC : 0xffff;
             g_ui_game.save_progress[1] = s_hasMenusDisc ? gSaveData.unk64 : 0xffff;
+#if SR_DEBUG_OVERLAY
+            if (s_dbgProgress) g_ui_game.save_progress[0] = g_ui_game.save_progress[1] = s_dbgProgress;
+#endif
 #if SR_AUDIO
             g_ui_hooks.music = bgm_ui_music_hook;
             g_ui_hooks.music_pause = bgm_ui_music_pause_hook;
@@ -1551,6 +1561,13 @@ static void readDebugTxt() {
             g_srCard.mode = SR_CARD_OFF; /* scripted routes with no card screens */
             printf("SRUSH debug: memory card off\n");
         }
+#if SR_DEBUG_OVERLAY
+        if (strncmp(c, "lang=", 5) == 0) s_menuLang = c[5] - '0';  /* 0..5: jpn eng fra deu ita spa */
+        if (strncmp(c, "progress=", 9) == 0) {
+            for (s_dbgProgress = 0, c += 9; *c >= '0' && *c <= '9'; c++) s_dbgProgress = (uint16_t)(s_dbgProgress * 10 + (*c - '0'));
+            c--;
+        }
+#endif
         if (strncmp(c, "cardswap=1", 10) == 0) g_srCardSwap = 1;
         if (strncmp(c, "rumble=1", 8) == 0) s_dbgRumble = true;
         if (strncmp(c, "ssring=", 7) == 0) { /* at stage frame N to the act's first special ring, and boost in it */

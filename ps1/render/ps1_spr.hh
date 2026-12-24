@@ -16,6 +16,10 @@ bool ps1SprBind(const uint8_t *resBuf, uint32_t resEnd);
 bool ps1SprUploadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resDst, uint32_t resCap,
                         uint8_t *scratch32k, uint32_t *outResEnd);
 
+/* The navigator's faces and messages of a boss fight (tools/ps1/pack_navi.py) into `pages` free VRAM pages */
+bool ps1NaviFromCd(int chara, int lang, const uint16_t *px, const uint16_t *py, unsigned pages, uint8_t *scratch32k);
+void ps1NaviForget();
+
 /* Draw all active Dreamcast objects, rings, ring sparkles, decorations, water surface, and boost trails. */
 /* view: Battle Play's view 0 / 1 (what animates per picture runs in view 0), -1 the single screen */
 void ps1ObjectsDraw(int32_t camX, int32_t camY, int view = -1);

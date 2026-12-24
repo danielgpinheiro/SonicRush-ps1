@@ -8,6 +8,7 @@ namespace sr {
  * boss VRAM pages ((832,0) + (320..960,256)) and CLUT rows 506..511 + 498 (+ universal hurt-blink
  * white & red-white CLUTs at row 511 x=288,304). */
 bool bossPakAllocWork();
+unsigned bossPakFreePages(uint16_t *x, uint16_t *y, unsigned max);
 bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint32_t resCap,
                        uint8_t *scratch32k, uint32_t *outResEnd);
 void bossPakReset();

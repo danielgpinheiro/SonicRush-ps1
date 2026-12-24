@@ -137,6 +137,34 @@ def argb1555_to_pt8(raw: bytes, w: int, h: int) -> bytes:
     return struct.pack("<256H", *clut) + bytes(indices)
 
 
+def navi_faces(name: str, b: bytes) -> list[tuple[str, bytes]]:
+    """The navigator's faces on the zone map (NVFM, dreamcast/game/menus/mn_navi.c), 0.4 MB, too much to hold at once:
+    the file keeps the pictures of the idle and the blink sequence, and the ones of each other sequence (2..8) go to
+    navi/face_<c><n>.bin: "NVFS", u16 count, u16 0, count x {u16 frame, u16 0, u32 offset, u32 size}, the RLE pictures."""
+    n, npal = struct.unpack_from("<H", b, 6)[0], struct.unpack_from("<H", b, 16)[0]
+    seqs = [(struct.unpack_from("<H", b, 20 + 100 * k)[0], b[24 + 100 * k:120 + 100 * k]) for k in range(14)]
+    used = [sorted({fr[2 * i + 1] for i in range(cnt)}) for cnt, fr in seqs]
+    index = 20 + 14 * 100 + 512 * npal
+    data = index + 12 * n
+    pal, off, size = zip(*(struct.unpack_from("<H2xII", b, index + 12 * i) for i in range(n)))
+
+    def pack(frames):
+        table, blob = {}, b""
+        for i in frames:
+            table[i] = (len(blob), size[i])
+            blob += b[data + off[i]:data + off[i] + size[i]]
+        return table, blob
+
+    base = sorted({*used[0], *used[1]})
+    table, blob = pack(base)
+    out = [(f"navi/{name}", b[:index] + b"".join(struct.pack("<H2xII", pal[i], *table.get(i, (0, 0))) for i in range(n)) + blob)]
+    for k in range(2, 9):
+        table, blob = pack([i for i in used[k] if i not in base])
+        out.append((f"navi/face_{name[6]}{k}.bin", b"NVFS" + struct.pack("<2H", len(table), 0)
+                    + b"".join(struct.pack("<H2xII", i, *t) for i, t in table.items()) + blob))
+    return out
+
+
 def collect_menu_bacs() -> list[str]:
     bac_root = ROOT / "build/dreamcast/sprites/bac"
     bac_dirs: set[str] = set()
@@ -225,7 +253,7 @@ def build_mndata(out_path: Path) -> None:
     for fn in ("faces_t.bin", "faces_c.bin"):
         p = mn_dir / "navi" / fn
         if p.exists():
-            entries.append((f"navi/{fn}", p.read_bytes()))
+            entries += navi_faces(fn, p.read_bytes())
 
     # All menu BACs across all 6 languages
     bac_dirs = collect_menu_bacs()

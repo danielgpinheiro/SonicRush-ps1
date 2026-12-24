@@ -13,6 +13,7 @@ _ZN2sr13pm1MenuAttachEv
 _ZN2sr13vsPs1HeapRoomEv
 _ZN2sr14bossPs1DrawAllEv
 _ZN2sr16bossPakAllocWorkEv
+_ZN2sr16bossPakFreePagesEPtS0_j
 _ZN2sr17bossPakLoadFromCdEmmPhmS0_Pm
 _ZN2sr18bossCamProject24_8ElllPiS0_S0_Pl
 _ZN2sr19bossPs1DrawScreenFxEv

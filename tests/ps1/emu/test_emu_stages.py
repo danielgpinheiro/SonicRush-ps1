@@ -160,6 +160,21 @@ class Stages(Case):
             r = boss(*b)
             self.assertEqual(r.word("g_srArena", 4 + 3), 0, f"{name(*b)}: the pack memory ran out beside the list")
 
+    @reg(147, "a scrolling texture is cut at each repeat: boss 2 at 7 frames a second")
+    def test_REG_147_scroll_speed(self):
+        r = boss(1, 2, 1)
+        fps = [p["fps"] for p in r.perf if p["t"] * 60 > next(f for f, v in r.at("s_bossStarted") if v) + 300]
+        self.assertGreater(sorted(fps)[len(fps) // 2], 13, "frames a second, the middle value of the fight")
+
+    @reg(54, "the navigator's face is never drawn")
+    def test_REG_054_navigator_in_a_fight(self):
+        for z, c, back in ((7, 0, lambda r, g, b: b > 150 and r < 90), (1, 1, lambda r, g, b: r > 170 and 90 < b and g < 170)):
+            r = self.ran(scenario(f"navi_{z}{c}", f"progress=9 story={z},2,{c} card=0 autopress=40", 2900, every=20))
+            # its box, under the debug numbers: the blue or pink wall, and a face (yellow, white) in front of it
+            best = max((min(emu.share(p, (200, 68, 300, 118), back) * 5, emu.share(p, (200, 68, 300, 118), lambda r, g, b: r > 200 and g > 130)), f)
+                       for f, p in r.shots(2500))
+            self.assertGreater(best[0], .25, f"{name(z, 2, c)}: no face in its box")
+
     @reg(135, "Water Palace's boss with Blaze: the sky turns black for moments")
     def test_REG_135_black_sky(self):
         self.sky(1, 1)

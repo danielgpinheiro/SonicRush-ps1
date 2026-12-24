@@ -321,11 +321,20 @@ class Contents(unittest.TestCase):
             self.assertIn(zs.fnv1a(w), res, w)
             self.assertGreater(img[res[zs.fnv1a(w)][0]][3], 50, f"{w}: its first picture is empty")
 
-    @known_failure(55, "title card, navigator and demo label only in English")
+    @reg(55, "title card and demo label only in English")
     def test_REG_055_languages(self):
-        res = stbl(pack("Z1SPR")["STBL"])[0]
-        have = [k for k in ("eng", "fra", "ger", "ita", "spa", "jpn") if zs.fnv1a(f"act__dm_stdm_{k}") in res]
-        self.assertGreaterEqual(len(have), 5, f"only {have}")
+        # every picture the game asks for: the title card has two sets in the ROM (Japanese, and one for the five others:
+        # ui_state.c, tc_lang), the demo label six (ui_tahud.c, k_demoplay_id); the navigator's six: REG_054_navigator_pictures
+        labels = re.findall(r'"(act__dm_demoplay\w*)"', code("dreamcast/game/ui/ui_tahud.c"))
+        self.assertEqual(len(labels), 6)
+        for name in spr_packs():
+            res, img = stbl(pack(name)["STBL"])
+            want = ["act__dm_stdm_eng", "act__dm_stdm_jpn"] + (labels if name in ("Z1SPR", "Z2SPR") else [])
+            for w in want:
+                self.assertIn(zs.fnv1a(w), res, f"{name}: {w}")
+                first, n = res[zs.fnv1a(w)]
+                self.assertTrue(any(i[3] > 8 and i[4] > 8 for i in img[first:first + n]), f"{name}: {w} has no pictures")
+            self.assertLessEqual(len(pack(name)["SPPG"]), 32768 * (8 if name == "BSPR" else 14), name)
 
     # animations each player file leaves out on purpose (the other character's, or of a mode it is not used in)
     LEFT_OUT = {"M06": {22, 24} | set(range(55, 74)) | {79}, "SON7": set(), "BLZ7": set(),
@@ -430,6 +439,56 @@ class Contents(unittest.TestCase):
                         for c in ch[:{1: 3, 2: 1, 4: 4}[what]]:
                             n, first = struct.unpack_from("<2H", m, pool + 2 * c)
                             self.assertTrue(n > 0 and first == 0, f"{name}, set {i}: a channel without a first key")
+
+    @reg(147, "a scrolling texture is cut at each repeat: boss 2 at 7 frames a second")
+    def test_REG_147_scroll_stored_twice(self):
+        seen = 0
+        for name in [f"B{b}" for b in range(1, 8)] + ["BF", "BEX"]:
+            p = pack(name)
+            for i in range(0, len(p["MDLH"]), 64):
+                _nj, _np, nm, nt, *_ = struct.unpack_from("<7H", p["MDLH"], i + 22)
+                fm, ft = struct.unpack_from("<2I", p["MDLH"], i + 44)
+                for m in range(nm):
+                    tex, flags = struct.unpack_from("<2H", p["MMAT"], 28 * (fm + m))
+                    if not flags & 0x1000 or flags & 0xC or tex >= nt:       # MF_UVANIM; mirrored ones are cut
+                        continue
+                    page, how, _pal, x, y, w, h = struct.unpack_from("<BBHHHHH", p["MTEX"], 12 * (ft + tex))
+                    self.assertEqual((how & 4 != 0, how & 8 != 0), (bool(flags & 1 and w <= 64), bool(flags & 2 and h <= 64)),
+                                     f"{name}, texture {tex}")
+                    at = lambda u, v: p["MTPG"][page * 32768 + v * 128 + u // 2]
+                    for v in range(0, h, 7):
+                        for u in range(0, w, 6):
+                            if how & 4:
+                                self.assertEqual(at(x + u, y + v), at(x + u + w, y + v), f"{name}, texture {tex}: the copy")
+                            if how & 8:
+                                self.assertEqual(at(x + u, y + v), at(x + u, y + v + h), f"{name}, texture {tex}: the copy")
+                    seen += how & 12 != 0
+        self.assertGreater(seen, 20)
+
+    @reg(54, "the navigator has no pictures, or no room beside a boss")
+    def test_REG_054_navigator_pictures(self):
+        boss_pages = [len(pack(b)["MTPG"]) // 32768 for b in ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "BF")]
+        for who, faces in (("T", 38), ("C", 27)):
+            b = release(f"iso/NAVI_{who}.PAK").read_bytes()
+            self.assertEqual(b[:4], b"NVBF")
+            need_pages = []
+            for v in range(2):
+                table, langs, common, pages = struct.unpack_from("<4H", b, 4 + 8 * v)
+                need_pages.append(pages)
+                t = b[2048 * table:2048 * table + 2048]
+                self.assertTrue(7 + faces <= t[0] <= 7 + 50, "images: the console's table (kNaviImgs)")
+                self.assertLessEqual(60 + t[1], 116, "palettes from 60 up to the title card's")
+                self.assertLessEqual(4 + 8 * t[0] + 32 * t[1], 2048)
+                self.assertGreaterEqual(len(b), 2048 * (langs + 16 * 6), "six languages")
+                self.assertGreaterEqual(len(b), 2048 * (common + 16 * (pages - 1)))
+                for i in range(t[0]):
+                    page, _u, _v, w1, h1, ox, oy, clut = t[4 + 8 * i:12 + 8 * i]
+                    self.assertTrue(page < pages and clut < t[1], f"image {i}")
+                    if i >= 7:
+                        self.assertTrue(ox + w1 < 104 and oy + h1 < 80, f"face {i - 7} is larger than its box")
+            for n in boss_pages:        # 11 pages: the twelfth is the title card's
+                self.assertGreaterEqual(11 - n, need_pages[1], "no room beside a boss")
+            self.assertGreaterEqual(sum(11 - n >= need_pages[0] for n in boss_pages), 7, "the larger set beside bosses 1 to 7")
 
     @reg(87, "a limb with more points than the renderer's 64")
     def test_REG_087_limb_size(self):

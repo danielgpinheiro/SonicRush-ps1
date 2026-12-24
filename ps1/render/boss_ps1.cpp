@@ -75,7 +75,6 @@ struct BossPs1Work {
     MatState mat[kMaxMats];
     uint8_t uvVerts[64 * kVtxBytes];     /* a limb whose uv moves, in one repeat of its texture; or a piece of a face */
     int32_t uvAt[64][2];
-    uint8_t uvFaces[64][8];
 };
 static BossPs1Work *s_w = nullptr;
 
@@ -764,12 +763,14 @@ __attribute__((noinline, optimize("Os"))) static int nearFaces(const SrLimbDrawA
     return drawn;
 }
 
+/* the vertices are in s_rec already: each by its own matrix (a face at the camera is left out), or by the one loaded */
+enum PreTransformed { kPreNone, kPreMixed, kPreLimb };
 __attribute__((noinline, optimize("O2"))) static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigned nv, unsigned nf,
                              uint32_t pageHi, uint32_t clutHi, unsigned cullMode,
                              bool isTrans, bool untextured, uint32_t flatBgr, uint32_t tintRgb,
-                             int zScaleBits, bool isSky, bool preTransformed = false) {
+                             int zScaleBits, bool isSky, PreTransformed pre) {
     if (nv > 64) nv = 64;
-    if (!preTransformed)
+    if (pre == kPreNone)
         srLimbTransform(s_rec, verts, nv);
     int drawn = 0;
     const int zToBaseShift = kBossZScaleBits - zScaleBits;
@@ -789,7 +790,8 @@ __attribute__((noinline, optimize("O2"))) static int emitFacesFallback(const uin
         const int32_t sz3 = n == 4 ? s_rec[i3].sz : sz0;
         const int32_t xy3 = n == 4 ? s_rec[i3].sxy : 0;
         if (sz0 < minSz || sz1 < minSz || sz2 < minSz || sz3 < minSz) {
-            if (!preTransformed) {
+            if (!(sz0 | sz1 | sz2 | sz3)) continue; /* all behind the camera */
+            if (pre != kPreMixed) {
                 s_splitSky = isSky;
                 s_splitZShift = zToBaseShift;
                 s_splitCull = isSky ? 0 : cullMode;
@@ -816,7 +818,7 @@ __attribute__((noinline, optimize("O2"))) static int emitFacesFallback(const uin
         if (maxX < 0 || minX >= 320 || maxY < 0 || minY >= 240) continue;
         if (minX < -1020 || maxX > 1020 || minY < -510 || maxY > 510 ||
             (int)maxX - (int)minX >= 1020 || (int)maxY - (int)minY >= 508) {
-            if (!preTransformed) {
+            if (pre != kPreMixed) {
                 s_splitSky = isSky;
                 s_splitZShift = zToBaseShift;
                 s_splitCull = isSky ? 0 : cullMode;
@@ -942,6 +944,19 @@ bool bossPakAllocWork() {
     return s_w != nullptr;
 }
 
+static constexpr uint16_t kBossPageX[kMaxBossPages] = {
+    448, 768, 832, 448, 512, 576, 640, 704, 768, 832, 896, 960
+};
+static constexpr uint16_t kBossPageY[kMaxBossPages] = {
+      0,   0,   0, 256, 256, 256, 256, 256, 256, 256, 256, 256
+};
+/* the pages this boss does not use, but the last one: the title card's and the results' art (ps1_spr.cpp) */
+unsigned bossPakFreePages(uint16_t *x, uint16_t *y, unsigned max) {
+    unsigned n = 0;
+    for (unsigned p = s_npage; p < kMaxBossPages - 1u && n < max; p++, n++) { x[n] = kBossPageX[p]; y[n] = kBossPageY[p]; }
+    return n;
+}
+
 bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint32_t resCap,
                        uint8_t *scratch32k, uint32_t *outResEnd) {
     BossPs1Work *keepW = s_w;
@@ -1020,12 +1035,6 @@ bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint3
      * and SON/BLZ pages at (896..1023, 0)):
      *   row y=0:   (448,0), (768,0), (832,0)
      *   row y=256: (448,256), (512,256), (576,256), (640,256), (704,256), (768,256), (832,256), (896,256), (960,256) */
-    static constexpr uint16_t kBossPageX[kMaxBossPages] = {
-        448, 768, 832, 448, 512, 576, 640, 704, 768, 832, 896, 960
-    };
-    static constexpr uint16_t kBossPageY[kMaxBossPages] = {
-          0,   0,   0, 256, 256, 256, 256, 256, 256, 256, 256, 256
-    };
     const unsigned np = mtpgSz / kPageBytes;
     s_npage = np > kMaxBossPages ? kMaxBossPages : np;
     for (unsigned p = 0; p < s_npage; p++) {
@@ -1852,7 +1861,7 @@ __attribute__((noinline, optimize("Os"))) static bool matStates(const BossModel 
 /* A limb whose uv moves: its vertices hold plain texels (quarters, 16 bits each); the scale and the shift now. A face that
  * then crosses the edge of a repeated texture is cut there: the GPU repeats nothing by itself. */
 struct UvPoint { int16_t x, y, z; uint16_t pal; int32_t u, v; };
-struct UvAxis { int size, at; bool rep, flip; };
+struct UvAxis { int size, at; bool rep, flip; int held; };   /* held: the texels stored, one repeat or two */
 
 __attribute__((noinline, optimize("Os"))) static unsigned uvClip(const UvPoint *in, unsigned n, UvPoint *out, bool axisV, int edge, bool below) {
     unsigned m = 0;
@@ -1876,7 +1885,7 @@ __attribute__((noinline, optimize("Os"))) static unsigned uvClip(const UvPoint *
 }
 static int uvLocal(int c, const UvAxis &a, int tile) {
     int t = c - (a.rep ? tile * a.size : 0);
-    t = t < 0 ? 0 : t >= a.size ? a.size - 1 : t;
+    t = t < 0 ? 0 : t >= a.held ? a.held - 1 : t;
     return a.at + (a.rep && a.flip && (tile & 1) ? a.size - 1 - t : t);
 }
 static inline int floorDiv(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
@@ -1884,22 +1893,22 @@ static inline int floorDiv(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a)
 struct FaceLook { uint32_t pageHi, clutHi, tint; unsigned cull; bool trans; int zScale; bool sky; };
 __attribute__((noinline, optimize("O2"))) static int emitMoving(const uint8_t *verts, const uint8_t *faces, unsigned nv, unsigned nf, const uint8_t *me, const uint8_t *te,
                       const MatState *st, unsigned mflags, const FaceLook &k) {
-    const UvAxis us = {le16(te + 8), le16(te + 4), (mflags & 1u) != 0, (mflags & 4u) != 0},
-                 vs = {le16(te + 10), le16(te + 6), (mflags & 2u) != 0, (mflags & 8u) != 0};
+    const UvAxis us = {le16(te + 8), le16(te + 4), (mflags & 1u) != 0, (mflags & 4u) != 0, le16(te + 8) << (te[1] >> 2 & 1)},
+                 vs = {le16(te + 10), le16(te + 6), (mflags & 2u) != 0, (mflags & 8u) != 0, le16(te + 10) << (te[1] >> 3 & 1)};
     int a = (int32_t)le32(me + 8), d = (int32_t)le32(me + 12), e = ((int32_t)le32(me + 16) * us.size) >> 12,
         f = ((int32_t)le32(me + 20) * vs.size) >> 12;
     if (st) { a = st->a; d = st->d; e = st->e; f = st->f; }
     int drawn = 0;
     if (nv > 64) nv = 64;
+    srLimbTransform(s_rec, verts, nv);
     for (unsigned i = 0; i < nv; i++) {
         const uint8_t *v = verts + i * kVtxBytes;
         s_w->uvAt[i][0] = (((int16_t)le16(v + 8) * a) >> 14) + e;
         s_w->uvAt[i][1] = (((int16_t)le16(v + 10) * d) >> 14) + f;
     }
-    /* first the faces inside one repeat of the texture, a repeat at a time: the limb is transformed once */
-    static int8_t tile[256][2];
-    bool cut = false, ready = false;
-    unsigned left = 0;
+    /* first the faces inside one repeat of the texture: the limb is transformed once, a face writes its own corners' uv */
+    static bool over[256];
+    bool cut = false;
     if (nf > 256) nf = 256;
     for (unsigned i = 0; i < nf; i++) {
         const uint8_t *fe = faces + i * 8;
@@ -1911,39 +1920,21 @@ __attribute__((noinline, optimize("O2"))) static int emitMoving(const uint8_t *v
             if (v < v0) v0 = v;
             if (v > v1) v1 = v;
         }
-        const int s0 = us.rep ? floorDiv(u0 + 1, us.size) : 0, s1 = us.rep ? floorDiv(u1 - 2, us.size) : 0,
-                  t0 = vs.rep ? floorDiv(v0 + 1, vs.size) : 0, t1 = vs.rep ? floorDiv(v1 - 2, vs.size) : 0;
-        const bool one = s1 <= s0 && t1 <= t0 && s0 > -127 && s0 < 127 && t0 > -127 && t0 < 127;
-        tile[i][0] = one ? (int8_t)s0 : (int8_t)-128;
-        tile[i][1] = (int8_t)(one ? t0 : 0);
-        if (one) left++;
-        else cut = true;
-    }
-    for (unsigned from = 0; left && from < nf; from++) {
-        const int s = tile[from][0], t = tile[from][1];
-        if (s < -127) continue;
-        uint8_t *o = s_w->uvVerts;
-        for (unsigned i = 0; i < nv; i++, o += kVtxBytes) {
-            memcpy(o, verts + i * kVtxBytes, 8);
-            o[8] = (uint8_t)uvLocal(s_w->uvAt[i][0], us, s);
-            o[9] = (uint8_t)uvLocal(s_w->uvAt[i][1], vs, t);
+        const int s = us.rep ? floorDiv(u0 + 1, us.size) : 0, t = vs.rep ? floorDiv(v0 + 1, vs.size) : 0;
+        over[i] = (us.rep && u1 - 2 >= s * us.size + us.held) || (vs.rep && v1 - 2 >= t * vs.size + vs.held);
+        if (over[i]) { cut = true; continue; }
+        for (unsigned c = 0; c < fe[0]; c++) {
+            const unsigned vi = fe[4 + c];
+            uint8_t *o = s_w->uvVerts + vi * kVtxBytes;
+            memcpy(o, verts + vi * kVtxBytes, 8);
+            o[8] = (uint8_t)uvLocal(s_w->uvAt[vi][0], us, s);
+            o[9] = (uint8_t)uvLocal(s_w->uvAt[vi][1], vs, t);
         }
-        unsigned n = 0;
-        for (unsigned i = from; i < nf && n < 64; i++)
-            if (tile[i][0] == s && tile[i][1] == t) {
-                memcpy(s_w->uvFaces[n++], faces + i * 8, 8);
-                tile[i][0] = 127; /* drawn */
-                left--;
-            }
-        drawn += emitFacesFallback(s_w->uvVerts, s_w->uvFaces[0], nv, n, k.pageHi, k.clutHi, k.cull, k.trans, false, 0, k.tint,
-                                   k.zScale, k.sky, ready);
-        ready = true;
-        from--; /* (a repeat with more than 64 faces) */
-        while (from + 1 < nf && tile[from + 1][0] == 127) from++;
+        drawn += emitFacesFallback(s_w->uvVerts, fe, nv, 1, k.pageHi, k.clutHi, k.cull, k.trans, false, 0, k.tint, k.zScale, k.sky, kPreLimb);
     }
     if (!cut) return drawn;
     for (unsigned i = 0; i < nf; i++) {
-        if (tile[i][0] != -128) continue;
+        if (!over[i]) continue;
         const uint8_t *fe = faces + i * 8;
         const unsigned n = fe[0];
         UvPoint p[4], cu[8], cv[10];
@@ -1994,7 +1985,7 @@ __attribute__((noinline, optimize("O2"))) static int emitMoving(const uint8_t *v
                     }
                     const uint8_t face[8] = {(uint8_t)(quad ? 4 : 3), 0, 0, 0, 0, 1, 2, 3};
                     drawn += emitFacesFallback(s_w->uvVerts, face, quad ? 4 : 3, 1, k.pageHi, k.clutHi, k.cull, k.trans, false,
-                                               0, k.tint, k.zScale, k.sky, false);
+                                               0, k.tint, k.zScale, k.sky, kPreNone);
                     c += quad ? 2 : 1;
                 }
             }
@@ -2231,10 +2222,10 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
                     srLimbTransform(&s_rec[vi], vp, 1);
                 }
                 totalDrawn += emitFacesFallback(baseV, baseF, countV, nf, pageHi, clutHi, cullMode,
-                                                isTrans, untex, flatBgr, effTint, zScale, isSky, true);
+                                                isTrans, untex, flatBgr, effTint, zScale, isSky, kPreMixed);
             } else {
                 totalDrawn += emitFacesFallback(baseV, baseF, countV, nf, pageHi, clutHi, cullMode,
-                                                isTrans, untex, flatBgr, effTint, zScale, isSky, false);
+                                                isTrans, untex, flatBgr, effTint, zScale, isSky, kPreNone);
             }
             chainFastBegin(cf);
             da.used = cf.used;

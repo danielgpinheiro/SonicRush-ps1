@@ -215,7 +215,7 @@ class Sources(unittest.TestCase):
         missing = [f for f in ("fx3d", "water_fx") if not re.search(rf"g_boss_hooks\.{f}\s*=\s*\w", src)]
         self.assertEqual(missing, [], "g_boss_hooks fields never set")
 
-    @known_failure(54, "the navigator's face is never drawn")
+    @reg(54, "the navigator's face is never drawn")
     def test_REG_054_navigator_face(self):
         self.assertNotRegex(code("ps1/render/ps1_spr.cpp"), r"UI_TEX_FACE[^;{]*\)\s*continue;", "the face quad is skipped")
 

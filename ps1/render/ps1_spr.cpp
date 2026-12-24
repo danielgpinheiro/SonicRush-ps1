@@ -69,8 +69,18 @@ inline void uvAxis(uint32_t start, uint32_t n, bool flip, bool exact, uint32_t &
  * cache's (768,0) in acts (lent while the art shows), the free boss page (960,256) in boss stages. */
 constexpr unsigned kUiBgPage = 14;
 uint16_t s_uiPageX = 768, s_uiPageY = 0;
+/* Pages 15..18: the navigator of the boss fights (NAVI_T / NAVI_C.PAK, tools/ps1/pack_navi.py) in pages the boss leaves
+ * free; its images: 0..5 = UI_RES_NAVI 1..6 (balloon, messages), 6 = image 7 (the box), from 7 on the face frames. */
+constexpr unsigned kNaviPage = 15, kNaviPages = 4, kNaviClut = 60, kNaviImgs = 7 + 50;
+uint16_t s_naviX[kNaviPages], s_naviY[kNaviPages];
+struct NaviImg { uint8_t page, u, v, w_m1, h_m1, ox, oy, clut; };
+NaviImg s_navi[kNaviImgs];
+unsigned s_naviN = 0;
 inline uint32_t pageAttr(unsigned p) {
-    const unsigned x = p == kUiBgPage ? s_uiPageX : kPageX[p], y = p == kUiBgPage ? s_uiPageY : kPageY[p];
+    unsigned x, y;
+    if (p >= kNaviPage) { x = s_naviX[p - kNaviPage]; y = s_naviY[p - kNaviPage]; }
+    else if (p == kUiBgPage) { x = s_uiPageX; y = s_uiPageY; }
+    else { x = kPageX[p]; y = kPageY[p]; }
     return (uint32_t)(x / 64u) | (y ? (1u << 4) : 0u);
 }
 inline uint32_t clutAttr(unsigned c) {
@@ -512,6 +522,35 @@ __attribute__((optimize("Os"))) bool ps1SprUploadFromCd(uint32_t pakLba, uint32_
     return ps1SprBind(resDst, resEnd);
 }
 
+void ps1NaviForget() { s_naviN = 0; }
+
+__attribute__((optimize("Os"))) bool ps1NaviFromCd(int chara, int lang, const uint16_t *px, const uint16_t *py,
+                                                    unsigned pages, uint8_t *scratch32k) {
+    uint32_t lba = 0, size = 0;
+    s_naviN = 0;
+    if (!sr_ftbFind(chara ? "NAVI_C.PAK" : "NAVI_T.PAK", &lba, &size) || !sr_cdReadBlocking(lba, 1, scratch32k)) return false;
+    if (memcmp(scratch32k, "NVBF", 4) != 0) return false;
+    const uint8_t *h = scratch32k + 4;
+    if (le16(h + 6) > pages) h += 8;          /* the final boss: the variant with fewer faces */
+    const unsigned table = le16(h), langs = le16(h + 2), common = le16(h + 4), n = le16(h + 6);
+    if (n > pages || n > kNaviPages) return false;
+    for (unsigned i = 0; i < n; i++) { s_naviX[i] = px[i]; s_naviY[i] = py[i]; SR_DBG(sr_dbgVramMark(px[i], py[i], 64, 256)); }
+    if (!cdPagesToVram(lba + langs + 16u * (unsigned)lang, 1, scratch32k, px, py) ||
+        !cdPagesToVram(lba + common, n - 1, scratch32k, px + 1, py + 1) || !sr_cdReadBlocking(lba + table, 1, scratch32k))
+        return false;
+    const unsigned imgs = scratch32k[0], cluts = scratch32k[1];
+    if (imgs > kNaviImgs || kNaviClut + cluts > 116u) return false;      /* 116..119: the title card's */
+    memcpy(s_navi, scratch32k + 4, imgs * sizeof(NaviImg));
+    for (unsigned i = 0; i < cluts; i++) {
+        const unsigned c = kNaviClut + i;
+        gpuUploadVram(reinterpret_cast<const uint16_t *>(scratch32k + 4 + imgs * sizeof(NaviImg) + 32u * i),
+                      {.pos = {{.x = (int16_t)(c % kClutsPerRow * 16u), .y = (int16_t)(kClutBaseY + c / kClutsPerRow)}},
+                       .size = {{.w = 16, .h = 1}}});
+    }
+    s_naviN = imgs;
+    return true;
+}
+
 void ps1ObjectsDraw(int32_t camX, int32_t camY, int view) {
     if (!s_ready || !g_obj.hdr) return;
 
@@ -810,7 +849,16 @@ void ps1UiEmit(int screenFlash, bool bright) {
             emitTileFlat(otZ, x0, y0, w, h, bgr, semi, abr);
             continue;
         }
-        if (q->tex == UI_TEX_FACE || q->tex >= UI_RES_COUNT) continue;
+        if (q->tex == UI_TEX_FACE || (q->tex == UI_RES_NAVI && q->image > 0)) {
+            const unsigned k = q->tex == UI_TEX_FACE ? 7u + (unsigned)q->image : (unsigned)q->image - 1u;
+            if (k >= s_naviN) continue;
+            const NaviImg &m = s_navi[k];
+            const int nx = x0 + m.ox, ny = y0 + m.oy, nw = m.w_m1 + 1, nh = m.h_m1 + 1;   /* one texel a pixel */
+            emitQuadFT4(otZ, nx, ny, nx + nw, ny + nh, kNaviPage + m.page, kNaviClut + m.clut, m.u, m.v, m.u + (uint32_t)nw,
+                        m.v + (uint32_t)nh, ((b >> 1) << 16) | ((g >> 1) << 8) | (r >> 1), semi, abr);
+            continue;
+        }
+        if (q->tex >= UI_RES_COUNT) continue;
         const UiRes *ur = &g_ui_res[q->tex];
         const SprResRec *rr = reinterpret_cast<const SprResRec *>(ur->atlas);
         if (!rr || q->image < 0 || (unsigned)q->image >= rr->numImgs) continue;

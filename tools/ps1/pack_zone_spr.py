@@ -382,7 +382,8 @@ def quantize_argb1555(pixels: list[int]) -> tuple[list[int], list[int]]:
 
 class PagePacker:
     """MaxRects Best-Short-Side-Fit 4bpp 256x256 page packer (keeps x+pw <= 254, y+h <= 255)."""
-    def __init__(self):
+    def __init__(self, by_area: bool = False):
+        self.by_area = by_area      # the place with the least area left over, not the shortest side: tighter for some sets
         self.pages: list[bytearray] = []
         self.free: list[list[tuple[int, int, int, int]]] = []  # per page: [(x, y, w, h), ...]
         self.cache: dict[bytes, tuple[int, int, int]] = {}
@@ -439,7 +440,7 @@ class PagePacker:
                 if pw <= fw and h <= fh and (fx == 0 or fx + pw <= PAGE - 2) and (fy == 0 or fy + h <= PAGE - 1):
                     short_s = min(fw - pw, fh - h)
                     long_s = max(fw - pw, fh - h)
-                    sc = (short_s, long_s)
+                    sc = (fw * fh - pw * h, short_s) if self.by_area else (short_s, long_s)
                     if sc < best_score:
                         best_score = sc
                         best = (pi, fx, fy)
@@ -554,7 +555,8 @@ def load_bac_images(spr_dir: Path):
 
 VS_BACS = ["act__ac_eff_vs", "act__ac_fix_vs"]
 # the story screens a battle never shows (--vs)
-VS_DROP = {"act__dm_cldm", "act__navi_b", "act__ac_fix_bosshelp", "act__ac_fix_gameover", "act__dm_demoplay_eng"}
+DEMO_LABELS = ["act__dm_demoplay" + x for x in ("", "_eng", "_fra", "_deu", "_ita", "_spa")]
+VS_DROP = {"act__dm_cldm", "act__navi_b", "act__ac_fix_bosshelp", "act__ac_fix_gameover", *DEMO_LABELS}
 
 
 def collect_zone_bacs(root: Path, zone1: int, trimmed_objdata: bytes, ids_off: int, nslots: int, idlen: int,
@@ -610,11 +612,12 @@ def collect_zone_bacs(root: Path, zone1: int, trimmed_objdata: bytes, ids_off: i
 
     ui_bacs = [
         "act__ac_fix_moji", "act__ac_fix_pause", "act__ac_fix_pause_frame",
-        "act__ac_fix_gameover", "act__dm_stdm", "act__dm_stdm_eng",
+        "act__ac_fix_gameover", "act__dm_stdm", "act__dm_stdm_eng", "act__dm_stdm_jpn",
         "act__dm_cldm", "act__navi_b", "act__ac_fix_bosshelp", "act__ac_eff_enemyroom_fix",
     ]
     if zone1 in (1, 2):  # the attract demos play zones 1 and 2 (demotab.bin): their "DEMO PLAY" label
-        ui_bacs.append("act__dm_demoplay_eng")
+                         # in the six languages (the title card has two: Japanese, and one for the others)
+        ui_bacs += DEMO_LABELS
     for name in ui_bacs:
         if name not in seen:
             seen.add(name)
@@ -665,7 +668,7 @@ def main():
             "act__ac_eff_b7_3d", "act__ac_eff_water_3d", "act__ac_fix_moji3d",
             # Stage UI + Boss Help (kept rendered in boss mode!)
             "act__ac_fix_moji", "act__ac_fix_pause", "act__ac_fix_pause_frame",
-            "act__ac_fix_gameover", "act__dm_stdm", "act__dm_stdm_eng",
+            "act__ac_fix_gameover", "act__dm_stdm", "act__dm_stdm_eng", "act__dm_stdm_jpn",
             "act__dm_cldm", "act__navi_b", "act__ac_fix_bosshelp", "act__ac_eff_enemyroom_fix",
         "act__dm_demoplay_eng",  # attract demo "DEMO PLAY" label (ui_tahud.c ui_demo_label)
             # Extra Boss HUD, rings & VS splash
@@ -694,7 +697,6 @@ def main():
             soff, _ssz = struct.unpack_from("<II", uid, 8 + 20 * i + 12)
             gauge_bgr = list(struct.unpack_from("<7H", uid, soff))
 
-    packer = PagePacker()
     cluts: list[bytes] = []
     clut_map: dict[bytes, int] = {}
 
@@ -718,7 +720,7 @@ def main():
         # Boss stages always draw 3D Sonic/Blaze models; keep act__ac_sonic/blaze frames.bin + .hbx only!
         standin_3d_bacs |= {"act__ac_sonic", "act__ac_blaze"}
     else:
-        standin_3d_bacs.add("act__ac_fix_bosshelp")
+        standin_3d_bacs |= {"act__ac_fix_bosshelp", "act__navi_b"}      # the boss acts' help and panel: they load BSPR
 
     loaded_bacs = []
     all_pack_jobs = []
@@ -763,18 +765,18 @@ def main():
             for ii, im in enumerate(trimmed):
                 all_pack_jobs.append((im["h"], im["w"], ridx, ii))
 
-    all_pack_jobs.sort(key=lambda t: (-t[0], -t[1], t[2], t[3]))
-    placed_map: dict[tuple[int, int], tuple[int, int, int]] = {}
-    for _h, _w, ridx, ii in all_pack_jobs:
-        im = loaded_bacs[ridx][1][ii]
-        if im["w"] == 0 or im["h"] == 0:
-            placed_map[(ridx, ii)] = (0, 0, 0)
-        else:
-            placed_map[(ridx, ii)] = packer.add(im["w"], im["h"], im["indices"])
-
     max_pages_eff = 8 if is_boss else MAX_PAGES
     max_cluts_eff = 120 if is_boss else MAX_CLUTS
     tag_name = "boss" if is_boss else f"z{zone1}"
+    placed_map: dict[tuple[int, int], tuple[int, int, int]] = {}
+    all_pack_jobs.sort(key=lambda t: (-t[0], -t[1], t[2], t[3]))
+    for by_area in (False, True):
+        packer = PagePacker(by_area)
+        for _h, _w, ridx, ii in all_pack_jobs:
+            im = loaded_bacs[ridx][1][ii]
+            placed_map[(ridx, ii)] = packer.add(im["w"], im["h"], im["indices"]) if im["w"] and im["h"] else (0, 0, 0)
+        if len(packer.pages) <= max_pages_eff:
+            break
     if len(packer.pages) > max_pages_eff:
         raise SystemExit(f"pack_zone_spr({tag_name}): overflowed {len(packer.pages)} > {max_pages_eff} 4bpp pages!")
 

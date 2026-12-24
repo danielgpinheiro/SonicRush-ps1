@@ -821,6 +821,21 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
                     fade_mats.add(mm)
                 if "a" in ch and mat[0] < len(parsed[mm[0]]["textures"]):
                     uv_mats.add(mm)
+    # A repeated texture that moves is stored twice in that direction, so a face (at most one repeat wide) never crosses
+    # its end and the console cuts nothing: boss 2's water cost 2,000 lines a frame. TEX flags 4 (u) and 8 (v).
+    twice: dict[tuple[int, int], int] = {}
+    for tex in (t for model in parsed for t in model["textures"]):
+        tex["ow"], tex["oh"] = tex["w"], tex["h"]
+    for (mi, m), mat in ((mm, parsed[mm[0]]["materials"][mm[1]]) for mm in sorted(uv_mats)):
+        for ti in mat_texs.get((mi, m), {mat[0]}):
+            if ti < len(parsed[mi]["textures"]) and not mat[1] & 0xC:
+                tex = parsed[mi]["textures"][ti]
+                twice[mi, ti] = (4 if mat[1] & 1 and tex["w"] <= 64 else 0) | (8 if mat[1] & 2 and tex["h"] <= 64 else 0)
+    for (mi, ti), how in twice.items():
+        tex = parsed[mi]["textures"][ti]
+        rows = [tex["pixels"][y * tex["w"] * 2:(y + 1) * tex["w"] * 2] * (2 if how & 4 else 1) for y in range(tex["h"])]
+        parsed[mi]["textures"][ti] = tex | {"w": tex["w"] * (2 if how & 4 else 1), "h": tex["h"] * (2 if how & 8 else 1),
+                                            "pixels": b"".join(rows) * (2 if how & 8 else 1)}
     pages_obj, texture_records, raw_cluts = rcm._pack_textures([t for m in parsed for t in m["textures"]])
     pages = pages_obj.pages if hasattr(pages_obj, "pages") else list(pages_obj)
 
@@ -881,14 +896,15 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         for ti, _tex in enumerate(model["textures"]):
             rec = texture_records[tex_cursor]
             tex_cursor += 1
+            how = twice.get((mdl_index, ti), 0)
             if ti in trans_tex_idxs:
                 # Set STP bit 15 on non-zero colors for clean PS1 semi-transparency
                 cols = list(struct.unpack("<16H", cluts[rec["pal"]]))
                 cols = [(c | 0x8000) if c != 0 else 0 for c in cols]
                 cluts[rec["pal"]] = bytearray(struct.pack("<16H", *cols))
             m_tex_pals.append(rec["pal"])
-            m_texs.append(struct.pack(rcm.TEX_FMT, rec["page"], rec["flags"] & 0x3, rec["pal"],
-                                      rec["x"], rec["y"], rec["w"], rec["h"]))
+            m_texs.append(struct.pack(rcm.TEX_FMT, rec["page"], rec["flags"] & 0x3 | how, rec["pal"], rec["x"], rec["y"],
+                                      rec["w"] >> (how >> 2 & 1), rec["h"] >> (how >> 3)))
         model_mat_cluts.append([
             m_tex_pals[mat[0]] if (mat[0] < len(m_tex_pals)) else -1
             for mat in model["materials"]
@@ -1158,7 +1174,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         def tex_of(mi, m):
             return parsed[mi]["textures"][parsed[mi]["materials"][m][0]]
         sections.append(("MANM", _build_manm(
-            baked, aliases, lambda mi, m: (tex_of(mi, m)["w"], tex_of(mi, m)["h"]) if (mi, m) in uv_mats else (1, 1),
+            baked, aliases, lambda mi, m: (tex_of(mi, m)["ow"], tex_of(mi, m)["oh"]) if (mi, m) in uv_mats else (1, 1),
             lambda mi, m: parsed[mi]["materials"][m][1])))
     if mpls:
         sections.append(("MPLS", mpls))

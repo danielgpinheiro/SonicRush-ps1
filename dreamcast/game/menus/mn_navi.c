@@ -71,6 +71,10 @@ static struct {
     const u8 *pals;     /* npal x u16[256] */
     const u8 *index;    /* n x {u16 pal, u16 0, u32 offset, u32 size} */
     const u8 *data;     /* RLE frames */
+#if defined(SRUSH_PS1) && defined(__mips__)
+    u8 *part;           /* the frames of the sequence that plays (navi/face_<c><n>.bin, tools/ps1/pack_menus.py) */
+    u32 part_size;
+#endif
 } s_faces;
 static u32 rd32(const u8 *p) { return (u32)(p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24); }
 
@@ -79,6 +83,9 @@ static void navi_free_files(void) {
     mn_bg_free(s_navi_bal);
     s_navi_bg = s_navi_bal = NULL;
     free(s_faces.blob);
+#if defined(SRUSH_PS1) && defined(__mips__)
+    free(s_faces.part);
+#endif
     memset(&s_faces, 0, sizeof(s_faces));
 }
 
@@ -89,8 +96,9 @@ static int navi_load_faces(s32 idx) {
     snprintf(p, sizeof(p), "%s/navi/faces_%c.bin", g_mn_dir, idx ? 'c' : 't');
     u32 hdr = 20 + 14 * sizeof(NvSeq);
 #if defined(SRUSH_PS1) && defined(__mips__)
-    /* the picture (16 KiB), the counter panel and the act select over the map are loaded after it (REG-137) */
-    if (!ps1_mn_file_fits(p, 64u * 1024u)) {
+    /* the picture (16 KiB), the counter panel and the act select over the map are loaded after it (REG-137), and the
+     * frames of one sequence at a time (56 KiB) */
+    if (!ps1_mn_file_fits(p, (64u + 56u) * 1024u)) {
         printf("menus: no room for %s: the navigator has no face\n", p);
         return -1;
     }
@@ -184,6 +192,38 @@ static BOOL navi_locked(void) {
 
 static void NaviMsg_ReadFaceFrameMap(NaviMsgWork *w, s32 f) { w->face_req = f; }
 
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* the frames of sequence n; without them (no room) the last picture stays */
+static void navi_load_part(NaviMsgWork *w, s32 n) {
+    char p[200];
+    if (n < 2 || n > 8 || !s_faces.blob)
+        return;
+    free(s_faces.part);
+    s_faces.part = NULL;
+    snprintf(p, sizeof(p), "%s/navi/face_%c%d.bin", g_mn_dir, w->idx ? 'c' : 't', (int)n);
+    if (!ps1_mn_file_fits(p, 16u * 1024u) || mn_load_file(p, &s_faces.part, &s_faces.part_size) != 0)
+        s_faces.part = NULL;
+}
+
+/* a frame's bytes: the sequence's file, then the resident one */
+static const u8 *navi_frame(s32 f, const u8 *e, u32 *len) {
+    if (s_faces.part) {
+        u32 i, n = rd16(s_faces.part + 4), data = 8u + 12u * n;
+        for (i = 0; i < n; i++) {
+            const u8 *t = s_faces.part + 8 + 12u * i;
+            if (rd16(t) == f && data + rd32(t + 4) + rd32(t + 8) <= s_faces.part_size) {
+                *len = rd32(t + 8);
+                return s_faces.part + data + rd32(t + 4);
+            }
+        }
+    }
+    *len = rd32(e + 8);
+    if ((u32)(s_faces.data - s_faces.blob) + rd32(e + 4) + *len > s_faces.size)
+        *len = 0;
+    return s_faces.data + rd32(e + 4);
+}
+#endif
+
 /* NaviMsg_ReadFaceFrameChr + NaviMsg_LoadFacePalette: the frame into the face texture */
 /* the frames are kept RLE-packed (NVFM v2) and expanded here, one at a time,
  * as the DS streams one frame at a time from the card */
@@ -194,14 +234,19 @@ static void NaviMsg_LoadFaceFrame(NaviMsgWork *w, s32 f) {
     if (!s_faces.blob || !w->face.idx || f < 0 || f >= s_faces.n)
         return;
     e = s_faces.index + 12u * (u32)f;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    src = navi_frame(f, e, &len);
+    off = 0;
+#else
     off = rd32(e + 4);
     len = rd32(e + 8);
+    src = s_faces.data + off;
+#endif
     if (len == 0 || rd16(e) >= s_faces.npal || (u32)(s_faces.data - s_faces.blob) + off + len > s_faces.size)
         return;   /* not a zone-map frame */
     pal = s_faces.pals + 512u * rd16(e);
     for (i = 0; i < 256; i++)
         w->face.pal[i] = rd16(pal + 2 * i);
-    src = s_faces.data + off;
     end = src + len;
     while (src < end && o < sz) {
         u8 c = *src++;
@@ -235,6 +280,9 @@ static void NaviMsg_StartFaceSeq(NaviMsgWork *w, s32 n) {
     w->pos = 0;
     w->timer = 0;
     w->flags &= ~0x100u;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    navi_load_part(w, n);
+#endif
     if (s_faces.blob && s_faces.seq[n].count)
         NaviMsg_ReadFaceFrameMap(w, s_faces.seq[n].fr[0][1]);
     w->flags |= 0x40000;

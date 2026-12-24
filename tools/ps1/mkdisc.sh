@@ -238,6 +238,13 @@ if [ "$IS_MENU" = 1 ]; then
         cp build/ps1/packs/BSPR.PAK "$ISO/BSPR.PAK"
         PAK_LINE="$PAK_LINE
 <file name=\"BSPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/BSPR.PAK\" date=\"$DATE\"/>"
+        for C in t c; do        # the navigator of the boss fights
+            N=NAVI_$(echo $C | tr 'a-z' 'A-Z').PAK
+            [ -f "build/ps1/packs/$N" ] || python3 -I tools/ps1/pack_navi.py "build/ps1/packs/$N" --chara $C >/dev/null
+            cp "build/ps1/packs/$N" "$ISO/$N"
+            PAK_LINE="$PAK_LINE
+<file name=\"$N\" type=\"data\" source=\"$ROOT/$ISO/$N\" date=\"$DATE\"/>"
+        done
         for STG in z12 z13 z21 z22 z23 z31 z32 z33 z41 z42 z43 z51 z52 z53 z61 z62 z63 z71 z72 z73 z81 z82 zf3 z91 z92; do
             UP=$(echo "${STG}.PAK" | tr 'a-z' 'A-Z')
             cp "build/ps1/packs/${STG}.PAK" "$ISO/$UP"
