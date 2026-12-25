@@ -701,6 +701,19 @@ void uploadBgPixels(const MnBgImg *b, const Ps1BgTex *t) {
     uploadBgPixelsFrom(b->idx, b->w, b->h, t);
 }
 
+/* a picture that changed (the navigator's face) goes to the GPU at the end of opsDraw: an upload waits for the GPU, which
+ * is still drawing the last picture when the list of the next one is begun (100 lines, a missed frame: REG-163) */
+MnBgImg *s_lateBg;
+void uploadLateBg() {
+    MnBgImg *b = s_lateBg;
+    s_lateBg = nullptr;
+    if (!b || !b->tex || !b->dirty) return;
+    const Ps1BgTex *t = static_cast<const Ps1BgTex *>(b->tex);
+    if (b->idx) uploadBgPixels(b, t);
+    uploadBgClut(b, t);
+    b->dirty = 0;
+}
+
 Ps1BgTex *ensureBgUploaded(MnBgImg *b, bool freeIdxAfter) {
     if (!b || !g_ps1GPU) return nullptr;
     Ps1BgTex *t = static_cast<Ps1BgTex *>(b->tex);
@@ -748,7 +761,9 @@ Ps1BgTex *ensureBgUploaded(MnBgImg *b, bool freeIdxAfter) {
         b->dirty = 0;
         return t;
     }
-    if (b->dirty) {
+    if (b->dirty && !freeIdxAfter && (!s_lateBg || s_lateBg == b)) {
+        s_lateBg = b;
+    } else if (b->dirty) {
         if (b->idx) uploadBgPixels(b, t);
         uploadBgClut(b, t);
         b->dirty = 0;
@@ -1162,6 +1177,7 @@ void opsDraw() {
         if (a >= 12 && b >= 12) sr::loadingCover(0xffffffu);
         else if (a <= -12 && b <= -12) sr::loadingCover(0);
     }
+    uploadLateBg();
     mn_flush_freed();
 }
 
@@ -1466,25 +1482,26 @@ void mn_res_release_tex(MnRes *r) {
 __attribute__((optimize("O2"))) int mn_project(const MnQuad *q, const MnRegion *r, MnOut *o) {
     mn_num x0 = q->x, y0 = q->y, x1 = q->x + q->w, y1 = q->y + q->h;
     mn_num u0 = q->u0, v0 = q->v0, u1 = q->u1, v1 = q->v1;
+    if (x1 <= r->sx0 || x0 >= r->sx1 || y1 <= r->sy0 || y0 >= r->sy1) return 0; /* outside: no divisions for it */
     const mn_num qw = q->w ? q->w : MNI(1);
     const mn_num qh = q->h ? q->h : MNI(1);
     /* the whole quad's texels: both sides clip by the same slope. Taking what the first clip left for the second one
      * squeezed every picture cut at both sides, a row lost every 48 on the intro's slides (RV-90) */
     const int64_t du = u1 - u0, dv = v1 - v0;
     if (x0 < r->sx0) {
-        u0 += (mn_num)((du * (r->sx0 - x0)) / qw);
+        u0 += du == qw ? r->sx0 - x0 : (mn_num)((du * (r->sx0 - x0)) / qw);
         x0 = r->sx0;
     }
     if (x1 > r->sx1) {
-        u1 += (mn_num)((du * (r->sx1 - x1)) / qw);
+        u1 += du == qw ? r->sx1 - x1 : (mn_num)((du * (r->sx1 - x1)) / qw);
         x1 = r->sx1;
     }
     if (y0 < r->sy0) {
-        v0 += (mn_num)((dv * (r->sy0 - y0)) / qh);
+        v0 += dv == qh ? r->sy0 - y0 : (mn_num)((dv * (r->sy0 - y0)) / qh);
         y0 = r->sy0;
     }
     if (y1 > r->sy1) {
-        v1 += (mn_num)((dv * (r->sy1 - y1)) / qh);
+        v1 += dv == qh ? r->sy1 - y1 : (mn_num)((dv * (r->sy1 - y1)) / qh);
         y1 = r->sy1;
     }
     if (x1 <= x0 || y1 <= y0) return 0;

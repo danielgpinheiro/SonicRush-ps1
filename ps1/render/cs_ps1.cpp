@@ -22,6 +22,8 @@
 
 #include "gpu_chain.hh"
 #include "platform/vfs.h"
+#define OVL2D_FAST
+#define OVL2D_KEPT 2u
 #include "render/ovl2d.hh"
 #include "srbuild.h"
 

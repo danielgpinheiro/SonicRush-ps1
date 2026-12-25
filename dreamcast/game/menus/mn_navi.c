@@ -79,6 +79,10 @@ static struct {
     u32 clock;
     u8 *msg;
     s32 msg_lang;
+    /* the face that is being unpacked: its number + 1 (0 = none), the bytes written, the rest of its data */
+    s32 up;
+    u32 up_o;
+    const u8 *up_src;
 #endif
 } s_faces;
 static u32 rd32(const u8 *p) { return (u32)(p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24); }
@@ -105,6 +109,7 @@ static int navi_drop_part(void) {
             old = i;
     if (old < 0)
         return 0;
+    s_faces.up = 0;
     free(s_faces.part[old].p);
     s_faces.part[old].p = NULL;
     return 1;
@@ -234,6 +239,7 @@ static int navi_read_part(NaviMsgWork *w, s32 n, int keep) {
     int i;
     if (n < 2 || n > 8 || !s_faces.blob)
         return -1;
+    s_faces.up = 0;
     for (i = 0; i < 3; i++)
         if (s_faces.part[i].p && s_faces.part[i].n == n) {
             s_faces.part[i].used = ++s_faces.clock;
@@ -294,10 +300,11 @@ static const u8 *navi_frame(s32 f, const u8 *e, u32 *len) {
 }
 #endif
 
-/* RLE: c < 0x80 = c + 1 bytes as they are, else c - 0x7d times the next byte; returns the bytes written */
-static u32 navi_unpack(u8 *dst, u32 sz, const u8 *src, const u8 *end) {
-    u32 o = 0;
-    while (src < end && o < sz) {
+/* RLE: c < 0x80 = c + 1 bytes as they are, else c - 0x7d times the next byte; from byte o to `stop` or a little more, never
+ * past sz; *from = where it goes on; returns the bytes written */
+static u32 navi_unpack(u8 *dst, u32 o, u32 stop, u32 sz, const u8 **from, const u8 *end) {
+    const u8 *src = *from;
+    while (src < end && o < stop) {
         u8 c = *src++;
         if (c < 0x80) {
             u32 k = c + 1u;
@@ -316,12 +323,36 @@ static u32 navi_unpack(u8 *dst, u32 sz, const u8 *src, const u8 *end) {
             o += k;
         }
     }
+    *from = src;
     return o;
 }
 
 /* NaviMsg_ReadFaceFrameChr + NaviMsg_LoadFacePalette: the frame into the face texture */
 /* the frames are kept RLE-packed (NVFM v2) and expanded here, one at a time,
  * as the DS streams one frame at a time from the card */
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* NaviMsg_ReadFaceFrameChr: the next third of the frame, in the steps in which the DS read it. All of it at once took a
+ * quarter of a picture's time, and the map missed one at every face (REG-163) */
+static void navi_face_step(NaviMsgWork *w, s32 f) {
+    const u32 sz = (u32)s_faces.w * s_faces.h;
+    const u8 *src, *e;
+    u32 len;
+    if (!s_faces.blob || !w->face.idx || f < 0 || f >= s_faces.n)
+        return;
+    e = s_faces.index + 12u * (u32)f;
+    src = navi_frame(f, e, &len);
+    if (len == 0 || rd16(e) >= s_faces.npal)
+        return;
+    if (s_faces.up != f + 1) {
+        s_faces.up = f + 1;
+        s_faces.up_o = 0;
+        s_faces.up_src = src;
+    }
+    s_faces.up_o = navi_unpack(w->face.idx, s_faces.up_o, s_faces.up_o + sz / 3 < sz ? s_faces.up_o + sz / 3 : sz, sz,
+                               &s_faces.up_src, src + len);
+}
+#endif
+
 static void NaviMsg_LoadFaceFrame(NaviMsgWork *w, s32 f) {
     const u8 *e, *src, *end, *pal;
     u32 sz = (u32)s_faces.w * s_faces.h, o = 0, off, len;
@@ -343,7 +374,14 @@ static void NaviMsg_LoadFaceFrame(NaviMsgWork *w, s32 f) {
     for (i = 0; i < 256; i++)
         w->face.pal[i] = rd16(pal + 2 * i);
     end = src + len;
-    o = navi_unpack(w->face.idx, sz, src, end);
+#if defined(SRUSH_PS1) && defined(__mips__)
+    if (s_faces.up == f + 1) { /* begun by navi_face_step */
+        o = s_faces.up_o;
+        src = s_faces.up_src;
+    }
+    s_faces.up = 0;
+#endif
+    o = navi_unpack(w->face.idx, o, sz, sz, &src, end);
     if (o < sz)
         memset(w->face.idx + o, 0, sz - o);
     w->face.dirty = 1;
@@ -468,7 +506,8 @@ static void NaviMsg_ReadPanel(NaviMsgWork *w, s32 idx) {
         const u32 raw = rd32(t + 8);
         u8 *buf = raw ? (u8 *)malloc(raw) : NULL;
         if (buf) {
-            navi_unpack(buf, raw, src, src + rd32(t + 4));
+            const u8 *from = src;
+            navi_unpack(buf, 0, raw, raw, &from, src + rd32(t + 4));
             snprintf(p, sizeof(p), "navi_msg_%02d", (int)idx);
             w->panel = ps1_mn_bg_from(buf, raw, p);
             return;
@@ -662,9 +701,15 @@ static void NaviMsg_Main(void) {
         NaviMsg_UpdateFaceAnim(w);
         if (w->flags & 0x40000) {
             w->flags &= ~0x40000u;   /* face map copied */
+#if defined(SRUSH_PS1) && defined(__mips__)
+            navi_face_step(w, w->face_req);
+#endif
             w->flags |= 0x80000;
         } else if (w->flags & 0x80000) {
             w->flags &= ~0x80000u;   /* NaviMsg_ReadFaceFrameChr(.., 0) */
+#if defined(SRUSH_PS1) && defined(__mips__)
+            navi_face_step(w, w->face_req);
+#endif
             w->flags |= 0x100000;
         } else if (w->flags & 0x100000) {
             w->flags &= ~0x100000u;  /* NaviMsg_ReadFaceFrameChr(.., 1) */

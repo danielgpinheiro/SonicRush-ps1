@@ -713,10 +713,16 @@ void AnimatorSprite_DrawScaled(MnSpr *s, fx32 scx, fx32 scy) {
     l = (s->flags & SPR_HFLIP) ? -MNI(im->w - im->ox) : -MNI(im->ox);
     t = (s->flags & SPR_VFLIP) ? -MNI(im->h - im->oy) : -MNI(im->oy);
     q = &s_quads[s_nquads++];
-    q->x = MNI(s->x) + MN_NUM_MUL(l, sx);
-    q->y = MNI(s->y) + MN_NUM_MUL(t, sy);
-    q->w = MN_NUM_MUL(MNI(im->w), sx);
-    q->h = MN_NUM_MUL(MNI(im->h), sy);
+    q->x = MNI(s->x) + l;
+    q->y = MNI(s->y) + t;
+    q->w = MNI(im->w);
+    q->h = MNI(im->h);
+    if (scx != 0x1000 || scy != 0x1000) { /* nearly every sprite is 1:1 */
+        q->x = MNI(s->x) + MN_NUM_MUL(l, sx);
+        q->y = MNI(s->y) + MN_NUM_MUL(t, sy);
+        q->w = MN_NUM_MUL(q->w, sx);
+        q->h = MN_NUM_MUL(q->h, sy);
+    }
     q->u0 = MNI(im->x);
     q->u1 = MNI(im->x + im->w);
     q->v0 = MNI(im->y);

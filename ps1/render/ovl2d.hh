@@ -41,7 +41,8 @@ void vramUploadSync(const uint16_t *src, int x, int y, int w, int h) {
     if ((((uintptr_t)src) & 3u) == 0) {
         const uint32_t *p32 = reinterpret_cast<const uint32_t *>(src);
         for (uint32_t i = 0; i < words; i++) {
-            while ((psyqo::Hardware::GPU::Ctrl & (1u << 28)) == 0) {}
+            /* ready = room for a whole DMA block (16 words) in the GPU's queue: asking for every word took most of the time */
+            if ((i & 7u) == 0) while ((psyqo::Hardware::GPU::Ctrl & (1u << 28)) == 0) {}
             psyqo::Hardware::GPU::Data = p32[i];
         }
     } else {
@@ -120,6 +121,12 @@ void emitBrightnessOverlay(int ot, int x0, int y0, int x1, int y1, int bright) {
     p[3] = packXY(x1 - x0, y1 - y0);
 }
 
+/* the menus draw some 100 quads a picture; the cutscenes a few, and their memory is short (REG-014) */
+#ifndef OVL2D_FAST
+#define OVL2D_FAST __attribute__((optimize("O2")))
+#define OVL2D_KEPT 4u /* cut lists kept for each direction */
+#endif
+
 /* One axis of a textured quad cut into pieces a PS1 primitive can carry: a piece never crosses a texture page (1 << shift
  * texels), and a piece that would end on texel 256 (its edge does not fit 8 bits) gives its last texel to a piece of
  * its own (squeezing the span to 255 instead dropped a texel in the middle of it, RV-90). s, len: screen Q8; a0, a1: texels Q8 (a1 < a0 = flipped); base: texel of a = 0. */
@@ -169,7 +176,7 @@ int splitQuadAxis(QuadSpan *out, int max, int32_t s, int32_t len, int32_t a0, in
  * two passes (REG-165). The GPU shows texel floor(U(p) + 1/2) at pixel p, U the texel position between two vertices whose
  * texels are whole numbers: a vertex goes where U is closest to a whole one, and what is left before the first one and
  * after the last one of a page are pieces of their own. The second pass looks half a pixel beside the first. */
-__attribute__((optimize("O2"))) int softQuadAxis(QuadSpan *out, int max, int32_t s, int32_t len, int32_t a0, int32_t a1, int base, int shift, bool second,
+OVL2D_FAST int softQuadAxis(QuadSpan *out, int max, int32_t s, int32_t len, int32_t a0, int32_t a1, int base, int shift, bool second,
                                                        int from = 0, int to = 32767) {
     int p0 = (s + 128) >> 8, p1 = (s + len + 128) >> 8;
     const bool flip = a1 < a0;
@@ -237,12 +244,12 @@ __attribute__((optimize("O2"))) int softQuadAxis(QuadSpan *out, int max, int32_t
 
 /* the same, kept: most of these pictures stand still. The entry of the axis is never the one of the other axis */
 struct SoftAxis { int32_t key[6]; int32_t n; QuadSpan q[10]; };
-SoftAxis s_softAxis[2][8];
-__attribute__((optimize("O2"))) const SoftAxis &softAxis(int axis, int32_t s, int32_t len, int32_t a0, int32_t a1, int base, int shift, bool second,
+SoftAxis s_softAxis[2][OVL2D_KEPT];
+OVL2D_FAST const SoftAxis &softAxis(int axis, int32_t s, int32_t len, int32_t a0, int32_t a1, int base, int shift, bool second,
                                                            int from, int to) {
     const int32_t key = base << 5 | shift << 1 | (second ? 1 : 0);
     const uint32_t h = (uint32_t)(s >> 8) * 3u + (uint32_t)(a0 >> 8) + (uint32_t)(len >> 10) + (uint32_t)(base >> 3) * 2u;
-    SoftAxis &c = s_softAxis[axis][((h * 2u) & 6u) | (second ? 1u : 0u)];
+    SoftAxis &c = s_softAxis[axis][((h * 2u) & (OVL2D_KEPT - 2u)) | (second ? 1u : 0u)];
     if (c.key[0] != s || c.key[1] != len || c.key[2] != a0 || c.key[3] != a1 || c.key[4] != key || c.key[5] != (from << 16 | to)) {
         c.n = softQuadAxis(c.q, 10, s, len, a0, a1, base, shift, second, from, to);
         c.key[5] = from << 16 | to;
@@ -256,7 +263,7 @@ struct SoftArea { int16_t x0, y0, x1, y1; };
 
 /* A textured quad over any texels (u0..u1, v0..v1, Q8) of a VRAM rectangle at (vx, vy), cut at the texture pages
  * (128 columns for 8bpp, 256 for 4bpp; 256 rows). */
-__attribute__((optimize("O2"))) void emitTexturedQuad(int ot, int32_t sx0, int32_t sy0, int32_t sw, int32_t sh,
+OVL2D_FAST void emitTexturedQuad(int ot, int32_t sx0, int32_t sy0, int32_t sw, int32_t sh,
                       int32_t u0q, int32_t v0q, int32_t u1q, int32_t v1q,
                       uint16_t vx, uint16_t vy, bool is8bpp, uint32_t clutAttr, uint32_t argb,
                       uint32_t rgb = 0x808080u, const SoftArea &area = {0, 0, 32767, 32767}) { /* rgb: the GPU's texture colour (0x80 = 1.0 a channel) */
