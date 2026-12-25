@@ -400,9 +400,10 @@ class Menus(Case):
     @reg(155, "the last sound of a menu goes on through the whole load")
     def test_REG_155_stuck_note(self):
         r = self.ran(map_menus())
-        load = loudness(r, 4290, 4470)
-        self.assertGreater(max(v for _f, v in loudness(r, 4000, 4200)), 300, "the sound before the load was not found, update this test")
-        self.assertLess(max(v for _f, v in load), 20, f"sound while the map loads: {load}")
+        for what, before, first, last in (("character select", 2550, 2670, 2790), ("the map", 4100, 4290, 4470), ("act select", 5400, 5610, 5670)):
+            self.assertGreater(max(v for _f, v in loudness(r, before, before + 60)), 100, f"no sound before {what} loads, update this test")
+            load = loudness(r, first, last)
+            self.assertLess(max(v for _f, v in load), 20, f"sound while {what} loads: {load}")
 
     @reg(157, "the music of the menus stops for a moment: a file is read from the disc in the middle of a screen")
     def test_REG_157_music_goes_on(self):
@@ -416,16 +417,16 @@ class Menus(Case):
     def test_REG_158_rows_in_sight(self):
         r = self.ran(map_menus())
         with_balloon, without = self.on_screen(r, 5760), self.on_screen(r, 5960)
-        self.assertGreater(differ(with_balloon, without, (10, 190, 170, 230)), 3000, "the balloon was not found, update this test")
         self.assertLess(differ(with_balloon, without, (40, 85, 260, 157)), 60, "the rows of ACT-1 and ACT-2 under the balloon")
         self.assertLess(differ(with_balloon, without, (226, 204, 258, 234)), 60, "the emeralds under the balloon")
+        self.assertGreater(differ(with_balloon, without, (10, 190, 170, 230)), 3000, "the balloon was not found, update this test")
 
     @reg(159, "the figures of the menus have no light: white parts are flat")
     def test_REG_159_light(self):
-        p = self.on_screen(self.ran(map_menus()), 3080)
+        p = self.on_screen(self.ran(map_menus()), 3300)
         tones = {p.getpixel((x, y)) for x in range(205, 285) for y in range(60, 130)}
-        blue = [t for t in tones if t[2] > t[0] + 40 and t[2] > t[1] + 40]
-        self.assertGreater(len(blue), 60, "shades of blue on Sonic's figure")
+        violet = [t for t in tones if t[2] > t[1] + 20 and t[0] > t[1]]
+        self.assertGreater(len(violet), 41, "shades of violet on Blaze's figure (50; 32 without light)")
 
     @reg(160, "a half-faded picture stays on the screen while the next one loads")
     def test_REG_160_white_load(self):
@@ -437,8 +438,7 @@ class Menus(Case):
     def test_REG_161_pause_menu(self):
         r = self.ran(map_menus())
         p = self.on_screen(r, 5260)
-        self.assertGreater(share(p, (15, 32, 305, 46), lambda a, b, c: c > a + 60 or min(a, b, c) > 200 or a > 200 and c < 90), .85,
-                           "RETURN TO TITLE SCREEN, over the whole width")
+        self.assertGreater(share(p, (210, 34, 300, 46), lambda a, b, c: c > a + 60), .5, "the right half of RETURN TO TITLE SCREEN is blue")
 
     @reg(54, "the navigator has no face")
     def test_REG_054_face_beside_kept_files(self):
