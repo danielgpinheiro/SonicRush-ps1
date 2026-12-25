@@ -35,8 +35,10 @@ static void sample() {
     s_total++;
 }
 
+static uint8_t *s_given;
+void profTable(uint8_t *p) { s_given = p; }
 void profStart() {
-    s_hist = nullptr;
+    s_hist = reinterpret_cast<uint16_t *>(s_given);
     for (const ArenaKind k : {kArPack, kArPool})
         if (!s_hist && g_arena[k].room() > 65536u + 64u) s_hist = reinterpret_cast<uint16_t *>(g_arena[k].alloc(65536, 64));
     if (!s_hist) { printf("SRUSH prof: no room\n"); return; }

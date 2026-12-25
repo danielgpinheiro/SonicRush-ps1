@@ -566,6 +566,9 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     uint32_t heapBytes = g_arena[kArPack].room() & ~63u;
     uint8_t *heapBase = g_arena[kArPack].alloc(heapBytes, 64);
     heapBytes = bankRoom(heapBase, heapBytes);
+#if SR_DEBUG_OVERLAY
+    if (g_srVsProf == 1) profTable(heapBase + (heapBytes -= 65536u)); /* the sampling profiler's table */
+#endif
     if (!heapBase || heapBytes < 65536u) {
         printf("SRUSH menus: heap alloc fail (%u B)\n", (unsigned)heapBytes);
         return false;
@@ -1616,6 +1619,7 @@ __attribute__((section(".testovl.start"), noinline)) static void readDebugTxt() 
 #endif
         if (strncmp(c, "cardswap=1", 10) == 0) g_srCardSwap = 1;
         if (strncmp(c, "rumble=1", 8) == 0) s_dbgRumble = true;
+        if (strncmp(c, "unlock=1", 8) == 0) g_srMenuUnlock = 1; /* the menus with everything played */
         if (strncmp(c, "ssring=", 7) == 0) { /* at stage frame N to the act's first special ring, and boost in it */
             for (s_dbgRingAt = 0, c += 7; *c >= '0' && *c <= '9'; c++) s_dbgRingAt = s_dbgRingAt * 10 + (*c - '0');
             c--;
@@ -2432,6 +2436,11 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
             printf("SRUSH menus: language -> %d\n", s_menuLang);
         }
         s_prevSelect = selNow;
+#if SR_DEBUG_OVERLAY
+        static uint32_t s_mnTicks;
+        if (g_srVsProf == 1 && ++s_mnTicks == (uint32_t)s_spProfAt) profStart();
+        if (g_srVsProf == 1 && s_mnTicks == (uint32_t)s_spProfAt + 200u) profStop();
+#endif
         MenuRequest req = g_ps1MenusOps->runFrame(&in);
         if (req.kind == MENU_REQ_UNAVAILABLE && req.scene) {
             /* P15: the scenes the menus hand to main.c (DC main.c: run_ending, run_cutscene, the talk hook) */

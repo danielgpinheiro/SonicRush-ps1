@@ -456,6 +456,11 @@ void ZoneActSelect_Create(s32 a, s32 b, s32 c) {
     mn_comp_reset(0);
     mn_comp_full(0);
     g_mn_scene = "ActSelect";
+#if defined(SRUSH_PS1) && defined(__mips__)
+    ps1_mn_keep(NULL);
+    while (NaviMsg_ReleaseMemory()) {   /* the faces of the map: the files of this screen come first */
+    }
+#endif
     /* gZoneActSelectFileList */
     w->bg0 = mn_bg_load("bg2/zmap/zmap_act_b_01.bbg");
     w->bg1 = mn_bg_load("bg2/zmap/zmap_act_b_02.bbg");
@@ -486,6 +491,9 @@ void ZoneActSelect_Create(s32 a, s32 b, s32 c) {
         w->anim[i] = -1;
     w->anim[0] = 0;
     ZoneActSelect_ShowIntroNaviMessage();
+#if defined(SRUSH_PS1) && defined(__mips__)
+    NaviMsg_PreloadFace(6);   /* "Good luck": the CD read would cut the music and the confirm sound (REG-157) */
+#endif
 }
 
 /* ---------------------------------------------------- ZoneActSelectMode */

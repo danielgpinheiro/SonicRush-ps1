@@ -30,6 +30,19 @@ def YELLOW(r, g, b):
     return r > 200 and g > 200 and b < 80
 
 
+def map_menus():
+    """character select (Sonic, Blaze, Extra, Blaze), Blaze's map, its pause menu, the act select of zone 1, back to the map.
+    The logo and the title go by in a known time: the pictures and the sound are looked at by frame"""
+    keys = tap(1500, "L2") + tap(1500, "R2") + tap(1850, "Start") + tap(2550, "Cross") + tap(3100, "Right") + tap(3400, "Right")
+    keys += tap(3700, "Left") + tap(4000, "Cross") + tap(5000, "Start") + tap(5300, "Circle") + tap(5500, "Cross") + tap(6900, "Circle")
+    return scenario("map_menus", "card=0 unlock=1", 7600, keys, every=20, audio=True)
+
+
+def loudness(r, first, last):
+    """[(frame, loudness of the quarter second there)]"""
+    return [(i * 15, v) for i, v in enumerate(r.sound()) if first <= i * 15 <= last]
+
+
 class Story(Case):
     @reg(112, "the story does not go act 1, act 2, boss, map")
     def test_REG_112_zone_one(self):
@@ -380,6 +393,88 @@ class Menus(Case):
         self.assertEqual(r.returncode, 0, r.stdout[-300:] + r.stderr[-300:])
         log = (out / "run.log").read_text(errors="replace")
         self.assertIn("SRUSH soak DONE: cycles=20 drift=0 guard=0", log, "20 rounds of the menus without a lost byte")
+
+    def on_screen(self, r, frame):
+        return r.shots(frame, frame)[0][1]
+
+    @reg(155, "the last sound of a menu goes on through the whole load")
+    def test_REG_155_stuck_note(self):
+        r = self.ran(map_menus())
+        load = loudness(r, 4290, 4470)
+        self.assertGreater(max(v for _f, v in loudness(r, 4000, 4200)), 300, "the sound before the load was not found, update this test")
+        self.assertLess(max(v for _f, v in load), 20, f"sound while the map loads: {load}")
+
+    @reg(157, "the music of the menus stops for a moment: a file is read from the disc in the middle of a screen")
+    def test_REG_157_music_goes_on(self):
+        r = self.ran(map_menus())
+        for what, first, last in (("character select: three changes", 3010, 4170), ("the map, its messages and its pause menu", 4620, 5470),
+                                  ("act select", 5790, 6870)):
+            quiet = [f for f, v in loudness(r, first, last) if v < 20]
+            self.assertEqual(quiet, [], f"{what}: silence at these frames")
+
+    @reg(158, "act select: the navigator's balloon and the counters cover the rows")
+    def test_REG_158_rows_in_sight(self):
+        r = self.ran(map_menus())
+        with_balloon, without = self.on_screen(r, 5760), self.on_screen(r, 5960)
+        self.assertGreater(differ(with_balloon, without, (10, 190, 170, 230)), 3000, "the balloon was not found, update this test")
+        self.assertLess(differ(with_balloon, without, (40, 85, 260, 157)), 60, "the rows of ACT-1 and ACT-2 under the balloon")
+        self.assertLess(differ(with_balloon, without, (226, 204, 258, 234)), 60, "the emeralds under the balloon")
+
+    @reg(159, "the figures of the menus have no light: white parts are flat")
+    def test_REG_159_light(self):
+        p = self.on_screen(self.ran(map_menus()), 3080)
+        tones = {p.getpixel((x, y)) for x in range(205, 285) for y in range(60, 130)}
+        blue = [t for t in tones if t[2] > t[0] + 40 and t[2] > t[1] + 40]
+        self.assertGreater(len(blue), 60, "shades of blue on Sonic's figure")
+
+    @reg(160, "a half-faded picture stays on the screen while the next one loads")
+    def test_REG_160_white_load(self):
+        r = self.ran(map_menus())
+        for f, p in r.shots(4280, 4520):
+            self.assertGreater(share(p, (0, 0, 240, 180), lambda *q: min(q[:3]) >= 248), .999, f"frame {f}: not white")
+
+    @reg(161, "the map's pause menu is covered by the counters")
+    def test_REG_161_pause_menu(self):
+        r = self.ran(map_menus())
+        p = self.on_screen(r, 5260)
+        self.assertGreater(share(p, (15, 32, 305, 46), lambda a, b, c: c > a + 60 or min(a, b, c) > 200 or a > 200 and c < 90), .85,
+                           "RETURN TO TITLE SCREEN, over the whole width")
+
+    @reg(54, "the navigator has no face")
+    def test_REG_054_face_beside_kept_files(self):
+        r = self.ran(map_menus())
+        self.assertFalse(r.has("the navigator has no face|no memory for the navigator"), "the files kept for later took the face's memory")
+
+    @reg(162, "every change between the menus waits for the drive: each small file is a jump of its own")
+    def test_REG_162_one_load(self):
+        r = self.ran(map_menus())
+        at = dict(r.at("g_srCdVblanks"))
+        before, after = (max((f, v) for f, v in at.items() if f <= n)[1] for n in (4100, 4800))
+        self.assertGreater(after - before, 60, "no load was found, update this test")
+        self.assertLess(after - before, 330, "vblanks that the map waits for the disc")
+
+    @reg(163, "character select and map below 60 pictures a second")
+    def test_REG_163_speed(self):
+        r = self.ran(map_menus())
+        slow = [(s, p["fps"]) for s, p in ((p["t"], p) for p in r.perf) if p["scene"] and p["fps"] < 58 and s in self.steady(r)]
+        self.assertEqual(slow, [], "(second, pictures a second)")
+
+    @known_failure(164, "Battle Play's character select, with two figures, below 60 pictures a second")
+    def test_REG_164_two_figures(self):
+        keys = tap(1500, "L2") + tap(1500, "R2") + tap(1850, "Start") + tap(2250, "Down") + tap(2550, "Cross") + tap(2950, "Cross")
+        r = self.ran(scenario("battle_select", "card=0", 4300, keys, every=100))
+        fps = [p["fps"] for p in r.perf][-10:]
+        self.assertGreater(min(fps), 57, f"pictures a second: {fps}")
+
+    @staticmethod
+    def steady(r):
+        """the seconds of the run without a load or a start of a screen: no CD read in them nor just before"""
+        still, reads = set(), dict(r.at("g_srCdReads"))
+        frames = sorted(reads)
+        for i in range(2, len(frames) - 1):
+            if frames[i] > 3000 and len({reads[f] for f in frames[i - 2:i + 2]}) == 1:
+                still.add(frames[i] // 60)
+        return still
 
     @reg(91, "the way to the logo and the title is longer than the baseline")
     def test_REG_091_menu_times(self):

@@ -29,6 +29,8 @@ constexpr unsigned kCleanX = kFrames * 16;
 bool s_on, s_timing, s_shown;
 uint8_t s_frame, s_showAt = kLoadingShowAt;
 uint32_t s_since;
+uint32_t s_cover;        /* loadingCover: 0 = none, else GP0 02h and the colour */
+bool s_coverNew, s_covered;
 
 inline uint32_t stat() { return psyqo::Hardware::GPU::Ctrl; }
 inline void gp0(uint32_t w) { psyqo::Hardware::GPU::Data = w; }
@@ -89,6 +91,13 @@ void loadingTick() {
         return;
     }
     const uint32_t waited = now - s_since;
+    if (s_cover && !s_covered && waited >= 2 && !chainBusy()) {
+        ready();
+        gp0(s_cover);
+        gp0(at(0, hiddenY() ^ 256));
+        gp0(at(320, 240));
+        s_covered = true;
+    }
     if (waited < s_showAt) return;
     const uint8_t k = (uint8_t)((waited - s_showAt) / kFrameVblanks % kFrames);
     if (s_shown && k == s_frame) return;
@@ -118,21 +127,28 @@ void loadingTick() {
     gp0(0xe1000000u | mode);
 }
 
+void loadingCover(uint32_t bgr) {
+    s_cover = 0x02000000u | bgr;
+    s_coverNew = true;
+}
+
 void loadingForget() {
-    s_timing = s_shown = false;
+    s_timing = s_shown = s_covered = false;
 }
 
 void loadingEnd() {
     s_timing = false;
     s_showAt = kLoadingShowAt;
-    if (!s_shown) return;
-    s_shown = false;
+    if (!s_coverNew) s_cover = 0;
+    s_coverNew = false;
+    if (!s_shown && !s_covered) return;
     chainWait();
     const unsigned hy = hiddenY();
-    copy(at(kCleanX, hy), at(kX, (hy ^ 256) + kY), kW, kH);
+    if (s_shown) copy(at(kCleanX, hy), at(kX, (hy ^ 256) + kY), kW, kH);
     /* the next flip shows the hidden buffer once before this frame's own list replaces it */
     copy(at(0, hy ^ 256), at(0, hy), 320, 240);
     ready();
+    s_shown = s_covered = false;
 }
 
 }  // namespace sr
@@ -141,6 +157,7 @@ void loadingEnd() {
 namespace sr {
 void loadingEnable(bool) {}
 void loadingScene() {}
+void loadingCover(uint32_t) {}
 void loadingTick() {}
 void loadingEnd() {}
 void loadingForget() {}

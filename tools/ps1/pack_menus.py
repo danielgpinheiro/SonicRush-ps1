@@ -165,6 +165,51 @@ def navi_faces(name: str, b: bytes) -> list[tuple[str, bytes]]:
     return out
 
 
+def rle(b: bytes) -> bytes:
+    """the packing of the navigator's faces (mn_navi.c navi_unpack)"""
+    out, lit, i = bytearray(), bytearray(), 0
+
+    def flush():
+        while lit:
+            out.append(min(len(lit), 128) - 1)
+            out.extend(lit[:128])
+            del lit[:128]
+
+    while i < len(b):
+        n = 1
+        while n < 130 and i + n < len(b) and b[i + n] == b[i]:
+            n += 1
+        if n >= 3:
+            flush()
+            out += bytes((n + 0x7D, b[i]))
+            i += n
+        else:
+            lit.append(b[i])
+            i += 1
+    flush()
+    return bytes(out)
+
+
+def navi_messages(bg_dir: Path) -> list[tuple[str, bytes]]:
+    """REG-157: the navigator's messages of a language in one file (26 to 39 KB), so that the zone map and the act select
+    read none while the music plays: "NVMS", u16 count, u16 0, count x {u32 offset, u32 size, u32 unpacked size}, RLE."""
+    out = []
+    for c in "tc":
+        for lang in ("jpn", "eng", "fra", "deu", "ita", "spa"):
+            files = {int(p.stem[-2:]): p.read_bytes() for p in bg_dir.glob(f"navi_{c}_{lang}_[0-9][0-9].mnbg")}
+            if not files:
+                raise SystemExit(f"no messages navi_{c}_{lang}_NN.mnbg in {bg_dir}")
+            n = max(files) + 1
+            table, blob = b"", b""
+            for i in range(n):
+                raw = files.get(i, b"")
+                packed = rle(raw)
+                table += struct.pack("<3I", 8 + 12 * n + len(blob), len(packed), len(raw))
+                blob += packed
+            out.append((f"navi/msg_{c}_{lang}.bin", b"NVMS" + struct.pack("<2H", n, 0) + table + blob))
+    return out
+
+
 def collect_menu_bacs() -> list[str]:
     bac_root = ROOT / "build/dreamcast/sprites/bac"
     bac_dirs: set[str] = set()
@@ -226,6 +271,34 @@ def card_icon() -> bytes:
     return struct.pack("<16H", *clut) + bytes(idx[i] | idx[i + 1] << 4 for i in range(0, 256, 2))
 
 
+SCENES = ("mn_main", "mn_core", "mn_title", "mn_titledemo", "mn_titlemenu", "mn_psel", "mn_zonemap", "mn_navi", "mn_actsel",
+          "mn_timeattack", "mn_timeselect", "mn_records", "mn_results", "mn_options", "mn_msgbox", "mn_vs", "mn_story")
+LANGS = ("jpn", "eng", "fra", "deu", "ita", "spa")
+
+
+def load_order(keys: list[str]) -> list[str]:
+    """The files as the screens read them: by screen, what all languages share, then each language; in a screen as its source
+    names them. In the order of the hashes the drive jumped before every file (REG-162)."""
+    import re
+    rank: dict[str, tuple[int, int]] = {}
+    for si, scene in enumerate(SCENES):
+        txt = (ROOT / f"dreamcast/game/menus/{scene}.c").read_text()
+        for m in re.finditer(r'"/?([^"\s]+)\.(bac|bbg|ama)"', txt):
+            name = {"bac": "spr/" + m[1].replace("/", "__"), "bbg": "bg/" + m[1].rsplit("/", 1)[-1], "ama": m[1]}[m[2]]
+            rank.setdefault(name, (si, m.start()))
+
+    def place(key: str) -> tuple:
+        name = key.rsplit("/", 1)[0] if key.startswith("spr/") else key.rsplit(".", 1)[0]
+        if key.startswith("navi/") or key.startswith("bg/navi_"):
+            r = (SCENES.index("mn_navi"), 0)
+        else:
+            r = rank.get(name, (len(SCENES), 0))
+        lang = next((i + 1 for i, l in enumerate(LANGS) if f"_{l}" in name), 0)
+        return (r[0], lang, r[1], name)
+
+    return sorted(keys, key=place)      # (stable: the files of a sprite stay together, as read)
+
+
 def build_mndata(out_path: Path) -> None:
     mn_dir = ROOT / "build/dreamcast/menus"
     bac_root = ROOT / "build/dreamcast/sprites/bac"
@@ -254,6 +327,7 @@ def build_mndata(out_path: Path) -> None:
         p = mn_dir / "navi" / fn
         if p.exists():
             entries += navi_faces(fn, p.read_bytes())
+    entries += navi_messages(mn_dir / "bg")
 
     # All menu BACs across all 6 languages
     bac_dirs = collect_menu_bacs()
@@ -297,8 +371,11 @@ def build_mndata(out_path: Path) -> None:
 
     chunks = [bytes(toc)]
     body_toc = bytearray(toc)
-    for idx, (h, _key, data) in enumerate(hashed):
-        struct.pack_into("<III", body_toc, 16 + idx * 12, h, cur_sec, len(data))
+    slot = {key: idx for idx, (_h, key, _d) in enumerate(hashed)}
+    files = {key: (h, data) for h, key, data in hashed}
+    for key in load_order([k for k, _d in entries]):
+        h, data = files[key]
+        struct.pack_into("<III", body_toc, 16 + slot[key] * 12, h, cur_sec, len(data))
         pad = (-len(data)) & 2047
         chunks.append(data)
         if pad:
@@ -311,6 +388,20 @@ def build_mndata(out_path: Path) -> None:
     out_path.write_bytes(blob)
     print(f"MNDATA.PAK: {len(blob):,} B ({cur_sec} sectors), {len(hashed)} files "
           f"(TOC {toc_sectors} sec = {toc_sectors*2048} B, {len(bac_dirs)} BACs, {pt8_count} pt8)")
+
+
+def normal8(n: bytes) -> bytes:
+    """a Q12 normal as three signed bytes, 127 = 1"""
+    return struct.pack("<3b", *(max(-127, min(127, round(c * 127 / 4096))) for c in struct.unpack("<3h", bytes(n))))
+
+
+def vtx12n(data: bytes) -> bytes:
+    """vtx12 with the normal: x, y, z, u8 palette index, i8 nx, page u, v, i8 ny, nz (pm1MenuDrawOrtho)"""
+    out = bytearray()
+    for i in range(0, len(data), 20):
+        assert data[i + 7] == 0, "more than 256 palette matrices"
+        out += data[i:i + 7] + data[i + 8:i + 9] + data[i + 14:i + 16] + data[i + 9:i + 11]
+    return bytes(out)
 
 
 def build_mn3d(out_path: Path) -> None:
@@ -371,7 +462,8 @@ def build_mn3d(out_path: Path) -> None:
                         u0 = (pp._wrap_coord((u_q11 * tw) >> 11, tw, rep_s, flp_s) + tx) & 0xFF
                         v0 = (pp._wrap_coord((v_q11 * th) >> 11, th, rep_t, flp_t) + ty) & 0xFF
                         struct.pack_into("<H", raw_verts[vi], 14, (v0 << 8) | u0)
-            vs = [bytes(raw_verts[vi][:8]) + bytes(6) + bytes(raw_verts[vi][14:16]) + bytes(4)
+            # the normal in 8 bits an axis: the menus light their models (REG-159)
+            vs = [bytes(raw_verts[vi][:8]) + normal8(raw_verts[vi][8:14]) + bytes(3) + bytes(raw_verts[vi][14:16]) + bytes(4)
                   for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
             fs = [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
             mixed = (l_fl & 1) != 0
@@ -473,7 +565,7 @@ def build_mn3d(out_path: Path) -> None:
         ("MTPG", b"".join(bytes(p) for p in atlas.pages)),
         ("MTPL", b"".join(cluts)),
     ]
-    pak_bytes = pp.write_pak(items)
+    pak_bytes = pp.write_pak(items, vtx=vtx12n)
     res_bytes = sum((len(d) + 2047) & ~2047 for tag, d in items if tag not in ("MTPG", "MTPL")) + 2048
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(pak_bytes)

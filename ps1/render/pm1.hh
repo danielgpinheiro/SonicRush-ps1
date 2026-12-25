@@ -74,6 +74,7 @@ struct Pm1MenuDesc {
     uint16_t rotY;
     uint16_t diff, amb, lcol;
     int16_t lvec[3];                /* Q12 */
+    bool lit;                       /* one light: shaded by the normals */
     int32_t vpX, vpY, vpW, vpH;     /* PS1 320x240 viewport in Q8 */
     int otNear, otFar;              /* OT buckets [otNear..otFar], otNear < otFar */
 };

@@ -1267,6 +1267,12 @@ static PselAssets s_vs_as;
 static int s_vs_refs;
 static void PlayerSelectMenu_LoadAssets(PselAssets *a) {
     int i;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    /* the pictures and names do not all fit in the video memory: a read at every change would stop the music (REG-157) */
+    ps1_mn_keep(NULL);
+    for (i = 0; i < 6; i++)
+        ps1_mn_keep(s_psel_bg[i]);
+#endif
     for (i = 0; i < 10; i++)
         a->bg[i] = mn_bg_load(s_psel_bg[i]);
     a->res_psel = mn_res_load("act/mnu_psel.bac");
@@ -1275,6 +1281,9 @@ static void PlayerSelectMenu_LoadAssets(PselAssets *a) {
     a->ama = mn_ama_load("ama/ps_act.ama");
 }
 static void PlayerSelectMenu_FreeAssets(PselAssets *a) {
+#if defined(SRUSH_PS1) && defined(__mips__)
+    ps1_mn_keep(NULL);
+#endif
     int i;
     for (i = 0; i < 10; i++)
         mn_bg_free(a->bg[i]);

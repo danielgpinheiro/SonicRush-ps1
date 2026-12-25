@@ -253,6 +253,7 @@ void sound_shutdown(void) {
     s_init = 0;
 }
 
+static int s_bank_loading;   /* the tables change: no sequencer meanwhile (ps1_sound_sequencer) */
 int sound_load_bank(const char *sdat) {
     char path[96];
     int r;
@@ -261,7 +262,9 @@ int sound_load_bank(const char *sdat) {
     bank2_free();
     snd_bank_free(&s_bank);
     snprintf(path, sizeof path, "%s/%s.srb", s_dir, sdat);
+    s_bank_loading = 1;
     r = snd_bank_load(&s_bank, path);
+    s_bank_loading = 0;
     s_bank_name[0] = 0;
     if (r) return r;
     snprintf(s_bank_name, sizeof s_bank_name, "%s", sdat);
@@ -323,6 +326,7 @@ void sound_stop_all(void) {
 
 #ifdef __mips__
 int ps1_sound_late_frames(void);   /* ps1/audio/snd_out_ps1.cpp */
+void ps1_sound_sequencer(void);
 #endif
 void sound_update(void) {
 #ifdef _arch_dreamcast
@@ -346,6 +350,14 @@ void sound_update(void) {
     }
 #endif
     bgm_update();                         /* StageJingle_Main, gravity-flip layer (bgm.c) */
+#ifdef __mips__
+    ps1_sound_sequencer();
+}
+/* the sequences alone. Also once a frame while the CD is read (ps1/platform/cdread.cpp): the DS's sound processor goes
+ * on during a load, and here a note whose end is not given holds until the load is over (REG-155) */
+void ps1_sound_sequencer(void) {
+    if (s_bank_loading) return;           /* the tables change under it */
+#endif
     if (!s_init || !s_bank.meta) return;
     NNSi_SndPlayerMain();                 /* NNS_SndMain */
     s_frac += SND_FRAME_HZ_X10000;        /* 191.9555 driver frames per second at 60 Hz */
@@ -372,7 +384,9 @@ int sound_load_bank2(const char *sdat) {
     bank2_free();
     if (!sdat || !strcmp(sdat, s_bank_name)) return 0;
     snprintf(path, sizeof path, "%s/%s.srb", s_dir, sdat);
+    s_bank_loading = 1;
     r = snd_bank_load(&s_bank2, path);
+    s_bank_loading = 0;
     if (r) { printf("sound: second bank %s missing (%d)\n", sdat, r); return r; }
     snprintf(s_bank2_name, sizeof s_bank2_name, "%s", sdat);
     printf("sound: second bank %s (%lu B sound RAM)\n", sdat, (unsigned long)s_bank2.blob_size);

@@ -32,6 +32,8 @@ uint32_t sr_ftbCount();
 
 /* Register a pre-read callback (XA streamer registers PS1XaStopForFileRead so data reads never collide). */
 void sr_cdSetPreReadHook(void (*fn)());
+/* Called once a frame while a blocking read waits (the sound sequencer, REG-155). It must not use the CD. */
+void sr_cdSetWaitHook(void (*fn)());
 
 /* One sector run, asynchronous like psyqo's readSectors: the callback comes from the frame loop's callbacks. */
 void sr_cdReadSectors(uint32_t lba, uint32_t count, void *dst, eastl::function<void(bool)> &&callback);

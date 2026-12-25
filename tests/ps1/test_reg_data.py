@@ -665,5 +665,59 @@ class Contents(unittest.TestCase):
                          "the +8 dB of the noise channel is gone")
 
 
+class MenuFiles(unittest.TestCase):
+    def files(self):
+        b = release("iso/MNDATA.PAK").read_bytes()
+        n = struct.unpack_from("<4sHHII", b)[2]
+        return b, {h: (sec, size) for h, sec, size in (struct.unpack_from("<III", b, 16 + 12 * i) for i in range(n))}
+
+    @reg(162, "the files of a menu lie all over the pack: the drive jumps before every one")
+    def test_REG_162_files_in_order(self):
+        _b, at = self.files()
+        for scene, jumps in (("mn_zonemap", 5), ("mn_psel", 4), ("mn_actsel", 3)):
+            src, secs = text(f"dreamcast/game/menus/{scene}.c"), []
+            for m in re.finditer(r'"/?([^"\s%]+)\.(bac|bbg)"', src):
+                if re.search("_(jpn|fra|deu|ita|spa)", m[1]):
+                    continue
+                names = [f"spr/{m[1].replace('/', '__')}/{x}" for x in ("frames.bin", "palettes.bin", "atlas0.pt4")] if m[2] == "bac" \
+                    else [f"bg/{m[1].rsplit('/', 1)[-1]}.mnbg"]
+                secs += [at[h][0] for h in map(pack_menus.fnv1a_lower, names) if h in at]
+            self.assertGreater(len(secs), 8, f"{scene}: its files were not found, update this test")
+            self.assertLessEqual(sum(abs(b - a) > 64 for a, b in zip(secs, secs[1:])), jumps, f"{scene}: jumps of more than 64 sectors")
+
+    @reg(157, "the navigator's messages kept in memory are not the pictures of the disc")
+    def test_REG_157_messages(self):
+        b, at = self.files()
+        def file(name):
+            sec, size = at[pack_menus.fnv1a_lower(name)]
+            return b[sec * 2048:sec * 2048 + size]
+        for who, lang in itertools.product("tc", ("jpn", "eng", "fra", "deu", "ita", "spa")):
+            msg = file(f"navi/msg_{who}_{lang}.bin")
+            for i in range(struct.unpack_from("<H", msg, 4)[0]):
+                off, size, raw = struct.unpack_from("<III", msg, 8 + 12 * i)
+                if not raw:
+                    continue
+                out, p, end = bytearray(), off, off + size
+                while p < end:
+                    c = msg[p]
+                    if c < 0x80:
+                        out += msg[p + 1:p + 2 + c]
+                        p += c + 2
+                    else:
+                        out += msg[p + 1:p + 2] * (c - 0x7D)
+                        p += 2
+                self.assertEqual(bytes(out), file(f"bg/navi_{who}_{lang}_{i:02d}.mnbg"), f"{who} {lang} message {i}")
+
+    @reg(159, "the figures of the menus have no light: their file has no directions of the faces")
+    def test_REG_159_normals(self):
+        v = pack("MN3D")["MVTX"]
+        lengths = []
+        for o in range(0, len(v) - 11, 12 * 7):
+            n = struct.unpack_from("<b", v, o + 7)[0], *struct.unpack_from("<bb", v, o + 10)
+            lengths.append(math.dist((0, 0, 0), n))
+        good = sum(110 < x < 140 for x in lengths) / len(lengths)
+        self.assertGreater(good, .98, "share of the points with a direction of length 1")
+
+
 if __name__ == "__main__":
     unittest.main()

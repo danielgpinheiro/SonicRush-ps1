@@ -72,8 +72,13 @@ static struct {
     const u8 *index;    /* n x {u16 pal, u16 0, u32 offset, u32 size} */
     const u8 *data;     /* RLE frames */
 #if defined(SRUSH_PS1) && defined(__mips__)
-    u8 *part;           /* the frames of the sequence that plays (navi/face_<c><n>.bin, tools/ps1/pack_menus.py) */
-    u32 part_size;
+    /* the frames of the sequences read so far (navi/face_<c><n>.bin, tools/ps1/pack_menus.py) and all the messages in
+     * the language of now (navi/msg_<c>_<lang>.bin): every read from the disc stops the music (REG-157) */
+    struct { u8 *p; u32 size; s32 n; u32 used; } part[3];
+    int cur;            /* the one that plays; -1 = none */
+    u32 clock;
+    u8 *msg;
+    s32 msg_lang;
 #endif
 } s_faces;
 static u32 rd32(const u8 *p) { return (u32)(p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24); }
@@ -84,10 +89,29 @@ static void navi_free_files(void) {
     s_navi_bg = s_navi_bal = NULL;
     free(s_faces.blob);
 #if defined(SRUSH_PS1) && defined(__mips__)
-    free(s_faces.part);
+    for (int i = 0; i < 3; i++)
+        free(s_faces.part[i].p);
+    free(s_faces.msg);
 #endif
     memset(&s_faces, 0, sizeof(s_faces));
 }
+
+#if defined(SRUSH_PS1) && defined(__mips__)
+/* gives the memory of the sequence that waited longest back; 0 = only the one that plays is left */
+static int navi_drop_part(void) {
+    int i, old = -1;
+    for (i = 0; i < 3; i++)
+        if (s_faces.part[i].p && i != s_faces.cur && (old < 0 || s_faces.part[i].used < s_faces.part[old].used))
+            old = i;
+    if (old < 0)
+        return 0;
+    free(s_faces.part[old].p);
+    s_faces.part[old].p = NULL;
+    return 1;
+}
+/* the menus' heap is full (ps1/render/mn_ps1.cpp), or a screen is about to load its own files */
+int NaviMsg_ReleaseMemory(void) { return navi_drop_part(); }
+#endif
 
 static int navi_load_faces(s32 idx) {
     char p[200];
@@ -149,6 +173,17 @@ void NaviBg_Load(s32 mode, s32 idx) {
     g_mn_layer[1][0].visible = 0;   /* DISPCNT &= ~(BG0 | BG2) until NaviMsg_Create */
     g_mn_layer[1][2].visible = 0;
     navi_load_faces(idx);   /* the FS_OpenFile loops over the faces and panels */
+#if defined(SRUSH_PS1) && defined(__mips__)
+    s_faces.cur = -1;
+    if (mode == 0) {
+        char q[200];
+        u32 size;
+        s_faces.msg_lang = gGameLanguage < 6 ? gGameLanguage : 1;
+        snprintf(q, sizeof(q), "%s/navi/msg_%c_%s.bin", g_mn_dir, idx ? 'c' : 't', s_lang[s_faces.msg_lang]);
+        if (!ps1_mn_file_fits(q, (64u + 56u) * 1024u) || mn_load_file(q, &s_faces.msg, &size) != 0)
+            s_faces.msg = NULL;     /* one by one from the disc */
+    }
+#endif
 }
 
 /* NaviMsg_CloseFiles */
@@ -193,27 +228,62 @@ static BOOL navi_locked(void) {
 static void NaviMsg_ReadFaceFrameMap(NaviMsgWork *w, s32 f) { w->face_req = f; }
 
 #if defined(SRUSH_PS1) && defined(__mips__)
-/* the frames of sequence n; without them (no room) the last picture stays */
-static void navi_load_part(NaviMsgWork *w, s32 n) {
+/* the frames of sequence n into one of the three places; -1 = no room. `keep` = never at the cost of another sequence */
+static int navi_read_part(NaviMsgWork *w, s32 n, int keep) {
     char p[200];
+    int i;
     if (n < 2 || n > 8 || !s_faces.blob)
-        return;
-    free(s_faces.part);
-    s_faces.part = NULL;
+        return -1;
+    for (i = 0; i < 3; i++)
+        if (s_faces.part[i].p && s_faces.part[i].n == n) {
+            s_faces.part[i].used = ++s_faces.clock;
+            return i;
+        }
     snprintf(p, sizeof(p), "%s/navi/face_%c%d.bin", g_mn_dir, w->idx ? 'c' : 't', (int)n);
-    if (!ps1_mn_file_fits(p, 16u * 1024u) || mn_load_file(p, &s_faces.part, &s_faces.part_size) != 0)
-        s_faces.part = NULL;
+    for (;;) {
+        for (i = 0; i < 3 && s_faces.part[i].p; i++) {
+        }
+        if (i < 3 && ps1_mn_file_fits(p, 16u * 1024u))
+            break;
+        if (keep || !navi_drop_part()) {
+            if (keep || s_faces.cur < 0)
+                return -1;
+            free(s_faces.part[s_faces.cur].p);   /* the one that played makes room */
+            s_faces.part[s_faces.cur].p = NULL;
+            s_faces.cur = -1;
+        }
+    }
+    if (mn_load_file(p, &s_faces.part[i].p, &s_faces.part[i].size) != 0) {
+        s_faces.part[i].p = NULL;
+        return -1;
+    }
+    s_faces.part[i].n = n;
+    s_faces.part[i].used = ++s_faces.clock;
+    return i;
+}
+
+/* sequence n starts; without its frames (no room) the last picture stays */
+static void navi_load_part(NaviMsgWork *w, s32 n) {
+    if (n >= 2 && n <= 8)
+        s_faces.cur = navi_read_part(w, n, 0);
+}
+
+/* sequence n is read now, while the screen loads, for a face it shows later (REG-157) */
+void NaviMsg_PreloadFace(s32 n) {
+    if (gNaviMsgTask)
+        navi_read_part(NMW, n, 1);
 }
 
 /* a frame's bytes: the sequence's file, then the resident one */
 static const u8 *navi_frame(s32 f, const u8 *e, u32 *len) {
-    if (s_faces.part) {
-        u32 i, n = rd16(s_faces.part + 4), data = 8u + 12u * n;
+    if (s_faces.cur >= 0 && s_faces.part[s_faces.cur].p) {
+        const u8 *part = s_faces.part[s_faces.cur].p;
+        u32 i, n = rd16(part + 4), data = 8u + 12u * n;
         for (i = 0; i < n; i++) {
-            const u8 *t = s_faces.part + 8 + 12u * i;
-            if (rd16(t) == f && data + rd32(t + 4) + rd32(t + 8) <= s_faces.part_size) {
+            const u8 *t = part + 8 + 12u * i;
+            if (rd16(t) == f && data + rd32(t + 4) + rd32(t + 8) <= s_faces.part[s_faces.cur].size) {
                 *len = rd32(t + 8);
-                return s_faces.part + data + rd32(t + 4);
+                return part + data + rd32(t + 4);
             }
         }
     }
@@ -223,6 +293,31 @@ static const u8 *navi_frame(s32 f, const u8 *e, u32 *len) {
     return s_faces.data + rd32(e + 4);
 }
 #endif
+
+/* RLE: c < 0x80 = c + 1 bytes as they are, else c - 0x7d times the next byte; returns the bytes written */
+static u32 navi_unpack(u8 *dst, u32 sz, const u8 *src, const u8 *end) {
+    u32 o = 0;
+    while (src < end && o < sz) {
+        u8 c = *src++;
+        if (c < 0x80) {
+            u32 k = c + 1u;
+            if (k > sz - o)
+                k = sz - o;
+            if (k > (u32)(end - src))
+                k = (u32)(end - src);
+            memcpy(dst + o, src, k);
+            src += k;
+            o += k;
+        } else if (src < end) {
+            u32 k = c - 0x80u + 3u;
+            if (k > sz - o)
+                k = sz - o;
+            memset(dst + o, *src++, k);
+            o += k;
+        }
+    }
+    return o;
+}
 
 /* NaviMsg_ReadFaceFrameChr + NaviMsg_LoadFacePalette: the frame into the face texture */
 /* the frames are kept RLE-packed (NVFM v2) and expanded here, one at a time,
@@ -248,25 +343,7 @@ static void NaviMsg_LoadFaceFrame(NaviMsgWork *w, s32 f) {
     for (i = 0; i < 256; i++)
         w->face.pal[i] = rd16(pal + 2 * i);
     end = src + len;
-    while (src < end && o < sz) {
-        u8 c = *src++;
-        if (c < 0x80) {
-            u32 k = c + 1u;
-            if (k > sz - o)
-                k = sz - o;
-            if (k > (u32)(end - src))
-                k = (u32)(end - src);
-            memcpy(w->face.idx + o, src, k);
-            src += k;
-            o += k;
-        } else if (src < end) {
-            u32 k = c - 0x80u + 3u;
-            if (k > sz - o)
-                k = sz - o;
-            memset(w->face.idx + o, *src++, k);
-            o += k;
-        }
-    }
+    o = navi_unpack(w->face.idx, sz, src, end);
     if (o < sz)
         memset(w->face.idx + o, 0, sz - o);
     w->face.dirty = 1;
@@ -384,6 +461,20 @@ static void NaviMsg_ReadPanel(NaviMsgWork *w, s32 idx) {
     char p[64];
     int lang = gGameLanguage < 6 ? gGameLanguage : 1;
     mn_bg_free(w->panel);
+#if defined(SRUSH_PS1) && defined(__mips__)
+    /* from the messages in memory: a read from the disc would stop the music (REG-157) */
+    if (w->mode == 0 && s_faces.msg && s_faces.msg_lang == lang && idx >= 0 && idx < rd16(s_faces.msg + 4)) {
+        const u8 *t = s_faces.msg + 8 + 12 * idx, *src = s_faces.msg + rd32(t);
+        const u32 raw = rd32(t + 8);
+        u8 *buf = raw ? (u8 *)malloc(raw) : NULL;
+        if (buf) {
+            navi_unpack(buf, raw, src, src + rd32(t + 4));
+            snprintf(p, sizeof(p), "navi_msg_%02d", (int)idx);
+            w->panel = ps1_mn_bg_from(buf, raw, p);
+            return;
+        }
+    }
+#endif
     snprintf(p, sizeof(p), "bg2/navi/navi_%c_%s_%02d.bbg", w->idx ? 'c' : 't', s_lang[lang], (int)idx);
     w->panel = mn_bg_load(p);
 }
@@ -631,6 +722,9 @@ void NaviMsg_Create(void) {
          * missing (REG-137) */
         fprintf(stderr, "menus: no memory for the navigator's face\n");
         free(s_faces.blob);
+#if defined(SRUSH_PS1) && defined(__mips__)
+        free(s_faces.msg);
+#endif
         memset(&s_faces, 0, sizeof(s_faces));
     }
     w->face.w = s_faces.w ? s_faces.w : 8;
@@ -1005,31 +1099,33 @@ void mn_navi_compose(void) { mn_navi_compose_ex(0); }
  * the act-select frame takes it larger. */
 #if defined(SRUSH_PS1)
 /* PS1: the counters and the balloon's text pixel for pixel. Act select: the strip under the rows is 35 lines high, so the
- * two counter rows stand side by side with the emeralds (no text) at 0.62x after them; the balloon (3 seconds) covers the
- * strip and the VS BOSS row. */
+ * two counter rows (24 DS lines each) stand side by side with the emeralds (no text) at 0.62x after them, against the
+ * back button: the balloon (3 seconds) covers only the lives and the VS BOSS row, not ACT-2, and not the counter and the
+ * emeralds that change under it (REG-158).
+ * actsel 2: the map's pause menu, which takes the upper part: the counters and the balloon under it (REG-161). */
 void mn_navi_compose_ex(int actsel) {
     NaviMsgWork *w = gNaviMsgTask ? NMW : NULL;
     const int hide = (1 << 0) | (1 << 1) | (1 << 3);
     if (gNaviMTask) {
-        if (actsel) {
-            mn_comp_add(1, MNI(16), MNI(72), MNI(70), MNI(100), MNI(16), MNI(416), MN_PS1_PANEL, hide, 0);
-            mn_comp_add(1, MNI(16), MNI(100), MNI(70), MNI(128), MNI(124), MNI(416), MN_PS1_PANEL, hide, 0);
-            mn_comp_add(1, MNI(70), MNI(72), MNI(128), MNI(128), MNI(232), MNI(402), MNF(1.25f), hide, 0);
+        if (actsel == 1) {
+            mn_comp_add(1, MNI(16), MNI(72), MNI(70), MNI(96), MNI(232), MNI(414), MN_PS1_PANEL, hide, 0);
+            mn_comp_add(1, MNI(16), MNI(96), MNI(70), MNI(120), MNI(340), MNI(414), MN_PS1_PANEL, hide, 0);
+            mn_comp_add(1, MNI(70), MNI(72), MNI(128), MNI(128), MNI(450), MNI(402), MNF(1.25f), hide, 0);
         } else {
-            mn_comp_add(1, MNI(16), MNI(72), MNI(128), MNI(128), MNI(400), MNI(16), MN_PS1_PANEL, hide, 0);
+            mn_comp_add(1, MNI(16), MNI(72), MNI(128), MNI(128), MNI(400), MNI(actsel ? 178 : 16), MN_PS1_PANEL, hide, 0);
         }
     }
     if (!w)
         return;
     if (g_mn_layer[1][1].visible) {   /* the face, without the frame behind it */
-        if (actsel)
+        if (actsel == 1)
             mn_comp_add(1, MNI(128), MNI(48), MNI(256), MNI(176), MNI(640 - 128), MNI(196), MNF(1.0f), (1 << 0) | (1 << 2) | (1 << 3), 1);
         else
             mn_comp_add(1, MNI(128), MNI(48), MNI(256), MNI(176), MNF(640 - 128 * NV_SCALE), MNF(480 - 128 * NV_SCALE), MNF(NV_SCALE),
                         (1 << 0) | (1 << 2) | (1 << 3), 1);
     }
     if (g_mn_layer[1][0].visible)   /* the balloon and the message panel */
-        mn_comp_add(1, MNI(0), MNI(0), MNI(176), MNI(88), MNI(8), MNI(actsel ? 300 : 8), MN_PS1_PANEL, (1 << 1) | (1 << 2), 1);
+        mn_comp_add(1, MNI(0), MNI(0), MNI(176), MNI(88), MNI(8), MNI(actsel == 1 ? 312 : actsel ? 178 : 8), MN_PS1_PANEL, (1 << 1) | (1 << 2), 1);
 }
 #else
 void mn_navi_compose_ex(int actsel) {

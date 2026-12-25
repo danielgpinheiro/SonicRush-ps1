@@ -29,6 +29,8 @@ struct MnBgImg;
 struct MnRes;
 void ps1_mn_bg_on_load(struct MnBgImg *b);
 struct MnBgImg *ps1_mn_bg_load(const char *path, const char *name);
+struct MnBgImg *ps1_mn_bg_from(uint8_t *file, uint32_t size, const char *name);   /* takes the buffer (malloc) */
+void ps1_mn_keep(const char *path);   /* "bg/x.bbg" or "act/x.bac" read now for later; NULL = forget them */
 void ps1_mn_res_begin(struct MnRes *r);
 void ps1_mn_res_page(struct MnRes *r, int page, int is8);
 #define malloc ps1_mn_malloc
@@ -419,6 +421,8 @@ u8 StoryProgress_GetZoneAt(u32 i);
 #define NaviMsg_CloseFiles MnNaviMsg_CloseFiles
 #define NaviMsg_ShowMessage MnNaviMsg_ShowMessage
 #define NaviMsg_SetFaceAnim MnNaviMsg_SetFaceAnim
+#define NaviMsg_PreloadFace MnNaviMsg_PreloadFace
+#define NaviMsg_ReleaseMemory MnNaviMsg_ReleaseMemory
 #define NaviMsg_SetVisible MnNaviMsg_SetVisible
 #define NaviMsg_FadeVisible MnNaviMsg_FadeVisible
 #define NaviMsg_StartIntro MnNaviMsg_StartIntro
@@ -441,6 +445,10 @@ void NaviMsg_Destroy(void);
 void NaviMsg_CloseFiles(void);
 void NaviMsg_ShowMessage(s32 a, s32 b);
 void NaviMsg_SetFaceAnim(s32 n);
+#if defined(SRUSH_PS1) && defined(__mips__)
+void NaviMsg_PreloadFace(s32 n);
+int NaviMsg_ReleaseMemory(void);
+#endif
 void NaviMsg_SetVisible(BOOL on);
 void NaviMsg_FadeVisible(BOOL on);
 void NaviMsg_StartIntro(void);

@@ -5,7 +5,7 @@ import statistics
 import struct
 import unittest
 
-from reglib import code, known_failure, re, reg, release, rpak, run_render, text
+from reglib import code, func, known_failure, re, reg, release, rpak, run_cpp, run_render, text
 
 SPRITES = r"""
 #include "gpu.hh"
@@ -501,6 +501,22 @@ class Menus(unittest.TestCase):
         self.assertEqual(len(hidden), 2, "the dial and its plate were not found, update this test")
         for h in hidden:
             self.assertTrue(eval(h) & 1 << 2, f"BG2, the white base of the DS screen, is drawn (hidden layers: {h})")
+
+    @reg(156, "character select: the figure is drawn a second time, twice as big")
+    def test_REG_156_one_3d_region(self):
+        run_cpp("""
+#include <stdio.h>
+#include <stdlib.h>
+struct MnRegion { int engine, hide_bg; }; struct { int n; MnRegion r[8]; } g_mn_comp;
+""" + func(text("ps1/render/mn_ps1.cpp"), "bool is3DRegion(") + """
+int main() {
+    /* BG0 is the 3D picture: hidden, the dial, the plate; the other screen has its own */
+    g_mn_comp = {5, {{0, 1}, {0, 0}, {0, 4}, {1, 1}, {1, 0}}};
+    int n = 0;
+    for (int i = 0; i < 5; i++) if (is3DRegion(&g_mn_comp.r[i])) n += 1 << i;
+    printf("3D regions %x\\n", n);
+    return n != (1 << 1 | 1 << 4);
+}""")
 
     @reg(28, "Battle Play's character select and the time-select box too small to read")
     def test_REG_028_two_screens_left(self):

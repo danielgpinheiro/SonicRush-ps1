@@ -2,6 +2,7 @@
  * P14: Direct PS1 OT + GTE Front-End Renderer, MNDATA.PAK VFS, Dynamic VRAM Allocator,
  * Menu Pool Heap, and Audio/Sound-Test Bridge (compiled into MENUS.OVL).
  */
+#include "render/loading.hh"
 #include "render/mn_ps1.hh"
 #include "render/ovl2d.hh"
 #include "debug_overlay.h"
@@ -495,6 +496,93 @@ uint32_t mnHeapLargest() {
     return big;
 }
 
+/* ----------------------------------------------------------------------------
+ * The reads of MNDATA.PAK. Its files stand in the order the screens load them (pack_menus.py load_order), so a load is read
+ * 64 KiB ahead: one CD command for many small files instead of a jump of the drive for each (REG-162). mnKeep holds files
+ * that a screen shows later: a read there stops the music (REG-157). All of it is room to spare: the first allocation that
+ * does not fit takes it back. */
+struct MnKept {
+    uint32_t sec, n; /* sectors of MNDATA.PAK */
+    uint8_t *p;
+    bool lent; /* in use by the game as its loaded file: comes back when the game frees it */
+};
+constexpr int kMaxKept = 12; /* [0]: the read-ahead */
+constexpr uint32_t kAheadSecs = 32;
+MnKept s_kept[kMaxKept];
+uint32_t s_mnNext, s_mnEnd;  /* the sector after the last read; the size of the pack */
+uint8_t s_aheadIdle;
+
+void keptFree(MnKept &k) {
+    if (k.p) mnHeapFree(k.p);
+    k.p = nullptr;
+}
+void keptClear() {
+    for (MnKept &k : s_kept) {
+        if (k.lent) k.p = nullptr; /* the game's own from now on */
+        k.lent = false;
+        keptFree(k);
+    }
+}
+bool keptGiveBack() {
+    for (MnKept &k : s_kept)
+        if (k.p && !k.lent) {
+            keptFree(k);
+            return true;
+        }
+    return false;
+}
+bool keptReturn(void *p) {
+    for (MnKept &k : s_kept)
+        if (p && k.p == p && k.lent) {
+            k.lent = false;
+            return true;
+        }
+    return false;
+}
+/* mnHeapAlloc that takes the kept files' room when it has to */
+void *mnHeapNeed(size_t n) {
+    void *p;
+    while (!(p = mnHeapAlloc(n)) && keptGiveBack()) {
+    }
+    return p;
+}
+
+bool mnRead(uint32_t sec, uint32_t n, uint8_t *dst) {
+    for (MnKept &k : s_kept) {
+        if (!k.p || sec < k.sec || sec >= k.sec + k.n) continue;
+        uint32_t have = k.sec + k.n - sec;
+        if (have > n) have = n;
+        memcpy(dst, k.p + ((sec - k.sec) << 11), have << 11);
+        if (&k == &s_kept[0]) s_aheadIdle = 0;
+        sec += have;
+        n -= have;
+        dst += have << 11;
+        if (!n) return true;
+        break;
+    }
+    /* a load goes on: from here on more than what was asked for */
+    if (n < kAheadSecs && sec - s_mnNext < 64u) {
+        keptFree(s_kept[0]);
+        const uint32_t want = s_mnEnd - sec < kAheadSecs ? s_mnEnd - sec : kAheadSecs;
+        if (want > n && mnHeapLargest() >= (want << 11) + 96u * 1024u) {
+            uint8_t *p = static_cast<uint8_t *>(mnHeapAllocHigh(want << 11));
+            if (p) {
+                s_kept[0] = {sec, want, p, false};
+                s_aheadIdle = 0;
+                s_mnNext = sec + want;
+                if (!sr_cdReadBlocking(s_mndataLba + sec, want, p)) {
+                    keptFree(s_kept[0]);
+                    return false;
+                }
+                memcpy(dst, p, n << 11);
+                return true;
+            }
+        }
+    }
+    s_mnNext = sec + n;
+    return sr_cdReadBlocking(s_mndataLba + sec, n, dst);
+}
+
 /* MNDATA.PAK file -> a chunk buffer from the menu heap (16 KiB, less when the heap is short, one sector at
  * least) -> one VRAM row at a time. Rows start at byte 528 (MNBG header + palette). Returns false when the file is
  * missing, short or no sector fits. */
@@ -521,7 +609,7 @@ bool streamBgPixels(const char *path, int w, int h, const Ps1BgTex *t) {
     bool ok = true;
     for (uint32_t sec = 0; sec < totalSecs && y < h; sec += chunkSecs) {
         const uint32_t n = totalSecs - sec < chunkSecs ? totalSecs - sec : chunkSecs;
-        if (!sr_cdReadBlocking(s_mndataLba + secOff + sec, n, chunk)) {
+        if (!mnRead(secOff + sec, n, chunk)) {
             ok = false;
             break;
         }
@@ -545,28 +633,10 @@ bool streamBgPixels(const char *path, int w, int h, const Ps1BgTex *t) {
     return ok && y == h;
 }
 
-/* mn_bg_load on the PS1 (mn_core.c): the MNBG header and palette from the file's first sector, the pixels
- * streamed into VRAM by ensureBgUploaded; img->idx stays NULL, as it is after every PS1 upload */
-extern "C" MnBgImg *ps1_mn_bg_load(const char *path, const char *name) {
-    char norm[160];
-    uint32_t secOff = 0, byteSz = 0;
-    if (!normalizeMenuPath(path, norm) || !tocFind(fnv1aLower(norm), &secOff, &byteSz) || byteSz < 528u) {
-        printf("menus: missing %s\n", path);
-        return nullptr;
-    }
-    /* with room for the whole file: one CD command instead of two (header, then pixels), ensureBgUploaded sends the
-     * pixels from memory and frees them */
-    const uint32_t secs = (byteSz + 2047u) >> 11;
-    uint8_t *hdr = secs <= 32u && mnHeapLargest() >= (secs << 11) + 16384u
-                       ? static_cast<uint8_t *>(mnHeapAlloc(secs << 11)) : nullptr;
-    const bool whole = hdr != nullptr;
-    if (!hdr) hdr = static_cast<uint8_t *>(mnHeapAlloc(2048));
-    if (!hdr) {
-        printf("menus: OOM reading %s header\n", norm);
-        return nullptr;
-    }
+/* the picture of an MNBG file in memory (hdr, a block of the menu heap, taken over): its first sector, or the whole file */
+MnBgImg *bgFrom(uint8_t *hdr, uint32_t byteSz, bool whole, const char *name) {
     MnBgImg *img = nullptr;
-    if (sr_cdReadBlocking(s_mndataLba + secOff, whole ? secs : 1u, hdr) && memcmp(hdr, "MNBG", 4) == 0) {
+    if (byteSz >= 528u && memcmp(hdr, "MNBG", 4) == 0) {
         const uint16_t w = (uint16_t)(hdr[4] | (hdr[5] << 8)), h = (uint16_t)(hdr[6] | (hdr[7] << 8));
         if (528u + (uint32_t)w * h <= byteSz) img = static_cast<MnBgImg *>(ps1_mn_calloc(1, sizeof(MnBgImg)));
         if (img) {
@@ -595,6 +665,37 @@ extern "C" MnBgImg *ps1_mn_bg_load(const char *path, const char *name) {
     return img;
 }
 
+/* mn_bg_load on the PS1 (mn_core.c): the MNBG header and palette from the file's first sector, the pixels
+ * streamed into VRAM by ensureBgUploaded; img->idx stays NULL, as it is after every PS1 upload */
+extern "C" MnBgImg *ps1_mn_bg_load(const char *path, const char *name) {
+    char norm[160];
+    uint32_t secOff = 0, byteSz = 0;
+    if (!normalizeMenuPath(path, norm) || !tocFind(fnv1aLower(norm), &secOff, &byteSz) || byteSz < 528u) {
+        printf("menus: missing %s\n", path);
+        return nullptr;
+    }
+    /* with room for the whole file: one CD command instead of two (header, then pixels), ensureBgUploaded sends the
+     * pixels from memory and frees them */
+    const uint32_t secs = (byteSz + 2047u) >> 11;
+    uint8_t *hdr = secs <= 32u && mnHeapLargest() >= (secs << 11) + 16384u
+                       ? static_cast<uint8_t *>(mnHeapAlloc(secs << 11)) : nullptr;
+    const bool whole = hdr != nullptr;
+    if (!hdr) hdr = static_cast<uint8_t *>(mnHeapNeed(2048));
+    if (!hdr) {
+        printf("menus: OOM reading %s header\n", norm);
+        return nullptr;
+    }
+    if (!mnRead(secOff, whole ? secs : 1u, hdr)) {
+        mnHeapFree(hdr);
+        return nullptr;
+    }
+    return bgFrom(hdr, byteSz, whole, name);
+}
+
+extern "C" MnBgImg *ps1_mn_bg_from(uint8_t *file, uint32_t size, const char *name) {
+    return bgFrom(file, size, true, name);
+}
+
 void uploadBgPixels(const MnBgImg *b, const Ps1BgTex *t) {
     uploadBgPixelsFrom(b->idx, b->w, b->h, t);
 }
@@ -603,7 +704,7 @@ Ps1BgTex *ensureBgUploaded(MnBgImg *b, bool freeIdxAfter) {
     if (!b || !g_ps1GPU) return nullptr;
     Ps1BgTex *t = static_cast<Ps1BgTex *>(b->tex);
     if (!t) {
-        t = static_cast<Ps1BgTex *>(mnHeapAlloc(sizeof(Ps1BgTex)));
+        t = static_cast<Ps1BgTex *>(mnHeapNeed(sizeof(Ps1BgTex)));
         if (!t) {
             if (freeIdxAfter && b->idx) { mnHeapFree(b->idx); b->idx = nullptr; }
             return nullptr;
@@ -747,6 +848,7 @@ void draw3DLayer(int engine, const MnRegion *rg, int otNear, int otFar) {
         }
         d.rotY = in.rot_y;
         d.diff = in.diff; d.amb = in.amb; d.lcol = in.lcol[0];
+        d.lit = in.nlights == 1;
         d.vpX = vpX; d.vpY = vpY; d.vpW = vpW; d.vpH = vpH;
         d.otNear = otNear;
         d.otFar = otFar;
@@ -842,6 +944,13 @@ bool opsStart(uint8_t *heapBase, uint32_t heapBytes, uint32_t mndataLba, const u
     s_mndataLba = mndataLba;
     s_toc = toc;
     s_tocCount = tocCount;
+    memset(s_kept, 0, sizeof(s_kept));
+    s_mnNext = s_mnEnd = 0;
+    for (uint32_t i = 0; i < tocCount; i++) {
+        const uint8_t *t = toc + 16u + i * 12u;
+        const uint32_t end = le32(t + 4) + ((le32(t + 8) + 2047u) >> 11);
+        if (end > s_mnEnd) s_mnEnd = end;
+    }
     s_3dCount = 0;
 
     menus_set_paths("/cd/menus", "/cd/sprites");
@@ -905,6 +1014,15 @@ MenuRequest opsRunFrame(const InputState *in) {
     return req;
 }
 
+/* The first region of its engine that shows BG0: the 3D layer is drawn there and only there (mn_model.c region_of).
+ * Every region has its own BG0 marker, and the character select's plate drew the models a second time, twice as big
+ * (REG-156) */
+bool is3DRegion(const MnRegion *r) {
+    for (int i = 0; i < g_mn_comp.n; i++)
+        if (g_mn_comp.r[i].engine == r->engine && !(g_mn_comp.r[i].hide_bg & 1)) return &g_mn_comp.r[i] == r;
+    return false;
+}
+
 void opsDraw() {
     sr::cardDraw();
     const MnDraw *list = nullptr;
@@ -917,7 +1035,7 @@ void opsDraw() {
     /* Count MNQ_3D markers so each gets a clean 192-bucket Z-sorting sub-band. */
     int n3d = 0;
     for (int i = 0; i < n; i++) {
-        if (list[i].q->kind == MNQ_3D) n3d++;
+        if (list[i].q->kind == MNQ_3D && is3DRegion(list[i].r)) n3d++;
     }
     const int otBand3D = (n3d > 0) ? (n3d == 1 ? 220 : 120) : 0;
 
@@ -941,6 +1059,7 @@ void opsDraw() {
         }
 
         if (q->kind == MNQ_3D) {
+            if (!is3DRegion(r)) continue;
             const int otNear = ot;
             int otFar = ot + otBand3D - 1;
             if (otFar > otTop) otFar = otTop;
@@ -1030,6 +1149,14 @@ void opsDraw() {
             emitBrightnessOverlay(4, 0, 0, 320, 240, br);
         }
     }
+    if (s_kept[0].p && ++s_aheadIdle >= 8) keptFree(s_kept[0]); /* the load is over */
+    /* a load that starts at the end of a fade stops the picture one step before its last: finish the fade (REG-160) */
+    {
+        const int a = g_mn_bright[(g_mn_comp.nbr > 0 ? g_mn_comp.br[0].engine : g_mn_comp.base) & 3];
+        const int b = g_mn_comp.nbr > 1 ? g_mn_bright[g_mn_comp.br[1].engine & 3] : a;
+        if (a >= 12 && b >= 12) sr::loadingCover(0xffffffu);
+        else if (a <= -12 && b <= -12) sr::loadingCover(0);
+    }
     mn_flush_freed();
 }
 
@@ -1037,6 +1164,7 @@ void opsShutdown() {
     sr::cardShutdown();
     menus_shutdown();
     mn_flush_freed();
+    keptClear();
     s_3dCount = 0;
     vramReset();
 }
@@ -1108,21 +1236,74 @@ const sr::MenusPs1Ops s_menusOps = {
  * ============================================================================ */
 extern "C" {
 
-void *ps1_mn_malloc(size_t n) { return mnHeapAlloc(n); }
+/* when the heap is full the navigator's faces that wait make room (mn_navi.c) */
+extern "C" int MnNaviMsg_ReleaseMemory(void);
+void *ps1_mn_malloc(size_t n) {
+    void *p;
+    while (!(p = mnHeapNeed(n)) && MnNaviMsg_ReleaseMemory()) {
+    }
+    return p;
+}
 void *ps1_mn_calloc(size_t n, size_t sz) {
     const size_t tot = n * sz;
-    void *p = mnHeapAlloc(tot);
+    void *p = ps1_mn_malloc(tot);
     if (p) memset(p, 0, tot);
     return p;
 }
-void ps1_mn_free(void *p) { mnHeapFree(p); }
+void ps1_mn_free(void *p) {
+    if (!keptReturn(p)) mnHeapFree(p);
+}
 
 /* is there room for the whole file and `spare` bytes more? */
 int ps1_mn_file_fits(const char *path, uint32_t spare) {
     char norm[160];
     uint32_t secOff = 0, byteSz = 0;
-    return normalizeMenuPath(path, norm) && tocFind(fnv1aLower(norm), &secOff, &byteSz) &&
-           mnHeapLargest() >= ((byteSz + 2047u) & ~2047u) + spare;
+    if (!normalizeMenuPath(path, norm) || !tocFind(fnv1aLower(norm), &secOff, &byteSz)) return false;
+    while (mnHeapLargest() < ((byteSz + 2047u) & ~2047u) + spare)
+        if (!keptGiveBack()) return false;
+    return true;
+}
+
+/* reads a file now and keeps it for later (all pieces of a sprite when `path` is a .bac); with room only. NULL: forget all */
+void ps1_mn_keep(const char *path) {
+    if (!path) {
+        keptClear();
+        return;
+    }
+    char norm[160];
+    const size_t len = strlen(path);
+    const bool bac = len > 4 && strcmp(path + len - 4, ".bac") == 0;
+    static const char *const kPiece[4] = {"frames.bin", "palettes.bin", "atlas0.pt4", "atlas1.pt4"};
+    for (int i = 0; i < (bac ? 4 : 1); i++) {
+        int k = 0;
+        if (bac) {
+            k = snprintf(norm, sizeof(norm), "spr/");
+            for (const char *c = path; *c != '.' && k < 120; c++) {
+                if (*c == '/') norm[k++] = '_';
+                norm[k++] = *c == '/' ? '_' : *c;
+            }
+            snprintf(norm + k, sizeof(norm) - (size_t)k, "/%s", kPiece[i]);
+        } else {
+            const char *base = strrchr(path, '/');
+            snprintf(norm, sizeof(norm), "bg/%s", base ? base + 1 : path);
+            if (char *dot = strrchr(norm, '.')) snprintf(dot, 6, ".mnbg");
+        }
+        uint32_t sec = 0, size = 0;
+        if (!tocFind(fnv1aLower(norm), &sec, &size)) continue;
+        const uint32_t n = (size + 2047u) >> 11;
+        MnKept *slot = nullptr;
+        for (int s = 1; s < kMaxKept && !slot; s++)
+            if (!s_kept[s].p) slot = &s_kept[s];
+        if (!slot || s_heapUsed + (n << 11) + 12u * 1024u > (uint32_t)(s_heapEnd - s_heapBase)) return;
+        /* from the top: a small block made above it would stay and split the heap when it goes (no room for the faces) */
+        uint8_t *p = static_cast<uint8_t *>(mnHeapAllocHigh(n << 11));
+        if (!p) return;
+        if (!mnRead(sec, n, p)) {
+            mnHeapFree(p);
+            return;
+        }
+        *slot = {sec, n, p, false};
+    }
 }
 
 int ps1_mn_load_file(const char *path, uint8_t **out, uint32_t *size) {
@@ -1134,7 +1315,15 @@ int ps1_mn_load_file(const char *path, uint8_t **out, uint32_t *size) {
     if (!tocFind(fnv1aLower(norm), &secOff, &byteSz) || byteSz == 0) return -1;
 
     const uint32_t secCnt = (byteSz + 2047u) >> 11;
-    uint8_t *buf = static_cast<uint8_t *>(mnHeapAlloc(secCnt << 11));
+    for (int i = 1; i < kMaxKept; i++) { /* a kept file is lent: a copy would push the others out */
+        MnKept &k = s_kept[i];
+        if (!k.p || k.lent || k.sec != secOff || k.n != secCnt) continue;
+        k.lent = true;
+        *out = k.p;
+        *size = byteSz;
+        return 0;
+    }
+    uint8_t *buf = static_cast<uint8_t *>(mnHeapNeed(secCnt << 11));
     if (!buf) {
         uint32_t big = 0, nfree = 0;
         for (HeapBlk *b = s_heapHead; b; b = b->next)
@@ -1147,7 +1336,7 @@ int ps1_mn_load_file(const char *path, uint8_t **out, uint32_t *size) {
                (unsigned)(s_heapEnd - s_heapBase));
         return -1;
     }
-    if (!sr_cdReadBlocking(s_mndataLba + secOff, secCnt, buf)) {
+    if (!mnRead(secOff, secCnt, buf)) {
         mnHeapFree(buf);
         return -1;
     }
@@ -1165,7 +1354,7 @@ void ps1_mn_bg_on_load(MnBgImg *b) {
  * time, not the whole atlas (the act select over the zone map ran out with three 16 KiB pages) */
 extern "C" void ps1_mn_res_begin(MnRes *r) {
     if (!r || !g_ps1GPU || r->atlas) return;
-    Ps1ResTex *rt = static_cast<Ps1ResTex *>(mnHeapAlloc(sizeof(Ps1ResTex)));
+    Ps1ResTex *rt = static_cast<Ps1ResTex *>(mnHeapNeed(sizeof(Ps1ResTex)));
     if (!rt) return;
     memset(rt, 0, sizeof(*rt));
     for (int i = 0; i < 4; i++) {
@@ -1176,8 +1365,8 @@ extern "C" void ps1_mn_res_begin(MnRes *r) {
     /* Upload 16-color PAL4 palettes (converting DC ARGB1555 -> PS1 BGR555 with STP=0x8000). */
     if (r->pal.n_pal > 0 && r->pal.pal) {
         rt->nPal = r->pal.n_pal;
-        rt->palSlots = static_cast<int16_t *>(mnHeapAlloc(sizeof(int16_t) * rt->nPal));
-        rt->palAttr = static_cast<uint16_t *>(mnHeapAlloc(sizeof(uint16_t) * rt->nPal));
+        rt->palSlots = static_cast<int16_t *>(mnHeapNeed(sizeof(int16_t) * rt->nPal));
+        rt->palAttr = static_cast<uint16_t *>(mnHeapNeed(sizeof(uint16_t) * rt->nPal));
         if (rt->palSlots && rt->palAttr) {
             alignas(4) uint16_t clut[16];
             for (int pi = 0; pi < rt->nPal; pi++) {
@@ -1224,7 +1413,7 @@ extern "C" void ps1_mn_res_page(MnRes *r, int i, int is8) {
             vramUploadSync(clut, rt->pt8Cx[i], rt->pt8Cy[i], 256, 1);
             vramUploadSync(reinterpret_cast<const uint16_t *>(r->texels[i] + 512), rt->vx[i], rt->vy[i], hw, h);
         }
-        mnHeapFree(r->texels[i]);
+        ps1_mn_free(r->texels[i]);
         r->texels[i] = nullptr;
     } else {
         rt->is8bpp[i] = 0;
@@ -1237,7 +1426,7 @@ extern "C" void ps1_mn_res_page(MnRes *r, int i, int is8) {
             vramUploadSync(reinterpret_cast<const uint16_t *>(r->texels[i]), rt->vx[i], rt->vy[i], hw, h);
         }
         if (!keepTexels) {
-            mnHeapFree(r->texels[i]);
+            ps1_mn_free(r->texels[i]);
             r->texels[i] = nullptr;
         }
     }
@@ -1345,11 +1534,8 @@ void mn_3d_add_zonemap_char(int chara, s32 x, s32 y, u16 rot_y, int set, int jid
     d.cull = 2;
     d.diff = 0x7fff;
     d.amb = 0x5ef7;
-    d.nlights = 1;
+    d.nlights = 3;   /* white + two of 8/31: with this ambient over 1 for every normal, so no shading (mn_model.c) */
     d.lcol[0] = 0x7fff;
-    d.lvec[0][0] = 0;
-    d.lvec[0][1] = -2896;
-    d.lvec[0][2] = -2896;
     mn_3d_add(&d);
 }
 

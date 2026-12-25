@@ -1083,8 +1083,21 @@ static void build_bg(int e, int layer) {
  * that priority (higher BG number further back), then sprites of that
  * priority in reverse OAM order (the first sprite drawn is in front). */
 int mn_sorted(const MnDraw **out) {
+    /* the quads by engine, priority and OAM list, the last one first: a look at every quad for every list was an eighth of
+     * the character select's frame on the PlayStation */
+    static s16 first[MN_ENGINES][4][32], next[MN_MAX_QUADS];
     int e, p, l, i, k, ri;
     s_nsorted = 0;
+    memset(first, 0xff, sizeof(first));
+    for (i = 0; i < s_nquads; i++) {
+        const MnQuad *q = &s_quads[i];
+        s16 *f;
+        if (q->engine >= MN_ENGINES || q->prio > 3)
+            continue;
+        f = &first[q->engine][q->prio][q->oam & 31];
+        next[i] = *f;
+        *f = (s16)i;
+    }
     for (e = 0; e < MN_ENGINES; e++)
         for (l = 0; l < 4; l++)
             build_bg(e, l);
@@ -1116,9 +1129,8 @@ int mn_sorted(const MnDraw **out) {
             {   /* OAM order: Oam_AllocObj lists by oamPrio (lower in front), draw order inside a list */
                 int o;
                 for (o = s_max_oam; o >= 0; o--)
-                    for (i = s_nquads - 1; i >= 0; i--)
-                        if (s_quads[i].engine == e && s_quads[i].prio == p && s_quads[i].oam == o &&
-                            s_nsorted < (int)(sizeof(s_sorted) / sizeof(s_sorted[0]))) {
+                    for (i = first[e][p][o]; i >= 0; i = next[i])
+                        if (s_nsorted < (int)(sizeof(s_sorted) / sizeof(s_sorted[0]))) {
                             s_sorted[s_nsorted].q = &s_quads[i];
                             s_sorted[s_nsorted++].r = r;
                         }

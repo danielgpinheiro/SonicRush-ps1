@@ -22,6 +22,7 @@
 
 extern psyqo::CDRomDevice *g_ps1CDRom;
 extern psyqo::GPU *g_ps1GPU;
+extern "C" void ps1_sound_sequencer(void);   /* dreamcast/game/sound/sound.c */
 extern "C" void *snd_out_read_file(const char *path, uint32_t off, uint32_t size);
 
 volatile uint32_t g_srXaReady = 0;
@@ -477,6 +478,7 @@ bool PS1XaInit() {
     }
 
     sr_cdSetPreReadHook(PS1XaStopForFileRead);
+    sr_cdSetWaitHook(ps1_sound_sequencer);
     s_ready = true;
     g_srXaReady = 1;
     printf("SRUSH xa: ready (%u tracks, %u/%u XA files on disc)\n",

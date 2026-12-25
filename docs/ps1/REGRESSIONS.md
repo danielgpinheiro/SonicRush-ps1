@@ -27,16 +27,16 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | Memory: heap, arenas, overlay slot | 17 | 12 | 5 | 0 | 0 |
 | Video memory, texture edges, colours | 14 | 11 | 3 | 0 | 0 |
 | Drawing list, GPU and its DMA | 9 | 6 | 3 | 0 | 0 |
-| 2D stages, sprites, HUD and effects | 29 | 26 | 3 | 0 | 0 |
-| 3D models and animation | 35 | 31 | 4 | 0 | 0 |
-| CD and loading | 7 | 5 | 1 | 1 | 0 |
-| Audio | 13 | 12 | 1 | 0 | 0 |
+| 2D stages, sprites, HUD and effects | 31 | 28 | 3 | 0 | 0 |
+| 3D models and animation | 37 | 33 | 4 | 0 | 0 |
+| CD and loading | 9 | 7 | 1 | 1 | 0 |
+| Audio | 15 | 14 | 1 | 0 | 0 |
 | Game flow and logic | 16 | 15 | 0 | 0 | 1 |
-| Speed | 6 | 1 | 1 | 4 | 0 |
+| Speed | 8 | 2 | 1 | 5 | 0 |
 | Build, disc and test tools | 8 | 7 | 1 | 0 | 0 |
-| **All** | **154** | 126 | 22 | 5 | 1 |
+| **All** | **164** | 135 | 22 | 6 | 1 |
 
-How they are covered: 146 by a proven test (the open speed entries too: their tests hold the measured speed), 4 by an unproven one,
+How they are covered: 156 by a proven test (the open speed entries too: their tests hold the measured speed), 4 by an unproven one,
 2 only by hand (`docs/ps1/regression-manual.md`), 2 not at all (the reason is in the entry).
 
 ## Entries
@@ -129,6 +129,8 @@ How they are covered: 146 by a proven test (the open speed entries too: their te
 | REG-063 | Altitude Limit: white border on parachute and platform | Most likely the mirrored edges fixed in `13eea128`; parachute, saucer and platforms have clean edges now | `13eea128` | user 2026-12-06; P19 brief WP7 | DS, frames 2026-12-24 | fixed | medium | L5: by hand only |
 | REG-133 | Some mirrored backdrop tiles drawn stretched: Water Palace (28 cells, under water), Mirage Road (28), Dead Line (1) | A tile in the last column or row of its page, mirrored on the other axis only: its far edge is 256 and wraps to 0 (the cause of REG-016) | `ps1/render/stage.cpp` `bgQuadEdge` (the last texel in a quad of its own) | found while writing the tests, 2026-12-23; cells counted in the stage packs | host GPU; not looked at on screen | fixed | high | L3: `test_REG_133_backdrop_tiles_at_the_page_end`; proven |
 | REG-143 | Character select: a white box with hard edges behind the dial and the name | The dial's regions showed BG2, the white base of the DS's other screen | `mn_psel.c` `PlayerSelect_Compose` | Dreamcast port `6d32489e`, 2026-12-23 | DS | fixed | low | L1: `test_REG_143_no_white_base`; proven |
+| REG-158 | Act select: the navigator's balloon and the counters cover the rows | The strip of the DS's second screen was laid over the first one's rows | `mn_navi.c` `mn_navi_compose_ex`: counters side by side against the back button, the balloon over the VS BOSS row and the lives only | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L4: `test_REG_158_rows_in_sight`; proven |
+| REG-161 | Zone map: the pause menu is covered by the counters and the balloon | Both screens of the DS on one picture, at the same place | `mn_zonemap.c`, `mn_navi.c`: they go under the menu while it is open | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L4: `test_REG_161_pause_menu`; proven |
 
 ### 3D models and animation
 
@@ -169,6 +171,8 @@ How they are covered: 146 by a proven test (the open speed entries too: their te
 | REG-150 | The final boss's sky shows bands of colour instead of a smooth ramp | `bsf_sky` has 107 colours in 8x256 texels and was stored with 16 | That picture is stored with 8 bits a texel and all its colours (`rushconv/model.py`, `pack_boss.py`, one flag in `ps1/render/boss_ps1.cpp`) | found with REG-147, 2026-12-24 | DS | fixed | high | L2, L3: `test_REG_150_sky_ramp`, `test_REG_150_eight_bit_page`; proven |
 | REG-151 | Thin dotted black lines in the sky of cutscenes and boss fights | Two faces that share an edge were cut at different points, by the converter (`pack_boss.py`) and again when a face was too large for the GPU (`skyTri`): their halves are rounded apart. The corners of boss 5's arena stay as they were (24 of 85; the others are in the game's own model): 380 more faces would be needed | `8928e9d8`: neighbours cut a shared edge at the same points; the boss runtime has 2 KB more room | the emulator, 2026-12-24 | DS | fixed | high | L2, L3: `test_REG_151_sky_corners`, `test_REG_151_sky_seams`; proven |
 | REG-152 | Cutscenes with an arena and boss fights lose speed (34 to 26 fps in a dialogue, 30 to 26 in a fight) | The repair of faces near the camera (REG-082) looked at every face of the arena and cut those out of sight too | `ps1/render/boss_ps1.cpp` `nearFaces`, `ps1/render/limb_hot.S` `srLimbCodes`: each point is classified once, and only faces in sight that pass the camera are cut. 27 to 28 fps now; the rest is drawing that was missing before (REG-121, P19) | the emulator, 2026-12-24 | DS | fixed | high | L3: `test_REG_152_hidden_faces`; proven |
+| REG-156 | Character select: the figure is drawn a second time, twice as big | Every region that shows BG0 drew the 3D layer; the dial's plate has one of its own | `ps1/render/mn_ps1.cpp` `is3DRegion`: the first region of the engine only, as on the Dreamcast | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L1: `test_REG_156_one_3d_region`; proven |
+| REG-159 | The figures of character select and title demo have no light: gloves and shoes are flat white | The menu models were drawn without the DS's light; their file had no directions | `tools/ps1/pack_menus.py` stores a direction for each point, `ps1/render/pm1.cpp` `pm1MenuDrawOrtho` lights them with the GTE | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L2, L4: `test_REG_159_normals`, `test_REG_159_light`; proven |
 
 ### CD and loading
 
@@ -181,6 +185,8 @@ How they are covered: 146 by a proven test (the open speed entries too: their te
 | REG-092 | A big second read never finished | Unknown, and it does not happen with the reader of today: reads are bounded, tried again, and end on the message of REG-094 | avoided in `d581ecb7` with a single file; the bounded reads since REG-088 and REG-094 | p05 report | PX only | fixed | low | L4: `test_REG_092_pcsx_redux` (many large reads in PCSX-Redux); unproven: cause unknown |
 | REG-093 | The game missed files past the table's limit; the console BIOS may not find the boot file | File table capped at 96, later 192; root directory over one sector | `9dc2d8f4`, `bff0f87a` (`cdread.cpp`, `mkdisc.sh`) | p14 report; CC 12-09 | DS | fixed then returned | high | L1: `test_REG_093_tables`; proven |
 | REG-094 | A file that cannot be read gives no message: back to the act select, an act without objects and HUD, or a wrong scene | No error screen; most callers went on | `ba3ae038` (`ps1/render/disc_error.cpp`, `ps1/platform/cdread.cpp`): "THE DISC CANNOT BE READ", START tries again; a missing file is named. English only: the screen must work without any file | RV-11; seen in the emulator with each file removed, 2026-12-23 | DS | fixed | high | L4: `test_REG_094_missing_file`, `test_REG_094_failed_read`; proven |
+| REG-160 | A half-faded picture stays on the screen while the next one loads | The load starts in the last step of the fade: its last picture was never shown | `ps1/render/loading.cpp` `loadingCover`: a load at the end of a fade starts with the fade's colour | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L4: `test_REG_160_white_load`; proven |
+| REG-162 | Long waits between the menus | The files of a screen lay in the order of their hashes: the drive jumped before every one | `tools/ps1/pack_menus.py` `load_order`; `ps1/render/mn_ps1.cpp` `mnRead` reads 64 KB ahead | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L2, L4: `test_REG_162_files_in_order`, `test_REG_162_one_load`; proven |
 
 ### Audio
 
@@ -199,6 +205,8 @@ How they are covered: 146 by a proven test (the open speed entries too: their te
 | REG-105 | Low notes up to 17 cents off; restart of a jingle can be lost; a missing bank is silent | Loop size; stop and start in one sample; result ignored | `ps1/audio/spu.cpp` (32 samples a period), `ps1/audio/audio_ps1.cpp` (no key-off before the key-on); a missing bank: REG-094 | RV-65, RV-67, RV-68 | code review | fixed | medium | L3: `test_REG_105_note_pitch`, `test_REG_105_jingle_restart`; proven |
 | REG-139 | **Blaze's music in the acts with two layers: upside down in Dead Line a boss's music plays; in Water Palace nothing changes under water, and out of the water another track can start** | Blaze's music starts on layer 1, whose track is already on channel 1. `audio_music_play_layers` takes that as the base channel, so layer 1 becomes channel 2, which holds other music (`z3es__SEQ_boss`) | `81f109f2` (`ps1/audio/audio_ps1.cpp`): two layers are always channels 0 and 1 | the emulator test, 2026-12-23 (channel 2 for 1,000 frames in `z72`); the channels in `MUSIC.TBL`. Not listened to | DS | fixed | high | L4: `test_REG_139_blaze_layers`; proven |
 | REG-140 | A note or effect is missing when another one starts right after it (consoles only; no emulator shows it) | The SPU looks at the key-on registers every 1,536 cycles and only the last write counts; the driver wrote one voice at a time | `ps1/audio/spu.cpp` `keyOn` (as nugget `b3151893`, which lost 55 of 128 notes on an SCPH-1000 and an SCPH-5501) | upstream's measurement; code review, 2026-12-23 | not reproduced here | fixed | high | L3: `test_REG_140_notes_in_a_row`; proven |
+| REG-155 | The last sound of a menu goes on until the load is over (a map or act is chosen) | The sequencer stood still while the disc was read: no note was ever released | `ps1/platform/cdread.cpp` wait hook: the sequencer runs once a frame during a read too | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L4: `test_REG_155_stuck_note`; proven |
+| REG-157 | The menus' music stops for about a second: change of character, navigator's message, new face, pause menu | A file was read from the disc in the middle of the screen | `mn_navi.c` keeps messages and faces, `ps1/render/mn_ps1.cpp` `ps1_mn_keep` the pictures of the character select and the pause menu | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L2, L4: `test_REG_157_messages`, `test_REG_157_music_goes_on`; proven |
 
 ### Game flow and logic
 
@@ -231,6 +239,8 @@ How they are covered: 146 by a proven test (the open speed entries too: their te
 | REG-122 | Battle Play falls to 13–15 pictures a second for moments | Two simulations and two views | — | RV-85 | DS | open | high | L4: `test_REG_122_speed`; proven |
 | REG-123 | An empty second controller port costs 105 µs every frame | Polled every frame | `b55db110` (`ps1/main.cpp`) | RV-10 | code review | fixed | high | L3: `test_REG_123_polls`; proven |
 | REG-124 | Floating point in console code | Hidden float maths in boss, UI and cutscene code | `d1736d8a`, `9dc2d8f4`, `2860f86d` | p07, p12, p15 reports | build | fixed then returned (caught by the check) | high | L1: `test_REG_124_no_floating_point`; proven |
+| REG-163 | Character select and zone map at 47 to 58 pictures a second (Blaze, Extra) | Every sprite was looked at for each of 32 lists; the figure's loops kept their counters in memory | `mn_core.c` `mn_sorted`, `ps1/render/pm1.cpp` `pm1MenuDrawOrtho`: 60 | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L4: `test_REG_163_speed`; proven |
+| REG-164 | Battle Play's character select at about 42 pictures a second (30 before 2026-12-25) | Two figures of 2,700 points each | — (P19: lighter figures for this screen) | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | open | high | L4: `test_REG_164_two_figures` (known failure) |
 
 ### Build, disc and test tools
 

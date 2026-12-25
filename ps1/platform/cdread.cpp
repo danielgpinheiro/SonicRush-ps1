@@ -287,6 +287,8 @@ bool sr_ftbNeed(const char *name, uint32_t *lba, uint32_t *size) {
 uint32_t sr_ftbCount() { return s_ftbCount; }
 
 void sr_cdSetPreReadHook(void (*fn)()) { s_preReadHook = fn; }
+static void (*s_waitHook)();
+void sr_cdSetWaitHook(void (*fn)()) { s_waitHook = fn; }
 
 static void sr_cdStart(uint32_t lba, uint32_t count, void *dst, eastl::function<void(bool)> &&callback) {
     if (s_preReadHook) s_preReadHook();
@@ -316,6 +318,14 @@ static int cdRun(uint32_t lba, uint32_t count, void *dst, void (*poll)(void *), 
         psyqo::Kernel::Internal::pumpCallbacks();
         if (poll) poll(ctx);
         sr::loadingTick();
+        {   /* a frame of the reads' time is over: the sounds go on */
+            static uint32_t s_frame;
+            const uint32_t f = *const_cast<const volatile uint32_t *>(&psyqoFrameCounter);
+            if (f != s_frame) {
+                s_frame = f;
+                if (s_waitHook) s_waitHook();
+            }
+        }
         const uint32_t now = sr::lines();
         const uint32_t d = (now - last) & 0xFFFFu;
         waited += d;

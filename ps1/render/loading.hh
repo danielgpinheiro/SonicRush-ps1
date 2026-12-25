@@ -8,6 +8,8 @@
  */
 #pragma once
 
+#include <stdint.h>
+
 namespace sr {
 
 constexpr unsigned kLoadingSceneAt = 15; /* 250 ms */
@@ -17,6 +19,9 @@ constexpr unsigned kLoadingShowAt = 60;  /* 1 s */
 void loadingEnable(bool on);
 /* a stage, the menus or a cutscene starts loading in this frame */
 void loadingScene();
+/* the picture of this frame is a fade almost at its end, to `bgr`: a load that starts in this frame or the next one, before
+ * the fade's last pictures are on the screen, fills the screen with it. For one frame. */
+void loadingCover(uint32_t bgr);
 /* from the CD wait loop, as often as it likes */
 void loadingTick();
 /* the load is over: puts the corner back and gives the hidden buffer a valid picture. Once a frame, before its list. */

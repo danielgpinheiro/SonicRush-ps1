@@ -1888,7 +1888,6 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
     if (!pal || !lim || !vtx || !fac || !mat || !tex) return;
     const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
     const unsigned np = s_h.np > 64 ? 64 : s_h.np;
-    auto &pmvs = s_palette; /* reuse resident 64x12 matrix scratch (0 stack bytes!) */
     const int32_t spanX = d.r - d.l;
     const int32_t spanY = d.t - d.b;
     const int32_t spanZ = d.f - d.n;
@@ -1900,10 +1899,18 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
     const int otRange = d.otFar - d.otNear;
     const int32_t kz = (otRange > 0) ? (int32_t)(((int64_t)otRange << 16) / spanZ) : 0;
 
+    /* DS lighting, light colour * (diffuse * max(0, -L.n) + ambient), for the one white light of the character select and
+     * the title demo: grey, 128 = 1. The zone map's lights are over 1 with the ambient alone: no shading there. */
+    const int ambQ = (d.amb & 31) * 128 / 31, difQ = (d.diff & 31) * 128 / 31;
+    const bool lit = d.lit && ambQ < 128;
+    const int vShift = (int)s_h.shift;
+    uint32_t lp[64][2]; /* the light in each matrix's own space, for the GTE's light matrix: +127 .. -127 of a normal give the
+                         * diffuse part of the shade in IR1 */
+
     for (unsigned pi = 0; pi < np; pi++) {
         const uint8_t *pe = pal->data + (s_h.fp + pi) * 8u;
         const unsigned kind = pe[0], joint = *(const uint16_t *)(pe + 2);
-        int32_t *dst = pmvs[pi];
+        int32_t dst[12];
         int32_t tmp[12];
         if (kind == 0 && joint < nj) {
             const int32_t *w = s_world[joint];
@@ -1919,6 +1926,15 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
         } else {
             for (int k = 0; k < 12; k++) tmp[k] = mv[k] >> 4;
         }
+        if (lit) { /* the scale is the same on the three axes */
+            const int32_t len = (int32_t)isqrt32((uint32_t)(tmp[0] * tmp[0] + tmp[1] * tmp[1] + tmp[2] * tmp[2]));
+            const int32_t k = len ? (difQ << 18) / (len * 127) : 0;
+            int32_t v[3];
+            for (int r = 0; r < 3; r++)
+                v[r] = -((((tmp[r * 3 + 0] * d.lvec[0] + tmp[r * 3 + 1] * d.lvec[1] + tmp[r * 3 + 2] * d.lvec[2]) >> 8) * k) >> 10);
+            lp[pi][0] = (uint32_t)(uint16_t)v[0] | (uint32_t)v[1] << 16;
+            lp[pi][1] = (uint32_t)(uint16_t)v[2];
+        }
         /* Fold screen X/Y (Q8) and OT depth (Q8, scaled by 1<<8 for precision before vertex >>vShift) into dst. */
         for (int r = 0; r < 3; r++) {
             dst[r * 3 + 0] = (int32_t)(((int64_t)tmp[r * 3 + 0] * kx) >> 12);
@@ -1928,9 +1944,49 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
         dst[9]  = d.vpX + (int32_t)(((int64_t)(tmp[9] - d.l) * kx) >> 12);
         dst[10] = d.vpY + (int32_t)(((int64_t)(d.t - tmp[10]) * ky) >> 12);
         dst[11] = (int32_t)(((int64_t)(-tmp[11] - d.n) * kz) >> 8);
+        /* for MVMVA: x, y and the depth step come out in Q8 */
+        uint32_t *g = s_gtePal[pi];
+        int16_t rm[10];
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++) rm[r * 3 + c] = (int16_t)toVtxScale(dst[c * 3 + r], 24 - vShift);
+        rm[9] = 0;
+        for (int k = 0; k < 5; k++) g[k] = (uint32_t)(uint16_t)rm[k * 2] | (uint32_t)(uint16_t)rm[k * 2 + 1] << 16;
+        for (int k = 0; k < 3; k++) g[5 + k] = (uint32_t)dst[9 + k];
     }
+    struct Pt {
+        int32_t sxy, sz;
+        uint32_t uv, shade; /* shade 0: not computed yet (a grey is never 0: the packet's 24 bits, bit 24 set here) */
+    };
+    Pt pt[64]; /* on the stack: the scratchpad is limb_hot.S's (REG-019) */
+    ChainFast cf{};
+    chainFastBegin(cf);
+    /* the list's end and the settings in registers: from memory they cost more than the packets */
+    uint32_t *w = cf.arena + cf.used, *const wEnd = cf.arena + cf.cap;
+    uint32_t prims = 0;
+    uint32_t *const otBase = cf.ot + d.otNear;
+    const unsigned cull = d.cull == 1 || d.cull == 2 ? (unsigned)d.cull : 0u;
+    bool full = false;
+    unsigned lastPi = ~0u;
+    auto bind = [&](unsigned p) {
+        if (p >= np) p = 0;
+        if (p == lastPi) return;
+        lastPi = p;
+        gteLoadFast(s_gtePal[p]);
+        if (lit) {
+            write<Register::L11L12, Unsafe>(lp[p][0]);
+            write<Register::L13L21, Safe>(lp[p][1]);
+        }
+    };
 
-    const int vShift = (int)s_h.shift;
+    auto lightOf = [&](uint32_t w1, uint32_t w2) -> uint32_t {
+        write<Register::VXY1, Unsafe>((uint32_t)(uint16_t)((int32_t)w1 >> 24) | ((uint32_t)((int32_t)(w2 << 8) >> 24) << 16));
+        write<Register::VZ1, Safe>((uint32_t)((int32_t)w2 >> 24));
+        Kernels::mvmva<Kernels::MX::LL, Kernels::MV::V1, Kernels::TV::Zero, Kernels::SF::Shifted, Kernels::LM::Limited>();
+        uint32_t c = readRaw<Register::IR1>() + (uint32_t)ambQ;
+        if (c > 128u) c = 128u;
+        return c | c << 8 | c << 16 | 1u << 24;
+    };
+
     /* Shade RGB (neutral 0x80 modulated slightly by ambient/diffuse; semi-transparent if alpha < 31) */
     const bool semi = (d.alpha > 0 && d.alpha < 31);
     const uint32_t cmdTri = semi ? 0x26808080u : 0x24808080u;
@@ -1955,68 +2011,95 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
         const uint32_t clutHi = clutAttr((unsigned)cl) << 16;
         const uint8_t *baseV = vtx->data + (s_h.fv + fv) * kVtxBytes;
         const unsigned countV = nv > 64 ? 64 : nv;
-        const int32_t *mCur = pmvs[pi < np ? pi : 0];
+        if (!mixedPal) bind(pi);
 
-        for (unsigned k = 0; k < countV; k++) {
-            const uint8_t *vk = baseV + k * kVtxBytes;
-            if (mixedPal) {
-                const unsigned vpi = *(const uint16_t *)(vk + 6);
-                mCur = pmvs[vpi < np ? vpi : 0];
-            }
-            const int32_t vx = (int16_t)le16(vk + 0);
-            const int32_t vy = (int16_t)le16(vk + 2);
-            const int32_t vz = (int16_t)le16(vk + 4);
-            const int32_t sx = (((vx * mCur[0] + vy * mCur[3] + vz * mCur[6]) >> vShift) + mCur[9]) >> 8;
-            const int32_t sy = (((vx * mCur[1] + vy * mCur[4] + vz * mCur[7]) >> vShift) + mCur[10]) >> 8;
-            const int32_t sz = (((vx * mCur[2] + vy * mCur[5] + vz * mCur[8]) >> vShift) + mCur[11]) >> 8;
-            s_rec[k].sxy = ((uint32_t)(uint16_t)(int16_t)sx) | ((uint32_t)(uint16_t)(int16_t)sy << 16);
-            s_rec[k].sz = sz;
-            s_uv[k] = le16(vk + 8);
+        const uint32_t *vk = reinterpret_cast<const uint32_t *>(baseV); /* 12 B a point (pack_menus.py vtx12n) */
+        for (unsigned k = 0; k < countV; k++, vk += 3) {
+            const uint32_t w1 = vk[1], w2 = vk[2];
+            Pt &o = pt[k];
+            if (mixedPal) bind((w1 >> 16) & 0xffu); /* the byte after it is the normal's x */
+            write<Register::VXY0, Unsafe>(vk[0]);
+            write<Register::VZ0, Safe>(w1);
+            Kernels::rtv0tr();
+            const int32_t sx = (int32_t)readRaw<Register::MAC1>() >> 8;
+            const int32_t sy = (int32_t)readRaw<Register::MAC2>() >> 8;
+            o.sxy = (int32_t)((uint32_t)(uint16_t)sx | (uint32_t)sy << 16);
+            o.sz = (int32_t)readRaw<Register::MAC3>() >> 8;
+            o.uv = w2 & 0xffffu;
+            o.shade = lit && mixedPal ? lightOf(w1, w2) : 0u; /* (the light matrix is the point's own now) */
         }
 
-        for (unsigned fi = 0; fi < nf; fi++) {
-            const uint8_t *fe = fac->data + (s_h.ff + ff + fi) * 8u;
-            const unsigned n = (fe[0] == 4) ? 4u : 3u;
-            const unsigned i0 = fe[4], i1 = fe[5], i2 = fe[6];
-            const unsigned i3 = (n == 4) ? fe[7] : i2;
-            const int32_t sxy0 = s_rec[i0].sxy, sxy1 = s_rec[i1].sxy, sxy2 = s_rec[i2].sxy;
-            if (d.cull == 1 || d.cull == 2) {
-                const int x0 = (int16_t)sxy0, y0 = sxy0 >> 16;
-                const int x1 = (int16_t)sxy1, y1 = sxy1 >> 16;
-                const int x2 = (int16_t)sxy2, y2 = sxy2 >> 16;
-                const int cross1 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+        const uint32_t *fw = reinterpret_cast<const uint32_t *>(fac->data + (s_h.ff + ff) * 8u);
+        for (unsigned fi = 0; fi < nf; fi++, fw += 2) {
+            const uint32_t ix = fw[1];
+            const bool quad = (fw[0] & 0xffu) == 4u;
+            Pt &a = pt[ix & 63u], &b = pt[(ix >> 8) & 63u], &c = pt[(ix >> 16) & 63u];
+            Pt &e = quad ? pt[(ix >> 24) & 63u] : c;
+            if (cull) {
                 /* Ortho screen Y flips handedness: d.cull == 2 (CULL_BACK) culls cross >= 0; d.cull == 1 (CULL_FRONT) culls cross <= 0. */
-                bool culled = (d.cull == 2) ? (cross1 >= 0) : (cross1 <= 0);
-                if (culled && n == 4) {
-                    const int32_t sxy3 = s_rec[i3].sxy;
-                    const int x3 = (int16_t)sxy3, y3 = sxy3 >> 16;
-                    const int cross2 = (x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1);
-                    culled = (d.cull == 2) ? (cross2 >= 0) : (cross2 <= 0);
+                write<Register::SXY0, Unsafe>((uint32_t)a.sxy);
+                write<Register::SXY1, Unsafe>((uint32_t)b.sxy);
+                write<Register::SXY2, Safe>((uint32_t)c.sxy);
+                Kernels::nclip();
+                int32_t cross = (int32_t)readRaw<Register::MAC0>();
+                bool culled = (cull == 2u) ? (cross >= 0) : (cross <= 0);
+                if (culled && quad) {
+                    write<Register::SXY0, Unsafe>((uint32_t)b.sxy);
+                    write<Register::SXY1, Unsafe>((uint32_t)e.sxy);
+                    write<Register::SXY2, Safe>((uint32_t)c.sxy);
+                    Kernels::nclip();
+                    cross = (int32_t)readRaw<Register::MAC0>();
+                    culled = (cull == 2u) ? (cross >= 0) : (cross <= 0);
                 }
                 if (culled) continue;
             }
-            int rel = (s_rec[i0].sz + s_rec[i1].sz + s_rec[i2].sz + s_rec[i3].sz) >> 2;
+            int rel = (a.sz + b.sz + c.sz + e.sz) >> 2;
             if (rel < 0) rel = 0;
             else if (rel > otRange) rel = otRange;
-            const int ot = d.otNear + rel;
-            if (n == 4) {
-                uint32_t *p = chainPrim(9, ot);
-                if (!p) break;
-                p[0] = cmdQuad;
-                p[1] = (uint32_t)sxy0;          p[2] = clutHi | s_uv[i0];
-                p[3] = (uint32_t)sxy1;          p[4] = pageHi | s_uv[i1];
-                p[5] = (uint32_t)sxy2;          p[6] = s_uv[i2];
-                p[7] = (uint32_t)s_rec[i3].sxy; p[8] = s_uv[i3];
+            const uint32_t words = lit ? (quad ? 12u : 9u) : (quad ? 9u : 7u);
+            if (wEnd - w < (int)words + 1) {
+                full = true;
+                break;
+            }
+            uint32_t *const o = otBase + rel;
+            uint32_t *const p = w;
+            w += words + 1u;
+            prims++;
+            p[0] = words << 24 | (*o & 0xffffffu);
+            *o = (uint32_t)(uintptr_t)p & 0xffffffu;
+            if (lit) {
+                /* the light of a point is computed when the first face in sight needs it: half the faces look away */
+                auto shade = [&](Pt &q) {
+                    if (!q.shade) {
+                        const uint32_t *v = reinterpret_cast<const uint32_t *>(baseV) + (unsigned)(&q - pt) * 3u;
+                        q.shade = lightOf(v[1], v[2]);
+                    }
+                    return q.shade;
+                };
+                p[1] = ((quad ? 0x3B000000u : 0x33000000u) | (semi ? 0x02000000u : 0u)) + shade(a); /* (+ the 1 of bit 24) */
+                p[2] = (uint32_t)a.sxy; p[3] = clutHi | a.uv;
+                p[4] = shade(b); p[5] = (uint32_t)b.sxy; p[6] = pageHi | b.uv;
+                p[7] = shade(c); p[8] = (uint32_t)c.sxy; p[9] = c.uv;
+                if (quad) {
+                    p[10] = shade(e); p[11] = (uint32_t)e.sxy; p[12] = e.uv;
+                }
             } else {
-                uint32_t *p = chainPrim(7, ot);
-                if (!p) break;
-                p[0] = cmdTri;
-                p[1] = (uint32_t)sxy0; p[2] = clutHi | s_uv[i0];
-                p[3] = (uint32_t)sxy1; p[4] = pageHi | s_uv[i1];
-                p[5] = (uint32_t)sxy2; p[6] = s_uv[i2];
+                p[1] = quad ? cmdQuad : cmdTri;
+                p[2] = (uint32_t)a.sxy; p[3] = clutHi | a.uv;
+                p[4] = (uint32_t)b.sxy; p[5] = pageHi | b.uv;
+                p[6] = (uint32_t)c.sxy; p[7] = c.uv;
+                if (quad) {
+                    p[8] = (uint32_t)e.sxy; p[9] = e.uv;
+                }
             }
         }
+        if (full) break;
     }
+    const uint32_t end = (uint32_t)(w - cf.arena);
+    cf.prims = prims;
+    cf.words = end - cf.used - prims;
+    cf.used = end;
+    chainFastEnd(cf);
 }
 
 void pm1GetPlayerDani(const uint8_t **out, uint32_t *outSz) {

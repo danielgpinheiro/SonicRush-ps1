@@ -125,6 +125,7 @@ static void ZoneMapPause_ShowNaviMessage(void) {
     NaviMsg_SetFaceAnim(7);
 }
 BOOL ZoneMapPause_IsClosed(void);
+static const char *ZoneMapPause_LangFile(void);
 
 /* ----------------------------------------------------------- helpers */
 static fx32 FX_Sqrt(fx32 v) {
@@ -2587,6 +2588,9 @@ static ZmState *ZoneMap_CreateState(ZoneMapWork *map, s32 alt, s32 mode) {
     }
     if (w->mode == 0 && (w->unk4 == 0x16 || w->unk4 == 0x1b))
         w->unk90 = 1;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    NaviMsg_PreloadFace(4);   /* the face at every zone; the CD read would cut the music (REG-157) */
+#endif
     return w;
 }
 
@@ -2599,6 +2603,9 @@ static void ZoneMap_Destructor(void) {
     NaviMsg_CloseFiles();
     mn_display_reset();
     g_mn_3d.on = 0;
+#if defined(SRUSH_PS1) && defined(__mips__)
+    ps1_mn_keep(NULL);
+#endif
     mn_3d_free();
     mn_bg_free(w->bg);
     mn_res_free(w->icons);
@@ -2640,7 +2647,11 @@ static void ZoneMap_Compose(void) {
     g_mn_3d.engine = 0;
     mn_comp_reset(0);
     mn_comp_full(0);
+#if defined(SRUSH_PS1)
+    mn_navi_compose_ex(ZoneMapPause_IsClosed() ? 0 : 2);
+#else
     mn_navi_compose();
+#endif
 }
 
 static void ZoneMap_InitDisplay(void) {
@@ -2686,6 +2697,12 @@ static void ZoneMap_Start(s32 a, s32 b) {
     ZoneMap_InitCharModel(&w->cm, ZoneMap_IsBlaze());
     r = ZoneMap_CreateState(w, a, b);
     NaviM_Create();
+#if defined(SRUSH_PS1) && defined(__mips__)
+    /* the pause menu's files (REG-157) */
+    ps1_mn_keep(ZoneMapPause_LangFile());
+    ps1_mn_keep("act2/zmap/zmap_pause.bac");
+    ps1_mn_keep("bg2/zmap/zmap_pause_frame.bbg");
+#endif
     for (i = 0; i < 12; i++) {
         gPad.delay[i] = 0x14;
         gPad.interval[i] = 1;
@@ -2949,6 +2966,7 @@ static const char *const s_pause_lang[6] = { "act2/zmap/zmap_pause_jpn.bac", "ac
                                              "act2/zmap/zmap_pause_fra.bac", "act2/zmap/zmap_pause_deu.bac",
                                              "act2/zmap/zmap_pause_ita.bac", "act2/zmap/zmap_pause_spa.bac" };
 
+static const char *ZoneMapPause_LangFile(void) { return s_pause_lang[mn_lang()]; }
 static void ZoneMapPause_Create(BOOL flag) {
     MnTask *t;
     ZmPauseWork *w;
@@ -2965,7 +2983,7 @@ static void ZoneMapPause_Create(BOOL flag) {
     /* gZoneMapPauseFileTable[lang] */
     w->frame = mn_bg_load("bg2/zmap/zmap_pause_frame.bbg");
     w->res[0] = mn_res_load("act2/zmap/zmap_pause.bac");
-    w->res[1] = mn_res_load(s_pause_lang[mn_lang()]);
+    w->res[1] = mn_res_load(ZoneMapPause_LangFile());
     Background_Show(0, 2, w->frame);
     AnimatorSprite_Init(&w->spr[0], w->res[1], 0, 0x60, 0);
     AnimatorSprite_Init(&w->spr[1], w->res[1], 2, 0x60, 0);
