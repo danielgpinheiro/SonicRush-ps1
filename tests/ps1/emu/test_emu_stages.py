@@ -215,9 +215,13 @@ class Stages(Case):
 
     @reg(107, "the player does not move in a boss act until a button is pressed")
     def test_REG_107_held_direction(self):
-        r = self.ran(scenario("boss_held", "story=0,2,0 card=0 autopress=40", 4200, "1200:Left:1", watch="s_bossStarted"))
+        r = self.ran(scenario("boss_held", "story=0,2,0 card=0 autopress=40", 5400, "1200:Left:1", watch="s_bossStarted"))
         self.assertTrue(r.has("z13/son bound"))
-        xs = {v for f, v in r.at("g_srCoreX") if v}
+        x = [(f, v) for f, v in r.at("g_srCoreX") if v]
+        self.assertTrue(x, "the act does not start in this run")
+        # the first five seconds only: later the boss hits him, and that moves him without any button
+        xs = [v for f, v in x if f <= x[0][0] + 300]
+        self.assertGreaterEqual(len(xs), 5, "the run ends too soon after the act starts")
         self.assertGreater(max(xs) - min(xs), 20 << 8, "the player stands still")
 
     @reg(106, "a script plays although no button is pressed")

@@ -245,7 +245,11 @@ static void test_player_select(void) {
     CHECK(PlayerSelectMenu_VsState(1, &c2) == 0 && c2 == 1);   /* player 2 on Blaze */
     /* both players' screens: player 1 on engines 0 / 1, player 2 on 2 / 3 */
     CHECK(engine_quads(0) > 5 && engine_quads(1) > 0 && engine_quads(2) > 5 && engine_quads(3) > 0);
+#ifdef SRUSH_PS1
+    CHECK(g_mn_comp.nbr == 2 && g_mn_comp.n == 10);   /* the full-size layout has more areas (REG-028) */
+#else
     CHECK(g_mn_comp.nbr == 2 && g_mn_comp.n == 4);
+#endif
     /* player 2 scrolls to Sonic; both press A in the same frame: the guest is sent back
      * (IsSameChoiceAsPartner) and moves off the host's character */
     tap2(IN_RIGHT);
