@@ -27,16 +27,16 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | Memory: heap, arenas, overlay slot | 17 | 12 | 5 | 0 | 0 |
 | Video memory, texture edges, colours | 14 | 11 | 3 | 0 | 0 |
 | Drawing list, GPU and its DMA | 9 | 6 | 3 | 0 | 0 |
-| 2D stages, sprites, HUD and effects | 31 | 28 | 3 | 0 | 0 |
+| 2D stages, sprites, HUD and effects | 32 | 29 | 3 | 0 | 0 |
 | 3D models and animation | 37 | 33 | 4 | 0 | 0 |
 | CD and loading | 9 | 7 | 1 | 1 | 0 |
 | Audio | 15 | 14 | 1 | 0 | 0 |
 | Game flow and logic | 16 | 15 | 0 | 0 | 1 |
 | Speed | 8 | 2 | 1 | 5 | 0 |
 | Build, disc and test tools | 8 | 7 | 1 | 0 | 0 |
-| **All** | **164** | 135 | 22 | 6 | 1 |
+| **All** | **165** | 136 | 22 | 6 | 1 |
 
-How they are covered: 156 by a proven test (the open speed entries too: their tests hold the measured speed), 4 by an unproven one,
+How they are covered: 157 by a proven test (the open speed entries too: their tests hold the measured speed), 4 by an unproven one,
 2 only by hand (`docs/ps1/regression-manual.md`), 2 not at all (the reason is in the entry).
 
 ## Entries
@@ -225,6 +225,7 @@ How they are covered: 156 by a proven test (the open speed entries too: their te
 | REG-116 | Dead Line battles: players face left | Player created before the split line was known | `edf8e365` (`ps1/game/core.cpp`) | RV-82 | DS against host | fixed | high | L4: `test_REG_116_same_as_host`; proven |
 | REG-117 | Different results on Mac and MIPS: shifts, float rounding, an out-of-range read | Undefined shifts; truncated floats; a DS table read past its end | `f7e4bce3`, `2ff3494c` | p01 report; CC 12-22 | host | fixed | high | has the host suites (`tools/ps1/host_tests.sh`, `--san`, `twin_run.sh`) in `test-full`; unproven here |
 | REG-118 | Horizontal lines in the slides before the title | A picture cut on both sides was scaled the second time | `4d5b4db2` (`mn_titledemo.c`, `ovl2d.hh`) | RV-90; user 2026-12-22 (R3) | DS, PX | fixed | high | L3: `test_one_texel_a_pixel`; proven |
+| REG-165 | Lines over the big pictures: main menu, character select, Battle Play, time attack, options, endings, Special Stage intro and results | The DS's 256 x 192 is drawn at 5/4 (Battle Play's halves at 5/8): every fifth row and column was there twice, or three in eight were missing. REG-118 had cured only the slides, which are 1:1 | `ps1/render/ovl2d.hh` `emitTexturedQuad`: big scaled pictures are drawn twice, half a pixel apart, the second time half see-through; `ps1/render/sp_ps1.cpp` `quad` the same. `tools/ps1/pack_menus.py` `detail_area` says where a picture has fine detail (the second pass draws only there). Not for the staff roll's text, the small signs and the stages' title card and results (flat shapes) | user 2026-12-25 | DS | fixed | high | L3, L4: `test_REG_165_places`, `test_REG_165_no_lines`, `test_REG_165_staff_roll_speed`; proven |
 | REG-132 | Boss 7 without its one-shot effects (boost, fire, smoke); Water Palace's boss without its water spray | The hooks `fx3d` and `water_fx` are set by the Dreamcast's `main.c` and never by the PS1 layer | `ps1/render/ps1_spr.cpp` `ps1SprFx3dSpawn` / `ps1SprFx3dWater`, set in `ps1/game/core.cpp` | found while writing the tests, 2026-12-23 | code review | fixed | high | L1: `test_REG_132_boss_effect_hooks`; L3: `test_REG_132_effects_in_the_arena`; proven |
 | REG-138 | **Pause, Restart: the act runs again but the screen stays black** | The Dreamcast's `main.c` loads the stage again; the PS1's `core.cpp` only calls `ui_stage_restart()`, so the black cover of the pause menu is drawn for ever | `385c83ed` (`ps1/game/core.cpp`): the act is loaded again from its start, with the lives as they are | the emulator test, 2026-12-23, zones 1 and 3 | DS, debug and release | fixed | high | L4: `test_REG_138_restart`; proven |
 | REG-134 | Debug and test discs: the attract demos never start (`demotab.bin missing`) | The 2,048 bytes for the table do not fit the debug build's resident heap (1,524 B left). The release plays them | The memory shared by the boss runtime and the stage renderer (`ps1/overlay.ld`, 30 KB) | the emulator test, 2026-12-23 | DS, debug disc | fixed | high | L4: `test_REG_134_debug_demos`; proven |

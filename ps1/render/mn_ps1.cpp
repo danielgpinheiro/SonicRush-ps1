@@ -645,6 +645,7 @@ MnBgImg *bgFrom(uint8_t *hdr, uint32_t byteSz, bool whole, const char *name) {
             img->type = (uint16_t)(hdr[8] | (hdr[9] << 8));
             img->pofs = (uint16_t)(hdr[10] | (hdr[11] << 8));
             img->pslot = (uint16_t)(hdr[12] | (hdr[13] << 8));
+            img->detail = (uint16_t)(hdr[14] | (hdr[15] << 8));
             memcpy(img->pal, hdr + 16, 512);
         }
     }
@@ -1104,8 +1105,11 @@ void opsDraw() {
                 } else if (q->kind == MNQ_BG && q->bg) {
                     Ps1BgTex *t = ensureBgUploaded(const_cast<MnBgImg *>(q->bg), false);
                     if (t) {
+                        const int d = q->bg->detail, w = t->w, h = t->h;
+                        const SoftArea area = d ? SoftArea{(int16_t)((d & 15) * w >> 4), (int16_t)((d >> 8 & 15) * h >> 4), (int16_t)(((d >> 4 & 15) + 1) * w >> 4),
+                                                           (int16_t)(((d >> 12) + 1) * h >> 4)} : SoftArea{0, 0, 0, 0};
                         emitTexturedQuad(ot, sx0, sy0, sw, sh, o.u0, o.v0, o.u1, o.v1,
-                                         t->vx, t->vy, true, makeClut(t->cx, t->cy), q->argb);
+                                         t->vx, t->vy, true, makeClut(t->cx, t->cy), q->argb, 0x808080u, area);
                     }
                 } else if (q->kind == MNQ_SPRITE && q->res && q->page < q->res->n_pages) {
                     const Ps1ResTex *rt = static_cast<const Ps1ResTex *>(q->res->atlas);
@@ -1119,7 +1123,8 @@ void opsDraw() {
                             if (pi < rt->nPal) clut = rt->palAttr[pi];
                         }
                         emitTexturedQuad(ot, sx0, sy0, sw, sh, o.u0, o.v0, o.u1, o.v1,
-                                         rt->vx[q->page], rt->vy[q->page], is8, clut, q->argb);
+                                         rt->vx[q->page], rt->vy[q->page], is8, clut, q->argb, 0x808080u,
+                                         SoftArea{0, 0, (int16_t)(sw >= MNI(96) ? 32767 : 0), 32767}); /* the wide ones: the map has some 80 small ones */
                     }
                 }
             }
@@ -1458,7 +1463,7 @@ void mn_res_release_tex(MnRes *r) {
     r->atlas = nullptr;
 }
 
-int mn_project(const MnQuad *q, const MnRegion *r, MnOut *o) {
+__attribute__((optimize("O2"))) int mn_project(const MnQuad *q, const MnRegion *r, MnOut *o) {
     mn_num x0 = q->x, y0 = q->y, x1 = q->x + q->w, y1 = q->y + q->h;
     mn_num u0 = q->u0, v0 = q->v0, u1 = q->u1, v1 = q->v1;
     const mn_num qw = q->w ? q->w : MNI(1);

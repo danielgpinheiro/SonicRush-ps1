@@ -116,6 +116,7 @@ extern s16 g_mn_bright[MN_ENGINES];   /* data_0208926c (main) / data_02087d44 (s
 /* ------------------------------------------------------ BG images (.mnbg) */
 typedef struct MnBgImg {
     u16 w, h, type, pofs, pslot;
+    u16 detail;            /* PS1: the part with fine detail, 1/16 of the size: x0, x1 - 1, y0, y1 - 1, 4 bits each; 0 = none */
     u16 pal[256];          /* DS BGR555, the BG palette slot */
     u8 *idx;               /* w*h palette indices, 0 = transparent */
     u16 *argb;             /* expanded texture (tex_w*tex_h), rebuilt when the palette changes */

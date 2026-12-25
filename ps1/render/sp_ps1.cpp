@@ -305,6 +305,14 @@ void quad(int ot, int32_t x0, int32_t y0, int32_t x1, int32_t y1, const Sp3dSpri
           int abr, int clut = -1) {
     const int px0 = (x0 + 128) >> 8, px1 = (x1 + 128) >> 8, py0 = (y0 + 128) >> 8, py1 = (y1 + 128) >> 8;
     if (px1 <= 0 || px0 >= 320 || py1 <= 0 || py0 >= 240 || px1 <= px0 || py1 <= py0) return;
+    if (abr < 0 && (px1 - px0) * (py1 - py0) >= 2048 && (px1 - px0 != im.w || py1 - py0 != im.h)) { /* no lines: REG-165 */
+        const int32_t u = im.u << 8, v = (im.v & 255) << 8, uw = im.w << 8, vh = im.h << 8;
+        const bool fx = (flags & 0x80) != 0, fy = (flags & 0x100) != 0;
+        emitTexturedQuad(ot, x0, y0, x1 - x0, y1 - y0, fx ? u + uw : u, fy ? v + vh : v, fx ? u : u + uw, fy ? v : v + vh,
+                         (uint16_t)((im.tpage & 15) * 64), (uint16_t)((im.tpage & 16) << 4), (im.tpage & 0x80) != 0,
+                         clut >= 0 ? (uint32_t)clut : im.clut, 0xFFFFFFFFu, rgb);
+        return;
+    }
     unsigned u0 = im.u, u1 = im.u + im.w, v0 = im.v, v1 = im.v + im.h;
     if (u1 > 255) u1 = 255;
     if (v1 > 255) v1 = 255;

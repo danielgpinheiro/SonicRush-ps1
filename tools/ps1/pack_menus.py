@@ -137,6 +137,34 @@ def argb1555_to_pt8(raw: bytes, w: int, h: int) -> bytes:
     return struct.pack("<256H", *clut) + bytes(indices)
 
 
+def detail_area(px: bytes, w: int, h: int, pal: tuple[int, ...], threshold: int = 20, share: float = .006) -> int:
+    """The part of a picture with fine detail (a texel unlike both its neighbours), in sixteenths of its size: x0, x1 - 1,
+    y0, y1 - 1, four bits each; 0 = none. A scaled picture is drawn a second time there (REG-165, ps1/render/ovl2d.hh): the
+    flat backgrounds show no doubled or missing rows, and the GPU has no time to spare for them."""
+    rgb = [((c & 31) * 8, (c >> 5 & 31) * 8, (c >> 10 & 31) * 8) for c in pal]
+    rgb[0] = (-1000, -1000, -1000)
+    far = [bytes(max(abs(p - q) for p, q in zip(a, b)) > threshold for b in rgb) for a in rgb]
+    cells = [0] * 256
+    for y in range(h):
+        row, up, down = px[y * w:y * w + w], px[y * w - w:y * w] if y else None, px[y * w + w:y * w + 2 * w] if y + 1 < h else None
+        for x in range(w):
+            f = far[row[x]]
+            if (0 < x < w - 1 and f[row[x - 1]] and f[row[x + 1]]) or (up and down and f[up[x]] and f[down[x]]):
+                cells[(y * 16 // h) * 16 + x * 16 // w] += 1
+    on = [(i & 15, i >> 4) for i, n in enumerate(cells) if n * 256 > share * w * h]
+    if not on:
+        return 0
+    xs, ys = [x for x, _ in on], [y for _, y in on]
+    return min(xs) | max(xs) << 4 | min(ys) << 8 | max(ys) << 12 or 0x1010
+
+
+def with_detail(b: bytes) -> bytes:
+    w, h = struct.unpack_from("<HH", b, 4)
+    if w * h < 2048 or len(b) < 528 + w * h:
+        return b
+    return b[:14] + struct.pack("<H", detail_area(b[528:528 + w * h], w, h, struct.unpack_from("<256H", b, 16))) + b[16:]
+
+
 def navi_faces(name: str, b: bytes) -> list[tuple[str, bytes]]:
     """The navigator's faces on the zone map (NVFM, dreamcast/game/menus/mn_navi.c), 0.4 MB, too much to hold at once:
     the file keeps the pictures of the idle and the blink sequence, and the ones of each other sequence (2..8) go to
@@ -320,7 +348,8 @@ def build_mndata(out_path: Path) -> None:
 
     # All menu BGs (.mnbg)
     for p in sorted((mn_dir / "bg").glob("*.mnbg")):
-        entries.append((f"bg/{p.name}", p.read_bytes()))
+        b = p.read_bytes()  # the navigator's messages are drawn from navi_messages, once
+        entries.append((f"bg/{p.name}", b if p.name.startswith("navi_") else with_detail(b)))
 
     # Navi faces
     for fn in ("faces_t.bin", "faces_c.bin"):

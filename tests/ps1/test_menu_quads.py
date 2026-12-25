@@ -69,6 +69,50 @@ int main() {
 """
 
 
+SOFT = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+@SPAN@
+@SOFT@
+/* the texel each pixel shows, as the GPU steps, against the exact place in the picture: no hole, nothing from outside
+ * the picture, never more than about one texel off (one pixel where the picture is made smaller) */
+static void check(int s, int len, int a0, int a1, int base, int shift, bool second) {
+    QuadSpan o[15];
+    const int n = softQuadAxis(o, 15, s, len, a0, a1, base, shift, second);
+    int p = (s + 128) >> 8;
+    const double r = (double)(a1 - a0) / len, m = r < 0 ? -r : r, c = second ? (m < 1 ? -r / 2 : r / 2) : 0;
+    const int lo = base + (((a1 < a0 ? a1 : a0) + 128) >> 8), hi = base + (((a1 < a0 ? a0 : a1) + 128) >> 8) - 1;
+    for (int i = 0; i < n; i++) {
+        if (o[i].p0 != p) printf("a hole: s %d len %d a %d..%d base %d\n", s, len, a0, a1, base), exit(1);
+        for (; p < o[i].p1; p++) {
+            const int k = p - o[i].p0, w = o[i].p1 - o[i].p0;
+            const double t = (o[i].page << shift) + o[i].t0 + .5 + (double)(o[i].t1 - o[i].t0) * k / w;
+            const double want = base + a0 / 256. + (a1 < a0 ? -1 : 0) + c + (p - s / 256.) * r + .5;
+            double e = want < lo ? t - lo - .5 : want > hi + 1 ? t - hi - .5 : t - want;
+            if (e < 0) e = -e;
+            if ((int)t < lo || (int)t > hi || e > (hi - lo < 16 ? 1.3 : 1.125) * (m > 1 ? m : 1))
+                printf("s %d len %d a %d..%d base %d second %d: pixel %d shows %.2f, not %.2f (%d..%d)\n", s, len, a0, a1, base, second, p, t, want, lo, hi), exit(1);
+        }
+    }
+    if (p != (s + len + 128) >> 8) printf("short: s %d len %d a %d..%d\n", s, len, a0, a1), exit(1);
+}
+int main() {
+    const int num[] = {5, 5, 3, 1}, den[] = {4, 8, 4, 2}; /* the screen, Battle Play's halves, the face, the dial */
+    for (int q = 0; q < 4; q++)
+        for (int k = 0; k < 8; k++)
+            for (int base = 0; base < 256; base += 37)
+                for (int a = 0; a < 200; a += 29)
+                    for (int w = 8; w <= 256; w += 24)
+                        for (int s = 0; s < 1280; s += 192) {
+                            const int len = w * 256 * num[q] / den[q], a0 = a * 256, a1 = (a + w) * 256;
+                            check(s, len, k & 1 ? a1 : a0, k & 1 ? a0 : a1, base, k & 2 ? 8 : 7, (k & 4) != 0);
+                        }
+    puts("ok");
+}
+"""
+
+
 class MenuQuads(unittest.TestCase):
     @reg(118, "horizontal lines in the slides before the title")
     def test_one_texel_a_pixel(self):
@@ -81,6 +125,16 @@ class MenuQuads(unittest.TestCase):
             subprocess.run(["clang++", "-std=c++20", "-fsanitize=undefined", "-o", f"{d}/t", str(c)], check=True)
             r = subprocess.run([f"{d}/t"], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    @reg(165, "lines over the big pictures of the menus")
+    def test_REG_165_places(self):
+        span = re.search(r"struct QuadSpan .*", (ROOT / "ps1/render/ovl2d.hh").read_text()).group(0)
+        src = SOFT.replace("@SPAN@", span).replace("@SOFT@", body("ps1/render/ovl2d.hh", "int softQuadAxis("))
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "s.cpp").write_text(src)
+            subprocess.run(["c++", "-std=c++20", "-O1", "-w", "-o", d + "/s", d + "/s.cpp"], check=True)
+            out = subprocess.run([d + "/s"], capture_output=True, text=True).stdout
+        self.assertEqual(out, "ok\n")
 
 
 if __name__ == "__main__":

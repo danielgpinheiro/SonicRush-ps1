@@ -459,6 +459,29 @@ class Menus(Case):
         slow = [(s, p["fps"]) for s, p in ((p["t"], p) for p in r.perf) if p["scene"] and p["fps"] < 58 and s in self.steady(r)]
         self.assertEqual(slow, [], "(second, pictures a second)")
 
+    def twins(self, p, box):
+        """how many columns and rows of the box are the same as the next one (4 of 100 pixels may differ)"""
+        im = p.crop(box)
+        (w, h), px = im.size, im.load()
+        col = [sum(px[x, y] != px[x + 1, y] for y in range(h)) for x in range(w - 1)]
+        row = [sum(px[x, y] != px[x, y + 1] for x in range(w)) for y in range(h - 1)]
+        return sum(v * 25 < h for v in col), sum(v * 25 < w for v in row)
+
+    @reg(165, "lines over the big pictures of the menus and the endings: every fifth row and column is there twice")
+    def test_REG_165_no_lines(self):
+        r = self.ran(map_menus())
+        for what, frame, box in (("main menu", 2400, (20, 50, 120, 170)), ("Blaze", 3300, (30, 30, 190, 150)), ("Extra", 3600, (30, 30, 130, 150))):
+            self.assertEqual(self.twins(self.on_screen(r, frame), box), (0, 0), f"{what}: columns and rows that are there twice")
+        r = self.ran(scenario("ending_pictures", "cutscene=6,0,0 card=0", 3000, tap(700, "L2") + tap(700, "R2"), every=50))
+        self.assertEqual(self.twins(self.on_screen(r, 2850), (100, 50, 210, 170)), (0, 0), "ending: columns and rows that are there twice")
+
+    @reg(165, "the staff roll at 36 pictures a second, its three screens of text drawn twice")
+    def test_REG_165_staff_roll_speed(self):
+        r = self.ran(scenario("ending_roll", "cutscene=8,0,0 card=0", 3900))
+        self.assertTrue(r.has("cs: staffroll credit 1"), "no staff roll, update this test")
+        slow = [(p["t"], p["fps"]) for p in r.perf if p["t"] > 32 and p["fps"] < 55]
+        self.assertEqual(slow, [], "(second, pictures a second)")
+
     @known_failure(164, "Battle Play's character select, with two figures, below 60 pictures a second")
     def test_REG_164_two_figures(self):
         keys = tap(1500, "L2") + tap(1500, "R2") + tap(1850, "Start") + tap(2250, "Down") + tap(2550, "Cross") + tap(2950, "Cross")

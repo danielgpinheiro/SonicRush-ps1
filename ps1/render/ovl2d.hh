@@ -60,7 +60,7 @@ void vramUploadSync(const uint16_t *src, int x, int y, int w, int h) {
     psyqo::Hardware::GPU::Ctrl = 0x04000001u; /* Restore FIFO polling mode */
 }
 
-inline uint32_t packXY(int x, int y) {
+inline __attribute__((always_inline)) uint32_t packXY(int x, int y) {
     if (x < -1024) x = -1024; else if (x > 1023) x = 1023;
     if (y < -1024) y = -1024; else if (y > 1023) y = 1023;
     return ((uint32_t)(uint16_t)(int16_t)x) | ((uint32_t)(uint16_t)(int16_t)y << 16);
@@ -165,32 +165,155 @@ int splitQuadAxis(QuadSpan *out, int max, int32_t s, int32_t len, int32_t a0, in
     return n;
 }
 
+/* One axis of a picture that is not drawn pixel for pixel (the DS's 256x192 over the whole screen is 5/4), for one of its
+ * two passes (REG-165). The GPU shows texel floor(U(p) + 1/2) at pixel p, U the texel position between two vertices whose
+ * texels are whole numbers: a vertex goes where U is closest to a whole one, and what is left before the first one and
+ * after the last one of a page are pieces of their own. The second pass looks half a pixel beside the first. */
+__attribute__((optimize("O2"))) int softQuadAxis(QuadSpan *out, int max, int32_t s, int32_t len, int32_t a0, int32_t a1, int base, int shift, bool second,
+                                                       int from = 0, int to = 32767) {
+    int p0 = (s + 128) >> 8, p1 = (s + len + 128) >> 8;
+    const bool flip = a1 < a0;
+    /* everything Q16 in 32 bits: up to 512 texels, 320 pixels */
+    const int32_t span = flip ? a0 - a1 : a1 - a0, q13 = (span << 13) / len;
+    const int32_t step = (q13 << 3) + (((span << 13) - q13 * len) << 3) / len, r = flip ? -step : step; /* texels a pixel */
+    const int32_t half = (step < 65536) != flip ? -(step >> 1) : step >> 1;
+    /* the texel shown at pixel p is (u0 + p * r) >> 16 */
+    const int32_t u0 = ((a0 - (flip ? 256 : 0) + (base << 8) + 128) << 8) + (second ? half : 0) - (s >> 8) * r - (((s & 255) * r) >> 8);
+    const int lo = base + (((flip ? a1 : a0) + 128) >> 8), hi = base + (((flip ? a0 : a1) + 128) >> 8) - 1;
+    if (!flip) { /* only what shows the texels from..to of the picture */
+        const int32_t a = ((from + base) << 16) - (u0 + p0 * r), b = to < 32767 ? ((to + base) << 16) - (u0 + p0 * r) : 0;
+        if (to < 32767 && p0 + b / step + 1 < p1) p1 = p0 + (b > 0 ? b / step + 1 : 0);
+        if (a > 0) p0 += a / step;
+    }
+    int n = 0;
+    for (int p = p0; p < p1 && n + 3 <= max;) {
+        const int32_t up = u0 + p * r;
+        int t = up >> 16;
+        if (t > hi) t = hi;
+        if (t < lo) t = lo;
+        const int page = t >> shift, org = page << shift;
+        /* the first pixel of the next page */
+        int e = p1;
+        if (flip ? org > lo : org + (1 << shift) <= hi) {
+            const int32_t left = flip ? up - (org << 16) : ((org + (1 << shift)) << 16) - 1 - up;
+            const int k = p + left / step + 1;
+            if (k < e) e = k;
+            if (e <= p) e = p + 1;
+        }
+        const int32_t o16 = org << 16;
+        int cut[4] = {p, p, e, e}, off = 99999;
+        int32_t u = up - o16;
+        for (int q = p; q < p + 5 && q < e; q++, u += r) {
+            const int32_t d = (u & 65535) - 32768, m = d < 0 ? -d : d;
+            if (m + 256 < off && (uint32_t)u < 256u << 16) cut[1] = q, off = m;
+        }
+        off = 99999;
+        u = u0 + e * r - o16;
+        for (int q = e; q > e - 5 && q > p; q--, u -= r) {
+            const int32_t d = (u & 65535) - 32768, m = d < 0 ? -d : d;
+            if (m + 256 < off && (uint32_t)u < 256u << 16) cut[2] = q, off = m;
+        }
+        if (cut[2] - cut[1] < 5) cut[1] = p, cut[2] = e;
+        for (int k = 0; k < 3; k++) {
+            const int w = cut[k + 1] - cut[k];
+            if (w <= 0) continue;
+            int a = (u0 + cut[k] * r) >> 16, b = (u0 + cut[k + 1] * r) >> 16;
+            if (a > hi) a = hi;
+            if (a < lo) a = lo;
+            /* the last pixel stays inside the picture, the corner inside the page register's 256 texels */
+            if (w == 1) b = a;
+            else if (!flip && b > hi) b = hi + (2 * (hi + 1 - a) > w ? 1 : 0);
+            else if (flip && b < lo) b = lo - (2 * (a - lo + 1) >= w ? 1 : 0);
+            a -= org;
+            b -= org;
+            if (b < 0) b = 0;
+            if (b > 255) b = 255;
+            out[n++] = {(int16_t)cut[k], (int16_t)cut[k + 1], (uint8_t)a, (uint8_t)b, (uint8_t)page};
+        }
+        p = e;
+    }
+    return n;
+}
+
+/* the same, kept: most of these pictures stand still. The entry of the axis is never the one of the other axis */
+struct SoftAxis { int32_t key[6]; int32_t n; QuadSpan q[10]; };
+SoftAxis s_softAxis[2][8];
+__attribute__((optimize("O2"))) const SoftAxis &softAxis(int axis, int32_t s, int32_t len, int32_t a0, int32_t a1, int base, int shift, bool second,
+                                                           int from, int to) {
+    const int32_t key = base << 5 | shift << 1 | (second ? 1 : 0);
+    const uint32_t h = (uint32_t)(s >> 8) * 3u + (uint32_t)(a0 >> 8) + (uint32_t)(len >> 10) + (uint32_t)(base >> 3) * 2u;
+    SoftAxis &c = s_softAxis[axis][((h * 2u) & 6u) | (second ? 1u : 0u)];
+    if (c.key[0] != s || c.key[1] != len || c.key[2] != a0 || c.key[3] != a1 || c.key[4] != key || c.key[5] != (from << 16 | to)) {
+        c.n = softQuadAxis(c.q, 10, s, len, a0, a1, base, shift, second, from, to);
+        c.key[5] = from << 16 | to;
+        c.key[0] = s; c.key[1] = len; c.key[2] = a0; c.key[3] = a1; c.key[4] = key;
+    }
+    return c;
+}
+
+/* the texels of a picture that have fine detail: the second pass draws nothing else (tools/ps1/pack_menus.py, detail_area) */
+struct SoftArea { int16_t x0, y0, x1, y1; };
+
 /* A textured quad over any texels (u0..u1, v0..v1, Q8) of a VRAM rectangle at (vx, vy), cut at the texture pages
  * (128 columns for 8bpp, 256 for 4bpp; 256 rows). */
-void emitTexturedQuad(int ot, int32_t sx0, int32_t sy0, int32_t sw, int32_t sh,
+__attribute__((optimize("O2"))) void emitTexturedQuad(int ot, int32_t sx0, int32_t sy0, int32_t sw, int32_t sh,
                       int32_t u0q, int32_t v0q, int32_t u1q, int32_t v1q,
                       uint16_t vx, uint16_t vy, bool is8bpp, uint32_t clutAttr, uint32_t argb,
-                      uint32_t rgb = 0x808080u) { /* rgb: the GPU's texture colour (0x80 = 1.0 a channel) */
+                      uint32_t rgb = 0x808080u, const SoftArea &area = {0, 0, 32767, 32767}) { /* rgb: the GPU's texture colour (0x80 = 1.0 a channel) */
     if (sw <= 0 || sh <= 0) return;
     const uint32_t a = (argb >> 24) & 0xFFu;
     if (a == 0) return;
-    const uint32_t cmd = (a < 248u ? 0x2E000000u : 0x2C000000u) | (rgb & 0xFFFFFFu);
-    QuadSpan us[8], vs[4];
-    const int nv = splitQuadAxis(vs, 4, sy0, sh, v0q, v1q, vy, 8);
-    const int nu = nv ? splitQuadAxis(us, 8, sx0, sw, u0q, u1q, (vx & 63) * (is8bpp ? 2 : 4), is8bpp ? 7 : 8) : 0;
-    for (int j = 0; j < nv; j++) {
-        const QuadSpan &v = vs[j];
-        const uint32_t v0 = (uint32_t)v.t0 << 8, v1 = (uint32_t)v.t1 << 8;
-        for (int i = 0; i < nu; i++) {
-            const QuadSpan &u = us[i];
-            const uint32_t tpage = makeTPage((vx & ~63) + u.page * 64, v.page << 8, is8bpp ? 1 : 0, 0);
+    const bool semi = a < 248u;
+    const int32_t us0 = u1q > u0q ? u1q - u0q : u0q - u1q, vs0 = v1q > v0q ? v1q - v0q : v0q - v1q;
+    const int32_t dx = us0 - sw, dy = vs0 - sh;
+    /* not pixel for pixel: twice, half a pixel apart, the second time half see-through over the first. Once, a row and a
+     * column in five are there twice at 5/4, three in eight are missing at 5/8: lines all over a big picture (REG-165) */
+    const bool soft = (dx > 128 || dx < -128 || dy > 128 || dy < -128) && (sw >> 8) * (sh >> 8) >= 2048 && area.x1 > area.x0;
+    const int uBase = (vx & 63) * (is8bpp ? 2 : 4), uShift = is8bpp ? 7 : 8;
+    if (!soft && u1q > u0q && v1q > v0q) { /* inside one page, as nearly every small part: no cutting */
+        const int ua = uBase + ((u0q + 128) >> 8), ub = uBase + ((u1q + 128) >> 8), va = vy + ((v0q + 128) >> 8), vb = vy + ((v1q + 128) >> 8);
+        const int pu = ua >> uShift, org = pu << uShift, pv = va >> 8;
+        if (((ub - 1) >> uShift) == pu && ub - org < 256 && ub > ua && ((vb - 1) >> 8) == pv && (vb & 255) != 0 && vb > va) {
+            const int x0 = (sx0 + 128) >> 8, x1 = (sx0 + sw + 128) >> 8, y0 = (sy0 + 128) >> 8, y1 = (sy0 + sh + 128) >> 8;
+            if (x1 <= x0 || y1 <= y0) return;
             uint32_t *p = sr::chainPrim(9, ot);
             if (!p) return;
-            p[0] = cmd;
-            p[1] = packXY(u.p0, v.p0); p[2] = (clutAttr << 16) | v0 | u.t0;
-            p[3] = packXY(u.p1, v.p0); p[4] = (tpage << 16) | v0 | u.t1;
-            p[5] = packXY(u.p0, v.p1); p[6] = v1 | u.t0;
-            p[7] = packXY(u.p1, v.p1); p[8] = v1 | u.t1;
+            const uint32_t v0 = (uint32_t)(va & 255) << 8, v1 = (uint32_t)(vb & 255) << 8, t0 = (uint32_t)(ua - org), t1 = (uint32_t)(ub - org);
+            p[0] = (semi ? 0x2E000000u : 0x2C000000u) | (rgb & 0xFFFFFFu);
+            p[1] = packXY(x0, y0); p[2] = (clutAttr << 16) | v0 | t0;
+            p[3] = packXY(x1, y0); p[4] = (makeTPage((vx & ~63) + pu * 64, pv << 8, is8bpp ? 1 : 0, 0) << 16) | v0 | t1;
+            p[5] = packXY(x0, y1); p[6] = v1 | t0;
+            p[7] = packXY(x1, y1); p[8] = v1 | t1;
+            return;
+        }
+    }
+    for (int pass = soft && !semi ? 1 : 0; pass >= 0; pass--) { /* a bucket draws its last primitive first */
+        const uint32_t cmd = (semi || pass ? 0x2E000000u : 0x2C000000u) | (rgb & 0xFFFFFFu);
+        QuadSpan usBuf[8], vsBuf[4];
+        const QuadSpan *us = usBuf, *vs = vsBuf;
+        int nu = 0, nv;
+        if (soft) {
+            const SoftAxis &cv = softAxis(0, sy0, sh, v0q, v1q, vy, 8, pass != 0, pass ? area.y0 : 0, pass ? area.y1 : 32767), &cu = softAxis(1, sx0, sw, u0q, u1q, uBase, uShift, pass != 0, pass ? area.x0 : 0, pass ? area.x1 : 32767);
+            vs = cv.q; nv = cv.n;
+            us = cu.q; nu = cu.n;
+        } else {
+            nv = splitQuadAxis(vsBuf, 4, sy0, sh, v0q, v1q, vy, 8);
+            if (nv) nu = splitQuadAxis(usBuf, 8, sx0, sw, u0q, u1q, uBase, uShift);
+        }
+        for (int j = 0; j < nv; j++) {
+            const QuadSpan &v = vs[j];
+            const uint32_t v0 = (uint32_t)v.t0 << 8, v1 = (uint32_t)v.t1 << 8;
+            for (int i = 0; i < nu; i++) {
+                const QuadSpan &u = us[i];
+                const uint32_t tpage = makeTPage((vx & ~63) + u.page * 64, v.page << 8, is8bpp ? 1 : 0, 0);
+                uint32_t *p = sr::chainPrim(9, ot);
+                if (!p) return;
+                p[0] = cmd;
+                p[1] = packXY(u.p0, v.p0); p[2] = (clutAttr << 16) | v0 | u.t0;
+                p[3] = packXY(u.p1, v.p0); p[4] = (tpage << 16) | v0 | u.t1;
+                p[5] = packXY(u.p0, v.p1); p[6] = v1 | u.t0;
+                p[7] = packXY(u.p1, v.p1); p[8] = v1 | u.t1;
+            }
         }
     }
 }

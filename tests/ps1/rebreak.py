@@ -297,6 +297,9 @@ BREAKS = [
     E("REG_054_face", "the kept files split the heap", ("ps1/render/mn_ps1.cpp", "mnHeapAllocHigh(n << 11)", "mnHeapAlloc(n << 11)"), tier="emu"),
     E("REG_162_one", "each file is read by itself", ("ps1/render/mn_ps1.cpp", "if (n < kAheadSecs && sec - s_mnNext < 64u) {", "if (false) {"), ("tools/ps1/pack_menus.py", "for key in load_order([k for k, _d in entries]):", "for key in [k for _h, k, _d in hashed]:"), tier="emu"),
     E("REG_163_speed", "every quad is looked at for every list", ("dreamcast/game/menus/mn_core.c", "for (i = first[e][p][o]; i >= 0; i = next[i])", "for (i = MN_MAX_QUADS - 1; i >= 0; i--)\n                        if (i < s_nquads && s_quads[i].engine == e && s_quads[i].prio == p && s_quads[i].oam == o)"), tier="emu"),
+    E("REG_165_places", "the second pass is not cut where the texel is whole", ("ps1/render/ovl2d.hh", "cut[4] = {p, p, e, e}, off = 99999;", "cut[4] = {p, p, e, e}, off = 0;"), ("ps1/render/ovl2d.hh", "        off = 99999;\n        u = u0 + e * r - o16;", "        off = 0;\n        u = u0 + e * r - o16;")),
+    E("REG_165_no_lines", "big pictures drawn once", ("ps1/render/ovl2d.hh", ">= 2048 && area.x1 > area.x0;", ">= 2048 && area.x1 > area.x0 && false;"), tier="emu"),
+    E("REG_165_staff_roll_speed", "the staff roll's text drawn twice", ("ps1/render/cs_ps1.cpp", "once ? 0 : 32767", "once ? 32767 : 32767"), tier="emu"),
     E("REG_144_overlay_parts", "the linker merges the strings", ("ps1/build.mk", "$(ZONES_OVL_OBJS): CPPFLAGS += -fno-merge-constants\n", ""), tier="build", build=["playmenu", "playmenudbg"]),
     E("REG_145_objects", "the places in the texture are not written", data=(PACKS + "Z3GMK.PAK", every(b"MVTX", 12, 8, bytes(2)))),
 ]

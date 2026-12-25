@@ -737,6 +737,7 @@ void NaviMsg_Create(void) {
         w->face.idx = (u8 *)calloc((size_t)w->face.w * w->face.h, 1);
     w->face.dirty = 1;
     snprintf(w->face.name, sizeof(w->face.name), "navi_face");
+    w->face.detail = 0xf0f0;
     w->face_req = w->face_shown = -1;
     Background_Show(1, 1, &w->face);
     Background_SetPriority(1, 1, 2);

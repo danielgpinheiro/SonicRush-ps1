@@ -367,14 +367,15 @@ void emitPolySlice(int ot, const int32_t poly[4][4], int32_t uMinQ, int32_t uMax
 }
 
 /* one textured CsQuad on a VRAM texture (Q4 640x480 in, PS1 320x240 out) */
-void drawTexQuad(int ot, const CsQuad *q, uint16_t vx, uint16_t vy, bool is8, uint32_t clut, int texW) {
+void drawTexQuad(int ot, const CsQuad *q, uint16_t vx, uint16_t vy, bool is8, uint32_t clut, int texW,
+                 bool once = false) {
     const bool axis = q->x[0] == q->x[2] && q->x[1] == q->x[3] && q->y[0] == q->y[1] && q->y[2] == q->y[3] &&
                       q->u[0] == q->u[2] && q->u[1] == q->u[3] && q->v[0] == q->v[1] && q->v[2] == q->v[3];
     if (axis) {
         /* Q4 640x480 -> Q8 320x240: x * 16 / 2; texels Q4 -> Q8: * 16 */
         emitTexturedQuad(ot, q->x[0] << 3, q->y[0] << 3, (q->x[1] - q->x[0]) << 3, (q->y[2] - q->y[0]) << 3,
                          q->u[0] << 4, q->v[0] << 4, q->u[1] << 4, q->v[2] << 4, vx, vy, is8, clut, q->argb,
-                         texColour(q->argb));
+                         texColour(q->argb), SoftArea{0, 0, (int16_t)(once ? 0 : 32767), 32767});
         return;
     }
     static const int order[4] = {0, 1, 3, 2}; /* TL TR BR BL */
@@ -742,7 +743,8 @@ void csDraw() {
                         c->res->pages[c->page].w);
         } else if (c->tex && c->tex->pvr) {
             const TexVram *v = static_cast<const TexVram *>(c->tex->pvr);
-            drawTexQuad(ot, c, v->vx, v->vy, !v->bpp4, makeClut(v->cx, v->cy), c->tex->w);
+            drawTexQuad(ot, c, v->vx, v->vy, !v->bpp4, makeClut(v->cx, v->cy), c->tex->w,
+                        v->bpp4); /* the staff roll's three screens of moving text: twice is 36 pictures a second, not 60 */
         }
     }
     /* the 3D scene (cs3d_ps1.cpp, boss runtime: OT 120..990), between the backdrop and the 2D in the OT; emitted after
