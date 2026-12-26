@@ -293,11 +293,13 @@ static void bg_zone3_lines(void) {
     u8 n, i;
     x = (u16)(s_ax >> 8);
     y = (u16)(s_ay >> 8);
-    for (i = 0; i < s_n0; i++) {
+    for (i = 0; i < s_n0 && i < 24; i++) {
         s32 c = (s32)(i << 16) / 24;
         s_lines[i].x = (u16)(x + (SIN((u16)((u32)(t << 16) / 96 - c)) >> 11));
         s_lines[i].y = (u16)(y + (SIN((u16)((u32)(t << 16) / 144 - c)) >> 12));
     }
+    for (; i < s_n0; i++)   /* after 24 rows the angles have gone round once */
+        s_lines[i] = s_lines[i - 24];
     x = (u16)(s_bx >> 8);
     y = (u16)(s_by >> 8);
     for (; i < s_n1; i++) {
