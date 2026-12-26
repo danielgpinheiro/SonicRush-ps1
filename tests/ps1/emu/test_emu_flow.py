@@ -60,6 +60,13 @@ class Story(Case):
                        r"menus: ready! .*scene=ZoneMap")
         self.assertIsNone(lost, "boss, map, an act chosen on it, the map again: this did not come")
 
+    @reg(168, "the final boss crashes with Blaze: no memory left after her story scene")
+    def test_REG_168_final_boss_blaze(self):
+        r = self.ran(scenario("final_blaze", "story=7,2,1 card=0 autopress=40", 5400))
+        self.assertTrue(r.has("zf3/blz bound"), "the fight does not start in this run")
+        self.assertEqual(r.find(r"SRUSH .*no room.*"), [])
+        self.assertEqual(r.word("g_srHeapSpillFails"), 0, "a request for memory was refused")
+
     @reg(138, "Pause, Restart: the act runs but the screen stays black")
     def test_REG_138_restart(self):
         r = self.ran(scenario("restart", "story=0,0,0 card=0", 3600, tap(2000, "Start") + tap(2100, "Down") + tap(2200, "Cross"),

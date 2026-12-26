@@ -90,6 +90,15 @@ class BossColours(unittest.TestCase):
             self.assertEqual(other, pairs, f"{name}: Blaze's fight has Sonic's colours")
 
 
+class BossRoom(unittest.TestCase):
+    @reg(168, "the final boss's pack leaves no room for the rest of the fight (Blaze: a crash)")
+    def test_REG_168_pack_room(self):
+        b = release("iso/BF.PAK").read_bytes()
+        stays = min(struct.unpack_from("<I", b, 36 + 16 * i)[0] for i in range(struct.unpack_from("<H", b, 6)[0])
+                    if b[32 + 16 * i:36 + 16 * i] in (b"MTPG", b"MTPL"))  # what comes after goes to video memory
+        self.assertLessEqual(stays, 324 * 1024, "bytes in memory during the fight; at 332 KiB there is no room for a sound bank")
+
+
 class VideoMemory(unittest.TestCase):
     """REG-015: one table of every rectangle a scene keeps in video memory, from the constants in the sources"""
 

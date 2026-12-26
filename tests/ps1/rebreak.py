@@ -35,6 +35,17 @@ def poke(tag, at, new):
     return f
 
 
+def bigger(n):
+    """the part that stays in memory is n bytes longer"""
+    def f(b):
+        b = bytearray(b)
+        for tag in (b"MTPG", b"MTPL"):
+            at, off, _n = section(b, tag)
+            struct.pack_into("<I", b, at + 4, off + n)
+        return bytes(b)
+    return f
+
+
 def every(tag, size, at, new):
     """the same bytes in each entry of a table"""
     def f(b):
@@ -275,6 +286,7 @@ BREAKS = [
     E("REG_137_zone_map_freeze", "the face is expanded without its memory", ("dreamcast/game/menus/mn_navi.c", "if (!ps1_mn_file_fits(p, 64u * 1024u)) {", "if (0) {"), ("dreamcast/game/menus/mn_navi.c", "if (s_faces.blob && !(w->face.idx = (u8 *)calloc((size_t)s_faces.w * s_faces.h, 1))) {", "if (0) {"), ("dreamcast/game/menus/mn_navi.c", "!s_faces.blob || !w->face.idx || f < 0", "!s_faces.blob || f < 0"), tier="emu"),
     E("REG_138_restart", "Restart does not load the act", (CORE, "                restartStage();\n                return;\n", "                ui_stage_restart();\n"), tier="emu"),
     E("REG_139_blaze_layers", "Blaze's own channel is the base", ("ps1/audio/audio_ps1.cpp", "s_baseChannel = pair ? 0u : (uint8_t)channel;", "s_baseChannel = (uint8_t)channel;"), ("ps1/audio/audio_ps1.cpp", "vol1 > vol0 ? 1 : pair ? (channel & 1) : 0;", "vol1 > vol0 ? 1 : 0;"), ("ps1/audio/audio_ps1.cpp", "    if (pair && channel != s_activeLayer) PS1XaSetChannel((uint8_t)s_activeLayer);\n", ""), ("ps1/audio/audio_ps1.cpp", "t1 == t0 ? s_activeLayer : t1 > t0 ? 1 : 0;", "t1 > t0 ? 1 : 0;"), tier="emu"),
+    E("REG_168_pack_room", "a pack 8 KiB bigger", data=(PACKS + "BF.PAK", bigger(8192))),
     E("REG_141_blaze", "Blaze's files name Sonic's colours", data=(PACKS + "B2.PAK", sonic_colours)),
     E("REG_056_afterimage", "the second image is drawn where it does not fit", (PM1, "        if (chainRoom() >= m.to - m.from + keep) {", "        if (true) {")),
     E("REG_056_afterimage", "the second image is not drawn", (PM1, "    if (dcp_model_afterimage(p, &ax, &ay, &az))", "    if (0)")),

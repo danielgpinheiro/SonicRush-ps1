@@ -464,8 +464,9 @@ def _coalesce_limbs(raw_limbs, raw_verts, raw_faces, shift: int = 0, moving=()):
     return m_limbs, m_verts, m_faces
 
 
-# their arenas are mostly in sight at once: more limbs cost 3 lines a picture there and save none (P19)
-WHOLE_ARENA = ("z63", "z73")
+# z63, z73: their arenas are mostly in sight at once: more limbs cost 3 lines a picture there and save none (P19).
+# zf3: 8 KB more left no room for the boss's banks after Blaze's story scene (REG-168)
+WHOLE_ARENA = ("z63", "z73", "zf3")
 
 BOSS_STAGE_IDS = {
     "z13": 2, "z23": 5, "z33": 8, "z43": 11,
