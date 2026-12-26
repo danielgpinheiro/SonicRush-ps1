@@ -6,8 +6,8 @@
 The debug build keeps a record of the last 64 pictures (g_srFrameLog, ps1/demo.cpp); the emulator copies it once a second,
 so every picture of a scene is counted. Lines are 63.56 us: 263 in a vertical blank. Scenes run with the interpreter, which
 counts the instruction cache's misses (--fast: the recompiler, which does not: too good). One row a scene: pictures a
-second and the worst second; lines a picture, middle / 95 % / worst; pictures that came late; the GPU's rest; the parts of
-the middle picture.
+second and the worst second, without the loads between (their number is `waits` in the JSON); lines a picture, middle / 95 % /
+worst; pictures that came late; the GPU's rest; the parts of the middle picture.
 
 --same compares two builds: a late picture moves the inputs, so the same scene plays another run in a faster build. Here
 the CPU runs 4 times as fast, no picture is late, every build plays the same run, and the row is the mean lines a picture
@@ -29,6 +29,8 @@ sys.path.insert(0, str(ROOT / "tests/ps1"))
 REC = struct.Struct("<16H")
 FIELDS = "frame late build tick draw d0 d1 d2 d3 d4 tail words prims vsyncs kind ticks".split()
 SETTINGS = "CPU/ExecutionMode=Interpreter"
+LOAD = 20       # vertical blanks: from here on a load behind a black screen (a restart takes 37 to 56), counted as a wait. The
+                # slowest picture of play takes 4
 
 
 def scenes():
@@ -84,7 +86,7 @@ def row(r, kind, want):
     if len(recs) < 60:
         return None
     b = sorted(d["build"] for d in recs)
-    v = [d["vsyncs"] for d in recs if d["vsyncs"] < 60]
+    v = [d["vsyncs"] for d in recs if d["vsyncs"] < LOAD]
     # pictures in each second of 60 vertical blanks
     secs, n, t = [], 0, 0
     for x in v:
@@ -94,7 +96,7 @@ def row(r, kind, want):
             n = t = 0
     pct = lambda p: b[min(len(b) - 1, int(len(b) * p))]
     mid = {k: round(statistics.mean(d[k] for d in recs)) for k in ("tick", "d0", "d1", "d2", "d3", "d4", "words")}
-    return {"pictures": len(recs), "fps": round(60 * len(recs) / sum(v), 1), "worst_second": round(min(secs), 1),
+    return {"pictures": len(recs), "waits": len(recs) - len(v), "fps": round(60 * len(v) / sum(v), 1), "worst_second": round(min(secs), 1),
             "p50": pct(.5), "p95": pct(.95), "p99": pct(.99), "max": b[-1], "late": sum(x > want for x in v),
             "tail": max(d["tail"] for d in recs), **mid}
 
