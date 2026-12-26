@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Name the functions in a sampling profile (SRDEBUG prof=1, ps1/prof.cpp).
 
-usage: prof.py RUN_LOG ELF [rows [overlay section, .zonesovl by default]]
+usage: prof.py RUN_LOG ELF [rows [overlay sections with commas, .zonesovl by default]]
 A 64-byte step that holds several functions is shared by the bytes each has in it.
 """
 import collections
@@ -25,7 +25,7 @@ def main():
         m = re.match(r"([0-9a-f]{8}) .{5} F (\S+)\s+([0-9a-f]{8}) (?:\.hidden )?(.+)", line) or \
             re.match(r"([0-9a-f]{8}) .{7} (\S*text\S*|\.\w+ovl)\s+([0-9a-f]{8}) (?:\.hidden )?(.+)", line)
         # the overlays share their addresses
-        if m and (not m[2].endswith("ovl") or m[2] == ovl):
+        if m and (not m[2].endswith("ovl") or m[2] in ovl.split(",")):
             syms.append((int(m[1], 16) & 0x1FFFFF, int(m[3], 16), m[4]))
     syms.sort()
     # assembly labels without a size: up to the next symbol

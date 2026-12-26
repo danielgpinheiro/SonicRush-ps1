@@ -130,6 +130,14 @@ void emerald(psyqo::Trig<> &trig, psyqo::Angle rot) {
 
 }  // namespace
 
+#if SR_CORE && SR_DEBUG_OVERLAY
+/* one record a picture, for tools/ps1/perf_sweep.py: frame, vsyncs of the picture before, build, both ticks, draw, the five
+ * parts of g_srDrawSplit, GPU tail, words, prims, 0, kind (0 another scene, 1 one tick a picture, 2 two), 0 */
+extern "C" volatile uint16_t g_srFrameLog[64][16];
+volatile uint16_t g_srFrameLog[64][16];
+namespace sr { extern volatile uint32_t g_srDrawSplit[5]; }
+#endif
+
 namespace sr {
 
 int demoFiberMain(int, char **) {
@@ -246,12 +254,15 @@ void DemoScene::frame() {
         bench = sr::coreDraw();
         chainKickNow();
     }
+    const uint16_t lTick = lines();
     sr::coreTick(padWord, pad2Word);
     if (boss30) {
         /* Gate G2: locked 30 fps draw / 60 Hz logic pacing on heavy 3D bosses (and in the split-screen battles, P17). */
         sr::coreTick(padWord, pad2Word);
         g_srLogicTicks = g_srLogicTicks + 1;
     }
+    const uint16_t tickLines = (uint16_t)(lines() - lTick);
+    (void)tickLines;
     if (!drawsFirst) {
         if (sr::coreDrawsFirst()) { /* a battle was loaded in this tick: its list arena is another, and drawn at once */
             const uint32_t bd = sr::stageBackdropBgr();
@@ -318,6 +329,22 @@ void DemoScene::frame() {
     if (g_srPerf[kPfBuildLines] > g_srPerf[kPfBuildMost]) g_srPerf[kPfBuildMost] = g_srPerf[kPfBuildLines];
     g_srPerf[kPfPrims] = g_srChainPrims;
     g_srPerf[kPfChainWords] = g_srChainWords;
+#if SR_CORE && SR_DEBUG_OVERLAY
+    {
+        volatile uint16_t *f = g_srFrameLog[g_srFrame & 63u];
+        f[0] = (uint16_t)g_srFrame;
+        f[2] = (uint16_t)g_srPerf[kPfBuildLines];
+        f[3] = tickLines;
+        f[4] = (uint16_t)(g_srPerf[kPfCpu2d] - tickLines);
+        for (unsigned i = 0; i < 5; i++) f[5 + i] = (uint16_t)g_srDrawSplit[i];
+        f[10] = (uint16_t)g_srPerf[kPfGpuTail];
+        f[11] = (uint16_t)g_srChainWords;
+        f[12] = (uint16_t)g_srChainPrims;
+        f[13] = (uint16_t)g_srPerf[kPfVsyncs];
+        f[14] = coreSceneKind();
+        f[15] = 0;
+    }
+#endif
 
     /* the immediate HUD (after the chain: the GPU has taken it). One print per frame: psyqo's immediate print
      * reuses one glyph fragment (getGlyphFragment(false)), so a second call would overwrite the first before the

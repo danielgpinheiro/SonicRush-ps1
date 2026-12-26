@@ -750,13 +750,6 @@ static inline int32_t modelNear() { return s_camH / 2 + 1; }
 #ifndef SR_LIMB_PAD
 #define SR_LIMB_PAD reinterpret_cast<const uint8_t *>(0x1f800000u) /* srLimbDraw's points: sxy, u16 sz, u16 uv */
 #endif
-/* Can a limb with this matrix reach the camera's plane, or be too large for the GPU's limits? A point is at most 32767
- * from the model's origin; most models are far from both. */
-static inline bool limbIsNear(const uint32_t g[8]) {
-    auto mag = [](uint32_t v) { const int32_t s = (int16_t)v; return (uint32_t)(s < 0 ? -s : s); };
-    const int32_t reach = (int32_t)((mag(g[3]) + mag(g[3] >> 16) + mag(g[4])) * 8u);
-    return (int32_t)g[7] - reach < reach / 2 + 16;
-}
 /* The faces of a limb that srLimbDraw has just left out: one that passes the camera's plane, one larger than the GPU can
  * draw. The limb's matrix is still loaded. */
 __attribute__((noinline, optimize("O2"))) static int nearFaces(const SrLimbDrawArgs &da, int zScale) {
@@ -765,9 +758,8 @@ __attribute__((noinline, optimize("O2"))) static int nearFaces(const SrLimbDrawA
     enum { kLeft = 1, kRight = 2, kUp = 4, kDown = 8, kSides = 15, kBehind = 16, kWide = 32 };
     uint8_t code[64];
     const unsigned nv = da.nv > 64 ? 64 : da.nv;
-    const unsigned all = srLimbCodes(nv, code);
-    if (!(all & (kBehind | kWide))) return 0;
-    if (all & kBehind)
+    srLimbCodes(nv, code);
+    if (da.codes & kBehind)
         for (unsigned i = 0; i < nv; i++) {
             if (!(code[i] & kBehind)) continue;
             /* no place on the screen: the view's side planes */
@@ -2092,6 +2084,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     int initZScale = isSky ? 1 : ((mh.shift > 5) ? (int)(mh.shift - 2) : kBossZScaleBits);
     if (!isSky && initZScale > 8) initZScale = 8;
     int zScale = initZScale;
+    bool anyNear = false;
     for (unsigned p = 0; p < np; p++) {
         if (pal) {
             int32_t p12[12];
@@ -2108,6 +2101,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
         for (unsigned p = 0; p < np; p++)
             tryPackGte(s_gtePal[p], s_palMv[p], mh.shift, zScale);
     }
+    for (unsigned p = 0; p < np && !anyNear; p++) anyNear = limbIsNear(s_gtePal[p]);
 
     /* Configure GTE screen projection */
     write<Register::OFX>((uint32_t)(s_camOfx << 16));
@@ -2228,8 +2222,9 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
                     gteLoadFast(s_gtePal[pi]);
                     lastPi = pi;
                 }
+                da.near = anyNear && pi < np && limbIsNear(s_gtePal[pi]);
                 srLimbDraw(&da);
-                if (pi < np && limbIsNear(s_gtePal[pi])) {
+                if (da.near && (da.codes & 48u)) { /* a point behind the camera or far out */
                     cf.used = da.used; cf.prims = da.prims; cf.words = da.words;
                     chainFastEnd(cf);
                     totalDrawn += (int)da.prims + nearFaces(da, zScale);
@@ -2238,6 +2233,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
                     da.used = cf.used;
                 }
             } else {
+                da.near = anyNear;
                 srLimbDrawMixed(&da, &s_gtePal[0][0], &lastPi);
             }
         } else {

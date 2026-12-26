@@ -29,6 +29,7 @@ void coreDebugCrc(); /* debug builds, SRDEBUG crc=N: the finished list's checksu
 bool coreDrawsFirst();
 /* True when a 3D boss fight or a split-screen battle is actively rendering and should lock to 30 fps draw / 60 Hz logic (Gate G2). */
 bool coreIsBoss30Hz();
+unsigned coreSceneKind(); /* 0 loading, 1 act, 2 boss, 3 battle, 4 menus, 5 cutscene, 6 Special Stage */
 
 /* Print HUD text strings (after chainSubmit, before flip). */
 void corePrintHud(psyqo::GPU &gpu, psyqo::FontBase &font);

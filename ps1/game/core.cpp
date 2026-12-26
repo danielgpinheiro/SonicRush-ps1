@@ -2293,6 +2293,13 @@ void coreTick(uint32_t padButtons, uint32_t pad2Buttons) {
 #endif
     const uint16_t l0 = lines();
     const uint32_t tick = g_srCoreTick;
+#if SR_DEBUG_OVERLAY && SR_MODEL_BENCH
+    if (g_srVsProf == 1 && !s_inMenus && !s_inVs && !s_inSpecial && !s_inCutscene) { /* acts and bosses: 600 ticks from prof=1,TICK */
+        static uint32_t at; /* counted in the scene: a boss's opening counts in g_srCoreTick */
+        if (++at == (uint32_t)s_spProfAt) profStart();
+        if (at == (uint32_t)s_spProfAt + 600u) profStop();
+    }
+#endif
 
 #if SR_MODEL_BENCH
 #if SR_DEBUG_OVERLAY
@@ -2918,6 +2925,15 @@ bool coreDrawsFirst() {
     return s_inVs;
 #else
     return false;
+#endif
+}
+
+unsigned coreSceneKind() {
+#if SR_MODEL_BENCH
+    if (coreIsBoss30Hz()) return s_inVs ? 3u : 2u;
+    return s_inMenus ? 4u : s_inCutscene ? 5u : s_inSpecial ? 6u : (s_isBoss || !s_hasStage) ? 0u : 1u;
+#else
+    return 0;
 #endif
 }
 

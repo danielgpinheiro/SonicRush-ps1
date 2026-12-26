@@ -726,6 +726,8 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
     da.words = 0;
     da.zShift = asmZShift;
     da.tintRgb = tint;
+    da.near = 0;
+    for (unsigned p = 0; p < np && !da.near; p++) da.near = limbIsNear(s_gtePal[p]);
 #endif
     uint32_t lastPi = 0xffffffffu;
     const bool hidePlayerAlts = !s_useVisBits && (s_h.nj == 36 && s_h.np >= 18 && s_h.np <= 24);
@@ -2252,6 +2254,7 @@ static void emitGmkModel(unsigned mIdx, int screenX, int screenY, int hFocal, in
     da.cap = cf.cap;
     da.zShift = 8;
     da.tintRgb = 0x00808080u;
+    da.near = limbIsNear(gteMat);
     da.pageHi = ((uint32_t)(s_gmk.pageX / 64u) | (s_gmk.pageY ? (1u << 4) : 0u)) << 16;
     for (unsigned li = 0; li < mh.nl; li++) {
         const uint8_t *le = lim->data + (mh.fl + li) * 16u;

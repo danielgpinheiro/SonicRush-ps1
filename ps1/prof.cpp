@@ -1,6 +1,6 @@
 /* Debug builds: a sampling profiler (SRDEBUG prof=1). Timer 2 interrupts about 3,800 times a second and counts the
  * interrupted address in 64-byte steps over the 2 MiB; tools/ps1/prof.py names the functions from the log. The table
- * takes 64 KiB of an arena's free room, so it only runs where a stage leaves that much. */
+ * takes 64 KiB past the 2 MiB when the emulator has them (Console/Enable8MBRAM=true), or of an arena's free room. */
 #include <stdint.h>
 #include <psyqo/xprintf.h>
 
@@ -39,6 +39,13 @@ static uint8_t *s_given;
 void profTable(uint8_t *p) { s_given = p; }
 void profStart() {
     s_hist = reinterpret_cast<uint16_t *>(s_given);
+    if (!s_hist) { /* the emulator with 8 MiB (Console/Enable8MBRAM): the table past the console's own memory */
+        volatile uint32_t *hi = reinterpret_cast<volatile uint32_t *>(0xa0600000u), *lo = reinterpret_cast<volatile uint32_t *>(0xa0000000u);
+        const uint32_t keep = *lo;
+        *hi = ~keep;
+        if (*lo == keep && *hi == ~keep) s_hist = reinterpret_cast<uint16_t *>(0x80600000u);
+        *lo = keep;
+    }
     for (const ArenaKind k : {kArPack, kArPool})
         if (!s_hist && g_arena[k].room() > 65536u + 64u) s_hist = reinterpret_cast<uint16_t *>(g_arena[k].alloc(65536, 64));
     if (!s_hist) { printf("SRUSH prof: no room\n"); return; }

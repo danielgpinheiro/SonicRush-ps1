@@ -648,6 +648,7 @@ __attribute__((optimize("O2"))) void sp3d_pipe(void *mdl, const int32_t world[12
             da.cap = cf.cap;
             da.prims = cf.prims;
             da.words = cf.words;
+            da.near = zmin < 16;
             da.zShift = (uint32_t)(zs + 5);
             da.tintRgb = grey(s_tint);
             spLimbDraw(&da);
@@ -865,6 +866,7 @@ __attribute__((optimize("O2"))) void sp3d_model(void *mdl, const Sp3dAnim &jnt, 
     const unsigned nt = le16(h + 28), nl = le16(h + 30);
     const bool clear = z0 >= (rows ? 24 : 14);   /* nothing of it near the camera (Sonic: about 5 units around his centre) */
     const bool simple = !rows && !m->spnm && zs >= 2;
+    da.near = !clear;
     for (unsigned l = 0; l < nl; l++, lim += 16) {
         const Limb &b = m->limbs[l];
         if (simple && b.plain) {

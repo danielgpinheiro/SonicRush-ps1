@@ -4,11 +4,16 @@
  * - srLimbDraw: transforms nv vertices with RTPT/RTPS into Scratchpad (0x1F800000,
  *   8 B/vert: {sxy, uint16 sz, uint16 uv}), runs hardware GTE NCLIP, computes OT
  *   bucket, and emits POLY_FT4 (Z-order) / POLY_FT3 directly into the DMA arena & OT.
+ *   P19: a limb wholly inside the view needs no test a face; of any other each point gets a code (srLimbCodes), a limb
+ *   wholly outside is left there, and only faces with a point near the camera or far out take the GPU's size check.
  * A vertex is 12 bytes: int16 x, y, z, uint16 palette index, uint8 u, v, 2 bytes unused (pm1.hh kVtxBytes).
  */
 #define RTPT  cop2 0x0280030
 #define RTPS  cop2 0x0180001
 #define NCLIP cop2 0x01400006
+
+#define CODE  0x200             /* a point's code in the scratchpad, from its record */
+#define ALL   0x00ef013f        /* (239 << 16 | 319) - sxy: bits 15 / 31 are set right of / below the view */
 
     .set reorder
     .section .text.srLimbTransform, "ax", @progbits
@@ -85,7 +90,8 @@ srLimbTransform:
  *   0: verts   4: faces   8: nv      12: nf
  *  16: pageHi 20: clutHi 24: cullMode
  *  28: arena  32: ot     36: used    40: cap
- *  44: prims  48: words
+ *  44: prims  48: words  52: zShift  56: tintRgb
+ *  60: near   64: codes (out)
  * ------------------------------------------------------------------------- */
     .section .text.srLimbDraw, "ax", @progbits
     .global srLimbDraw
@@ -93,7 +99,6 @@ srLimbTransform:
 
 srLimbDraw:
     addiu $sp, $sp, -40
-    sw $ra, 0($sp)
     sw $s0, 4($sp)
     sw $s1, 8($sp)
     sw $s2, 12($sp)
@@ -102,16 +107,23 @@ srLimbDraw:
     sw $s5, 24($sp)
     sw $s6, 28($sp)
     sw $s7, 32($sp)
-
+    sw $fp, 36($sp)
     move $s0, $a0
     lui $s7, 0x1f80             /* Scratchpad base 0x1F800000 */
 
-    /* --- Pass 1: Transform nv vertices into Scratchpad (8 B/vert) --- */
+    /* --- Pass 1: Transform nv vertices into Scratchpad (8 B/vert) ---
+     * a3 collects bit 15 / 31 of sxy and of ALL - sxy: 0 = every point is on the screen. A triple's own are added while
+     * the next one is in the GTE. */
     lw $s1, 0($s0)              /* verts */
-    move $s2, $s7               /* dst = Scratchpad */
     lw $s3, 8($s0)              /* nv */
-    li $t9, 3
-    blt $s3, $t9, .Lvtail_chk
+    move $s2, $s7               /* dst = Scratchpad */
+    li $v1, ALL
+    li $a3, 0
+    li $t0, 0
+    li $t1, 0
+    li $t2, 0
+    addiu $s3, $s3, -3
+    bltz $s3, .Lvtail_chk
 
 .Lvloop3:
     lwc2 $0, 0($s1)
@@ -120,404 +132,453 @@ srLimbDraw:
     lwc2 $3, 16($s1)
     lwc2 $4, 24($s1)
     lwc2 $5, 28($s1)
-    lhu $t6, 8($s1)            /* uv0 (hides COP2 load latency) */
+    lhu $t6, 8($s1)             /* uv0 (hides COP2 load latency) */
     lhu $t7, 20($s1)            /* uv1 */
     lhu $t8, 32($s1)            /* uv2 */
     RTPT
+    subu $t3, $v1, $t0
+    or $a3, $a3, $t0
+    or $a3, $a3, $t3
+    subu $t3, $v1, $t1
+    or $a3, $a3, $t1
+    or $a3, $a3, $t3
+    subu $t3, $v1, $t2
+    or $a3, $a3, $t2
+    or $a3, $a3, $t3
+    addiu $s1, $s1, 36
+    addiu $s3, $s3, -3
     mfc2 $t0, $12               /* SXY0 */
     mfc2 $t1, $13               /* SXY1 */
     mfc2 $t2, $14               /* SXY2 */
-    mfc2 $t3, $17               /* SZ1 (v0) */
-    mfc2 $t4, $18               /* SZ2 (v1) */
-    mfc2 $t5, $19               /* SZ3 (v2) */
+    swc2 $17, 4($s2)            /* SZ1 (v0); uv goes over its upper half */
+    swc2 $18, 12($s2)           /* SZ2 (v1) */
+    swc2 $19, 20($s2)           /* SZ3 (v2) */
     sw $t0, 0($s2)
-    sh $t3, 4($s2)
     sh $t6, 6($s2)
     sw $t1, 8($s2)
-    sh $t4, 12($s2)
     sh $t7, 14($s2)
     sw $t2, 16($s2)
-    sh $t5, 20($s2)
     sh $t8, 22($s2)
-    addiu $s1, $s1, 36
     addiu $s2, $s2, 24
-    addiu $s3, $s3, -3
-    bge $s3, $t9, .Lvloop3
+    bgez $s3, .Lvloop3
 
 .Lvtail_chk:
-    beqz $s3, .Lfaces_init
+    addiu $s3, $s3, 3
+    beqz $s3, .Lclass
 .Lvtail:
     lwc2 $0, 0($s1)
     lwc2 $1, 4($s1)
-    lhu $t6, 8($s1)            /* uv0 */
+    lhu $t6, 8($s1)             /* uv0 */
     addiu $s3, $s3, -1
     RTPS
-    mfc2 $t0, $14               /* SXY2 */
-    mfc2 $t3, $19               /* SZ3 */
-    sw $t0, 0($s2)
-    sh $t3, 4($s2)
-    sh $t6, 6($s2)
+    subu $t3, $v1, $t0
+    or $a3, $a3, $t0
+    or $a3, $a3, $t3
     addiu $s1, $s1, 12
+    mfc2 $t0, $14               /* SXY2 */
+    swc2 $19, 4($s2)            /* SZ3 */
+    sw $t0, 0($s2)
+    sh $t6, 6($s2)
     addiu $s2, $s2, 8
     bgtz $s3, .Lvtail
 
-    /* --- Pass 2: Face clipping, NCLIP, OT link, and POLY_FT4/FT3 emit --- */
-.Lfaces_init:
-    lw $s1, 4($s0)              /* faces */
-    lw $s2, 12($s0)             /* nf */
-    beqz $s2, .Lret
+    /* --- the limb's class --- */
+.Lclass:
+    subu $t3, $v1, $t0
+    or $a3, $a3, $t0
+    or $a3, $a3, $t3
+    subu $t3, $v1, $t1
+    or $a3, $a3, $t1
+    or $a3, $a3, $t3
+    subu $t3, $v1, $t2
+    or $a3, $a3, $t2
+    or $a3, $a3, $t3
+.Lclassed:
+    li $t3, 0x80008000
+    and $a3, $a3, $t3
+    lw $t4, 60($s0)             /* near: a point may be behind the camera's plane */
+    lw $t9, 8($s0)              /* nv */
+    or $a3, $a3, $t4
+    sw $zero, 64($s0)           /* codes */
+    beqz $a3, .Linside
 
+    /* a code a point: 1 left of the view, 2 right, 4 above, 8 below; 32 x outside -340..679 or y outside -133..373: a
+     * face can be larger than the GPU draws; 16 alone: sz below 16, the point has no place on the screen */
+.Lcodes:
+    beqz $t9, .Lret
+    move $a2, $s7
+    li $v0, 0                   /* any */
+    li $v1, 15                  /* all */
+.Lcode:
+    lh $t2, 0($a2)              /* x */
+    lh $t3, 2($a2)              /* y */
+    lhu $t1, 4($a2)
+    li $t4, 16
+    sltiu $t5, $t1, 16
+    bnez $t5, .Lcoded
+    srl $t4, $t2, 31
+    slti $t5, $t2, 320
+    xori $t5, $t5, 1
+    sll $t5, $t5, 1
+    or $t4, $t4, $t5
+    srl $t5, $t3, 31
+    sll $t5, $t5, 2
+    or $t4, $t4, $t5
+    slti $t5, $t3, 240
+    xori $t5, $t5, 1
+    sll $t5, $t5, 3
+    or $t4, $t4, $t5
+    addiu $t5, $t2, 340
+    sltiu $t5, $t5, 1020
+    addiu $t6, $t3, 133
+    sltiu $t6, $t6, 507
+    and $t5, $t5, $t6
+    bnez $t5, .Lcoded
+    ori $t4, $t4, 32
+.Lcoded:
+    sb $t4, CODE($a2)
+    or $v0, $v0, $t4
+    and $v1, $v1, $t4
+    addiu $t9, $t9, -1
+    addiu $a2, $a2, 8
+    bgtz $t9, .Lcode
+    bnez $v1, .Lret             /* the whole limb is outside one side */
+    sw $v0, 64($s0)
+    move $a3, $v0
+
+    /* --- Pass 2: NCLIP, OT link, and POLY_FT4/FT3 emit --- */
+.Linside:
+    lw $s2, 12($s0)             /* nf */
+    lw $s1, 4($s0)              /* faces */
+    beqz $s2, .Lret
     lw $t0, 28($s0)             /* arena */
     lw $t1, 36($s0)             /* used */
     lw $t2, 40($s0)             /* cap */
-    sll $t3, $t1, 2
-    addu $s3, $t0, $t3          /* cur = &arena[used] */
+    sll $s2, $s2, 3
+    addu $s2, $s2, $s1          /* the end of the faces */
+    sll $t1, $t1, 2
+    addu $s3, $t0, $t1          /* cur = &arena[used] */
     addiu $t2, $t2, -10
     sll $t2, $t2, 2
     addu $s4, $t0, $t2          /* lim = &arena[cap - 10] */
+    bgtu $s3, $s4, .Lret        /* arena full */
     lw $s5, 32($s0)             /* ot */
-    lw $s6, 24($s0)             /* cullMode */
-
+    lw $a0, 20($s0)             /* clutHi */
+    lw $a1, 16($s0)             /* pageHi */
+    lw $a2, 56($s0)             /* tintRgb (0x00BBGGRR, default 0x00808080) */
+    lui $t0, 0x2c00
+    or $a2, $a2, $t0            /* a quad's command word */
+    lw $fp, 52($s0)             /* zShift */
+    lui $v1, 0x00ff
+    ori $v1, $v1, 0xffff
+    lw $t0, 24($s0)             /* cullMode */
+    lui $t9, 0x8000
+    li $s6, 0
+    beqz $t0, .Lcull_set
+    li $t9, 0
+    addiu $t0, $t0, -1
+    beqz $t0, .Lcull_set
+    li $s6, -1
+.Lcull_set:
+    move $t0, $a3
     lw $a3, 44($s0)             /* prims */
-    /* We'll track words delta via (cur - startCur) - prims at exit! */
+    bnez $t0, .LfB
 
-.Lfloop:
-    bgtu $s3, $s4, .Lfdone      /* arena full */
-    lbu $t0, 4($s1)             /* i0 */
-    lbu $t1, 5($s1)             /* i1 */
-    lbu $t2, 6($s1)             /* i2 */
-    sll $t0, $t0, 3
-    sll $t1, $t1, 3
-    sll $t2, $t2, 3
-    addu $t0, $t0, $s7          /* p0 */
-    addu $t1, $t1, $s7          /* p1 */
-    addu $t2, $t2, $s7          /* p2 */
-
-    lhu $t3, 4($t0)             /* sz0 */
-    lhu $t4, 4($t1)             /* sz1 */
-    lhu $t5, 4($t2)             /* sz2 */
-    sltiu $v0, $t3, 16
-    bnez $v0, .Lfnext
-    sltiu $v0, $t4, 16
-    bnez $v0, .Lfnext
-    sltiu $v0, $t5, 16
-    bnez $v0, .Lfnext
-
-    lw $a0, 0($t0)              /* sxy0 */
-    lw $a1, 0($t1)              /* sxy1 */
-    lw $a2, 0($t2)              /* sxy2 */
-    lbu $t9, 0($s1)             /* n (3 or 4) */
-
-    beqz $s6, .Lnocull
-    mtc2 $a0, $12               /* SXY0 */
-    mtc2 $a1, $13               /* SXY1 */
-    mtc2 $a2, $14               /* SXY2 */
-    addu $t3, $t3, $t4          /* sz0 + sz1 (hides COP2 load latency) */
-    addu $t3, $t3, $t5          /* sz0 + sz1 + sz2 */
+.LfA:
+    lw $t4, 4($s1)              /* i0..i3 */
+    lbu $t8, 0($s1)             /* 3 or 4 */
+    sll $t0, $t4, 3
+    andi $t0, $t0, 0x7f8
+    srl $t1, $t4, 5
+    andi $t1, $t1, 0x7f8
+    srl $t2, $t4, 13
+    andi $t2, $t2, 0x7f8
+    srl $t3, $t4, 21
+    andi $t3, $t3, 0x7f8
+    addiu $t8, $t8, -4          /* < 0: a triangle, its fourth point is the third */
+    or $t0, $t0, $s7
+    or $t1, $t1, $s7
+    or $t2, $t2, $s7
+    or $t3, $t3, $s7
+    bgez $t8, .LpA
+    move $t3, $t2
+.LpA:
+    lwc2 $12, 0($t0)            /* SXY0..2: the packet's words come from there too */
+    lwc2 $13, 0($t1)
+    lwc2 $14, 0($t2)
+    lhu $t4, 4($t0)             /* sz0 (hides the COP2 load latency) */
+    lhu $t5, 4($t1)
     NCLIP
-    mfc2 $v0, $24               /* MAC0 */
-    li $v1, 1
-    beq $s6, $v1, .Lcull_back
-    bgtz $v0, .Lcull_done       /* cullFront: pass if cross > 0 */
-    li $v1, 4
-    bne $t9, $v1, .Lfnext       /* tri failed cullFront */
-    lbu $t6, 7($s1)             /* quad: test 2nd triangle (i1, i3, i2) */
-    sll $t6, $t6, 3
-    addu $t6, $t6, $s7          /* p3 */
-    lw $t8, 0($t6)              /* sxy3 */
-    mtc2 $a1, $12               /* SXY0 = sxy1 */
-    mtc2 $t8, $13               /* SXY1 = sxy3 */
-    mtc2 $a2, $14               /* SXY2 = sxy2 */
-    lhu $t7, 4($t6)             /* sz3 (hides COP2 load latency) */
-    sltiu $v0, $t7, 16
-    bnez $v0, .Lfnext
-    NCLIP
+    lhu $t6, 4($t2)
+    lhu $t7, 4($t3)
+    addu $t4, $t4, $t5
+    addu $t4, $t4, $t6
+    addu $t4, $t4, $t7          /* the sum of the depths, a triangle's third twice */
     mfc2 $v0, $24
-    blez $v0, .Lfnext           /* both quad tris culled */
-    b .Lquad_have_p3
-.Lcull_back:
-    bltz $v0, .Lcull_done       /* cullBack: pass if cross < 0 */
-    li $v1, 4
-    bne $t9, $v1, .Lfnext       /* tri failed cullBack */
-    lbu $t6, 7($s1)             /* quad: test 2nd triangle (i1, i3, i2) */
-    sll $t6, $t6, 3
-    addu $t6, $t6, $s7          /* p3 */
-    lw $t8, 0($t6)              /* sxy3 */
-    mtc2 $a1, $12               /* SXY0 = sxy1 */
-    mtc2 $t8, $13               /* SXY1 = sxy3 */
-    mtc2 $a2, $14               /* SXY2 = sxy2 */
-    lhu $t7, 4($t6)             /* sz3 (hides COP2 load latency) */
-    sltiu $v0, $t7, 16
-    bnez $v0, .Lfnext
-    NCLIP
-    mfc2 $v0, $24
-    bgez $v0, .Lfnext           /* both quad tris culled */
-    b .Lquad_have_p3
-
-.Lnocull:
-    addu $t3, $t3, $t4
-    addu $t3, $t3, $t5
-
-.Lcull_done:
-    li $v0, 4
-    bne $t9, $v0, .Ltri
-
-    /* --- Quad (POLY_FT4, 9 words, already Z-order i0, i1, i2, i3 in MFAC) --- */
-    lbu $t6, 7($s1)             /* i3 */
-    sll $t6, $t6, 3
-    addu $t6, $t6, $s7          /* p3 */
-    lhu $t7, 4($t6)             /* sz3 */
-    sltiu $v0, $t7, 16
-    bnez $v0, .Lfnext
-    lw $t8, 0($t6)              /* sxy3 */
-.Lquad_have_p3:
-    addu $t3, $t3, $t7          /* sz0 + sz1 + sz2 + sz3 (frees $t4, $t5, $t7, $t9) */
-
-    /* Exact PS1 GPU bounds + screen cull + span guard for quad (a0, a1, a2, t8):
-     * x in [-1020..1020], y in [-510..510], maxX-minX < 1020, maxY-minY < 508,
-     * and overlaps [0..319] x [0..239]. Never drops valid large floor quads! */
-    sll $t4, $a0, 16
-    sra $t4, $t4, 16            /* minX = x0 */
-    move $t5, $t4               /* maxX = x0 */
-    sll $v0, $a1, 16
-    sra $v0, $v0, 16            /* x1 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Lqx1a
-    move $t4, $v0
-.Lqx1a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Lqx1b
-    move $t5, $v0
-.Lqx1b:
-    sll $v0, $a2, 16
-    sra $v0, $v0, 16            /* x2 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Lqx2a
-    move $t4, $v0
-.Lqx2a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Lqx2b
-    move $t5, $v0
-.Lqx2b:
-    sll $v0, $t8, 16
-    sra $v0, $v0, 16            /* x3 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Lqx3a
-    move $t4, $v0
-.Lqx3a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Lqx3b
-    move $t5, $v0
-.Lqx3b:
-    bltz $t5, .Lfnext           /* maxX < 0 */
-    slti $v0, $t4, 320
-    beqz $v0, .Lfnext           /* minX >= 320 */
-    addiu $v0, $t4, 1020
-    bltz $v0, .Lfnext           /* minX < -1020 */
-    slti $v0, $t5, 1021
-    beqz $v0, .Lfnext           /* maxX > 1020 */
-    subu $v0, $t5, $t4
-    sltiu $v0, $v0, 1020
-    beqz $v0, .Lfnext           /* maxX - minX >= 1020 */
-
-    sra $t4, $a0, 16            /* minY = y0 */
-    move $t5, $t4               /* maxY = y0 */
-    sra $v0, $a1, 16            /* y1 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Lqy1a
-    move $t4, $v0
-.Lqy1a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Lqy1b
-    move $t5, $v0
-.Lqy1b:
-    sra $v0, $a2, 16            /* y2 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Lqy2a
-    move $t4, $v0
-.Lqy2a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Lqy2b
-    move $t5, $v0
-.Lqy2b:
-    sra $v0, $t8, 16            /* y3 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Lqy3a
-    move $t4, $v0
-.Lqy3a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Lqy3b
-    move $t5, $v0
-.Lqy3b:
-    bltz $t5, .Lfnext           /* maxY < 0 */
-    slti $v0, $t4, 240
-    beqz $v0, .Lfnext           /* minY >= 240 */
-    addiu $v0, $t4, 510
-    bltz $v0, .Lfnext           /* minY < -510 */
-    slti $v0, $t5, 511
-    beqz $v0, .Lfnext           /* maxY > 510 */
-    subu $v0, $t5, $t4
-    sltiu $v0, $v0, 508
-    beqz $v0, .Lfnext           /* maxY - minY >= 508 */
-
-    lw $v1, 52($s0)             /* zShift (8 for zScale=3; 8+(zScale-3) for high-precision models) */
-    srlv $t3, $t3, $v1          /* fine depth resolution in 160..860 */
-    addiu $t3, $t3, 160
-    slti $v0, $t3, 861
-    bnez $v0, .Lq_b_ok
-    li $t3, 860
-.Lq_b_ok:
-    /* Link into ot[b] */
-    sll $t3, $t3, 2
-    addu $t3, $t3, $s5          /* &ot[b] */
-    lw $t7, 0($t3)              /* oldHead */
-    lui $v0, 0x00ff
-    ori $v0, $v0, 0xffff
-    and $t7, $t7, $v0
-    lui $v1, 0x0900             /* 9 words */
-    or $t7, $t7, $v1
-    sw $t7, 0($s3)
-    and $t7, $s3, $v0
-    sw $t7, 0($t3)
-
-    /* Emit POLY_FT4 payload (i0, i1, i2, i3 directly — already Z-order!) */
-    lw $v0, 56($s0)             /* tintRgb (0x00BBGGRR, default 0x00808080) */
-    lui $v1, 0x2c00
-    or $v0, $v0, $v1
-    sw $v0, 4($s3)
-    sw $a0, 8($s3)              /* sxy0 */
-    lhu $t7, 6($t0)             /* uv0 */
-    lw $v1, 20($s0)             /* clutHi */
-    or $t7, $t7, $v1
-    sw $t7, 12($s3)
-    sw $a1, 16($s3)             /* sxy1 */
+    nop
+    xor $v0, $v0, $s6           /* cullBack: drawn if cross < 0; cullFront: the sign turned */
+    subu $v0, $v0, $s6
+    or $v0, $v0, $t9            /* no cull: always negative */
+    bgez $v0, .LsecondA
+.LdrawA:
+    srlv $t4, $t4, $fp          /* zShift: 8, 8 + (zScale - 3) for high-precision models */
+    addiu $t4, $t4, 160
+    slti $v0, $t4, 861
+    beqz $v0, .LfarA
+.LzA:
+    sll $t4, $t4, 2
+    addu $t4, $t4, $s5          /* &ot[b] */
+    lw $t5, 0($t4)              /* oldHead */
+    and $v0, $s3, $v1
+    sw $v0, 0($t4)
+    and $t5, $t5, $v1
+    lhu $t6, 6($t0)             /* uv0 */
     lhu $t7, 6($t1)             /* uv1 */
-    lw $v1, 16($s0)             /* pageHi */
-    or $t7, $t7, $v1
+    lhu $t0, 6($t2)             /* uv2 */
+    or $t6, $t6, $a0            /* clutHi */
+    or $t7, $t7, $a1            /* pageHi */
+    bltz $t8, .LtriA
+    lui $v0, 0x0900             /* 9 words, i0..i3 already in Z-order */
+    or $t5, $t5, $v0
+    lw $t1, 0($t3)              /* sxy3 */
+    lhu $t2, 6($t3)             /* uv3 */
+    sw $t5, 0($s3)
+    sw $a2, 4($s3)
+    swc2 $12, 8($s3)
+    sw $t6, 12($s3)
+    swc2 $13, 16($s3)
     sw $t7, 20($s3)
-    sw $a2, 24($s3)             /* sxy2 */
-    lhu $t7, 6($t2)             /* uv2 */
-    sw $t7, 28($s3)
-    lhu $t7, 6($t6)             /* uv3 */
-    sw $t8, 32($s3)             /* sxy3 (already in $t8) */
-    sw $t7, 36($s3)
+    swc2 $14, 24($s3)
+    sw $t0, 28($s3)
+    sw $t1, 32($s3)
+    sw $t2, 36($s3)
     addiu $s3, $s3, 40
     addiu $a3, $a3, 1
-    b .Lfnext
-
-    /* --- Triangle (POLY_FT3, 7 words) --- */
-.Ltri:
-    addu $t3, $t3, $t5          /* sz0 + sz1 + sz2 + sz2 (frees $t4, $t5, $t6, $t7, $t8) */
-
-    /* Exact PS1 GPU bounds + screen cull + span guard for triangle (a0, a1, a2) */
-    sll $t4, $a0, 16
-    sra $t4, $t4, 16            /* minX = x0 */
-    move $t5, $t4               /* maxX = x0 */
-    sll $v0, $a1, 16
-    sra $v0, $v0, 16            /* x1 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Ltx1a
-    move $t4, $v0
-.Ltx1a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Ltx1b
-    move $t5, $v0
-.Ltx1b:
-    sll $v0, $a2, 16
-    sra $v0, $v0, 16            /* x2 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Ltx2a
-    move $t4, $v0
-.Ltx2a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Ltx2b
-    move $t5, $v0
-.Ltx2b:
-    bltz $t5, .Lfnext
-    slti $v0, $t4, 320
-    beqz $v0, .Lfnext
-    addiu $v0, $t4, 1020
-    bltz $v0, .Lfnext
-    slti $v0, $t5, 1021
-    beqz $v0, .Lfnext
-    subu $v0, $t5, $t4
-    sltiu $v0, $v0, 1020
-    beqz $v0, .Lfnext
-
-    sra $t4, $a0, 16            /* minY = y0 */
-    move $t5, $t4               /* maxY = y0 */
-    sra $v0, $a1, 16            /* y1 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Lty1a
-    move $t4, $v0
-.Lty1a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Lty1b
-    move $t5, $v0
-.Lty1b:
-    sra $v0, $a2, 16            /* y2 */
-    slt $v1, $v0, $t4
-    beqz $v1, .Lty2a
-    move $t4, $v0
-.Lty2a:
-    slt $v1, $t5, $v0
-    beqz $v1, .Lty2b
-    move $t5, $v0
-.Lty2b:
-    bltz $t5, .Lfnext
-    slti $v0, $t4, 240
-    beqz $v0, .Lfnext
-    addiu $v0, $t4, 510
-    bltz $v0, .Lfnext
-    slti $v0, $t5, 511
-    beqz $v0, .Lfnext
-    subu $v0, $t5, $t4
-    sltiu $v0, $v0, 508
-    beqz $v0, .Lfnext
-
-    lw $v1, 52($s0)             /* zShift */
-    srlv $t3, $t3, $v1
-    addiu $t3, $t3, 160
-    slti $v0, $t3, 861
-    bnez $v0, .Lt_b_ok
-    li $t3, 860
-.Lt_b_ok:
-    sll $t3, $t3, 2
-    addu $t3, $t3, $s5          /* &ot[b] */
-    lw $t8, 0($t3)
-    lui $v0, 0x00ff
-    ori $v0, $v0, 0xffff
-    and $t8, $t8, $v0
-    lui $v1, 0x0700             /* 7 words */
-    or $t8, $t8, $v1
-    sw $t8, 0($s3)
-    and $t8, $s3, $v0
-    sw $t8, 0($t3)
-
-    lw $v0, 56($s0)             /* tintRgb (0x00BBGGRR) */
-    lui $v1, 0x2400
-    or $v0, $v0, $v1
+    bgtu $s3, $s4, .Lfdone      /* arena full */
+.LnA:
+    addiu $s1, $s1, 8
+    bne $s1, $s2, .LfA
+    b .Lfdone
+.LtriA:
+    lui $v0, 0x0700             /* 7 words */
+    or $t5, $t5, $v0
+    lui $v0, 0x0800
+    xor $v0, $a2, $v0           /* 2C -> 24 */
+    sw $t5, 0($s3)
     sw $v0, 4($s3)
-    sw $a0, 8($s3)
-    lhu $t7, 6($t0)
-    lw $v1, 20($s0)             /* clutHi */
-    or $t7, $t7, $v1
-    sw $t7, 12($s3)
-    sw $a1, 16($s3)
-    lhu $t7, 6($t1)
-    lw $v1, 16($s0)             /* pageHi */
-    or $t7, $t7, $v1
+    swc2 $12, 8($s3)
+    sw $t6, 12($s3)
+    swc2 $13, 16($s3)
     sw $t7, 20($s3)
-    sw $a2, 24($s3)
-    lhu $t7, 6($t2)
-    sw $t7, 28($s3)
+    swc2 $14, 24($s3)
+    sw $t0, 28($s3)
     addiu $s3, $s3, 32
     addiu $a3, $a3, 1
-
-.Lfnext:
+    bgtu $s3, $s4, .Lfdone
     addiu $s1, $s1, 8
-    addiu $s2, $s2, -1
-    bgtz $s2, .Lfloop
+    bne $s1, $s2, .LfA
+    b .Lfdone
+.LsecondA:
+    bltz $t8, .LnA
+    lwc2 $12, 0($t1)            /* the quad's second triangle (i1, i3, i2) */
+    lwc2 $13, 0($t3)
+    nop
+    nop
+    NCLIP
+    mfc2 $v0, $24
+    nop
+    xor $v0, $v0, $s6
+    subu $v0, $v0, $s6
+    bgez $v0, .LnA            /* both turned away */
+    lwc2 $12, 0($t0)
+    lwc2 $13, 0($t1)
+    b .LdrawA
+.LfarA:
+    li $t4, 860
+    b .LzA
+
+.LfB:
+    lw $t4, 4($s1)              /* i0..i3 */
+    lbu $t8, 0($s1)             /* 3 or 4 */
+    sll $t0, $t4, 3
+    andi $t0, $t0, 0x7f8
+    srl $t1, $t4, 5
+    andi $t1, $t1, 0x7f8
+    srl $t2, $t4, 13
+    andi $t2, $t2, 0x7f8
+    srl $t3, $t4, 21
+    andi $t3, $t3, 0x7f8
+    addiu $t8, $t8, -4          /* < 0: a triangle, its fourth point is the third */
+    or $t0, $t0, $s7
+    or $t1, $t1, $s7
+    or $t2, $t2, $s7
+    or $t3, $t3, $s7
+    bgez $t8, .LpB
+    move $t3, $t2
+.LpB:
+    lbu $t4, CODE($t0)
+    lbu $t5, CODE($t1)
+    lbu $t6, CODE($t2)
+    lbu $t7, CODE($t3)
+    and $v0, $t4, $t5
+    and $v0, $v0, $t6
+    and $v0, $v0, $t7
+    andi $v0, $v0, 15
+    bnez $v0, .LnB              /* all its points outside the same side */
+    or $t4, $t4, $t5
+    or $t4, $t4, $t6
+    or $t4, $t4, $t7
+    andi $t4, $t4, 48
+    bnez $t4, .Lguard
+.Lguarded:
+    lwc2 $12, 0($t0)            /* SXY0..2: the packet's words come from there too */
+    lwc2 $13, 0($t1)
+    lwc2 $14, 0($t2)
+    lhu $t4, 4($t0)             /* sz0 (hides the COP2 load latency) */
+    lhu $t5, 4($t1)
+    NCLIP
+    lhu $t6, 4($t2)
+    lhu $t7, 4($t3)
+    addu $t4, $t4, $t5
+    addu $t4, $t4, $t6
+    addu $t4, $t4, $t7          /* the sum of the depths, a triangle's third twice */
+    mfc2 $v0, $24
+    nop
+    xor $v0, $v0, $s6           /* cullBack: drawn if cross < 0; cullFront: the sign turned */
+    subu $v0, $v0, $s6
+    or $v0, $v0, $t9            /* no cull: always negative */
+    bgez $v0, .LsecondB
+.LdrawB:
+    srlv $t4, $t4, $fp          /* zShift: 8, 8 + (zScale - 3) for high-precision models */
+    addiu $t4, $t4, 160
+    slti $v0, $t4, 861
+    beqz $v0, .LfarB
+.LzB:
+    sll $t4, $t4, 2
+    addu $t4, $t4, $s5          /* &ot[b] */
+    lw $t5, 0($t4)              /* oldHead */
+    and $v0, $s3, $v1
+    sw $v0, 0($t4)
+    and $t5, $t5, $v1
+    lhu $t6, 6($t0)             /* uv0 */
+    lhu $t7, 6($t1)             /* uv1 */
+    lhu $t0, 6($t2)             /* uv2 */
+    or $t6, $t6, $a0            /* clutHi */
+    or $t7, $t7, $a1            /* pageHi */
+    bltz $t8, .LtriB
+    lui $v0, 0x0900             /* 9 words, i0..i3 already in Z-order */
+    or $t5, $t5, $v0
+    lw $t1, 0($t3)              /* sxy3 */
+    lhu $t2, 6($t3)             /* uv3 */
+    sw $t5, 0($s3)
+    sw $a2, 4($s3)
+    swc2 $12, 8($s3)
+    sw $t6, 12($s3)
+    swc2 $13, 16($s3)
+    sw $t7, 20($s3)
+    swc2 $14, 24($s3)
+    sw $t0, 28($s3)
+    sw $t1, 32($s3)
+    sw $t2, 36($s3)
+    addiu $s3, $s3, 40
+    addiu $a3, $a3, 1
+    bgtu $s3, $s4, .Lfdone      /* arena full */
+.LnB:
+    addiu $s1, $s1, 8
+    bne $s1, $s2, .LfB
+    b .Lfdone
+.LtriB:
+    lui $v0, 0x0700             /* 7 words */
+    or $t5, $t5, $v0
+    lui $v0, 0x0800
+    xor $v0, $a2, $v0           /* 2C -> 24 */
+    sw $t5, 0($s3)
+    sw $v0, 4($s3)
+    swc2 $12, 8($s3)
+    sw $t6, 12($s3)
+    swc2 $13, 16($s3)
+    sw $t7, 20($s3)
+    swc2 $14, 24($s3)
+    sw $t0, 28($s3)
+    addiu $s3, $s3, 32
+    addiu $a3, $a3, 1
+    bgtu $s3, $s4, .Lfdone
+    addiu $s1, $s1, 8
+    bne $s1, $s2, .LfB
+    b .Lfdone
+.LsecondB:
+    bltz $t8, .LnB
+    lwc2 $12, 0($t1)            /* the quad's second triangle (i1, i3, i2) */
+    lwc2 $13, 0($t3)
+    nop
+    nop
+    NCLIP
+    mfc2 $v0, $24
+    nop
+    xor $v0, $v0, $s6
+    subu $v0, $v0, $s6
+    bgez $v0, .LnB            /* both turned away */
+    lwc2 $12, 0($t0)
+    lwc2 $13, 0($t1)
+    b .LdrawB
+.LfarB:
+    li $t4, 860
+    b .LzB
+
+    /* A face with a point near the camera or far out: exact PS1 GPU bounds + screen cull + span guard (t0..t3):
+     * x in [-1020..1020], y in [-510..510], maxX-minX < 1020, maxY-minY < 508,
+     * and overlaps [0..319] x [0..239]. Never drops valid large floor quads! */
+.Lguard:
+    lhu $t4, 4($t0)
+    lhu $t5, 4($t1)
+    lhu $t6, 4($t2)
+    lhu $t7, 4($t3)
+    sltiu $t4, $t4, 16
+    sltiu $t5, $t5, 16
+    sltiu $t6, $t6, 16
+    sltiu $t7, $t7, 16
+    or $t4, $t4, $t5
+    or $t4, $t4, $t6
+    or $t4, $t4, $t7
+    bnez $t4, .LnB
+    .irp k, 0, 2                /* x, y */
+    lh $t4, \k($t0)             /* min */
+    move $t5, $t4               /* max */
+    .irp q, $t1, $t2, $t3
+    lh $v0, \k(\q)
+    slt $t6, $v0, $t4
+    slt $t7, $t5, $v0
+    beqz $t6, 1f
+    move $t4, $v0
+1:
+    beqz $t7, 1f
+    move $t5, $v0
+1:
+    .endr
+    bltz $t5, .LnB              /* max < 0 */
+    .if \k == 0
+    slti $v0, $t4, 320
+    beqz $v0, .LnB
+    addiu $v0, $t4, 1020
+    bltz $v0, .LnB
+    slti $v0, $t5, 1021
+    beqz $v0, .LnB
+    subu $v0, $t5, $t4
+    sltiu $v0, $v0, 1020
+    beqz $v0, .LnB
+    .else
+    slti $v0, $t4, 240
+    beqz $v0, .LnB
+    addiu $v0, $t4, 510
+    bltz $v0, .LnB
+    slti $v0, $t5, 511
+    beqz $v0, .LnB
+    subu $v0, $t5, $t4
+    sltiu $v0, $v0, 508
+    beqz $v0, .LnB
+    .endif
+    .endr
+    b .Lguarded
 
 .Lfdone:
     /* Write back used, prims, words */
@@ -536,7 +597,6 @@ srLimbDraw:
     sw $t6, 48($s0)
 
 .Lret:
-    lw $ra, 0($sp)
     lw $s0, 4($sp)
     lw $s1, 8($sp)
     lw $s2, 12($sp)
@@ -545,22 +605,20 @@ srLimbDraw:
     lw $s5, 24($sp)
     lw $s6, 28($sp)
     lw $s7, 32($sp)
+    lw $fp, 36($sp)
     addiu $sp, $sp, 40
     jr $ra
     nop
 
 /* -------------------------------------------------------------------------
- * void srLimbFaces(SrLimbDrawArgs *a0)
- * Same as Pass 2 of srLimbDraw: vertices are already transformed in
- * Scratchpad 0x1F800000 (used for mixed-bone stitching limbs where lfl & 1).
- * Kept in .text.srLimbDraw so the local branch to .Lfaces_init stays intra-section.
+ * void srLimbFaces(SrLimbDrawArgs *a0): srLimbDraw's second half, for points that are in the scratchpad already (every
+ * record is looked at, whatever nv says).
  * ------------------------------------------------------------------------- */
     .global srLimbFaces
     .type srLimbFaces, @function
 
 srLimbFaces:
     addiu $sp, $sp, -40
-    sw $ra, 0($sp)
     sw $s0, 4($sp)
     sw $s1, 8($sp)
     sw $s2, 12($sp)
@@ -569,23 +627,23 @@ srLimbFaces:
     sw $s5, 24($sp)
     sw $s6, 28($sp)
     sw $s7, 32($sp)
+    sw $fp, 36($sp)
     move $s0, $a0
-    lui $s7, 0x1f80
-    b .Lfaces_init
-    nop
+    lui $s7, 0x1f80             /* Scratchpad base 0x1F800000 */
+    li $t9, 64
+    b .Lcodes
 
 /* -------------------------------------------------------------------------
  * void srLimbDrawMixed(SrLimbDrawArgs *a0, const uint32_t *gtePal a1, uint32_t *lastPiPtr a2)
  * Transforms mixed-bone limbs into Scratchpad 0x1F800000 (batching 3 verts
  * via RTPT whenever 3 consecutive vertices share the same bone palette), then
- * branches directly into .Lfaces_init with zero extra call overhead.
+ * goes on as srLimbDraw.
  * ------------------------------------------------------------------------- */
     .global srLimbDrawMixed
     .type srLimbDrawMixed, @function
 
 srLimbDrawMixed:
     addiu $sp, $sp, -40
-    sw $ra, 0($sp)
     sw $s0, 4($sp)
     sw $s1, 8($sp)
     sw $s2, 12($sp)
@@ -594,15 +652,17 @@ srLimbDrawMixed:
     sw $s5, 24($sp)
     sw $s6, 28($sp)
     sw $s7, 32($sp)
-
+    sw $fp, 36($sp)
     move $s0, $a0
-    lui $s7, 0x1f80
+    lui $s7, 0x1f80             /* Scratchpad base 0x1F800000 */
     lw $s1, 0($s0)              /* verts */
     move $s2, $s7               /* dst = Scratchpad */
     lw $s3, 8($s0)              /* nv */
     move $s4, $a1               /* gtePal base (32 B/entry) */
     move $s5, $a2               /* lastPiPtr */
     lw $s6, 0($s5)              /* lastPi */
+    li $v1, ALL
+    li $a3, 0
     beqz $s3, .Lmx_done
 
 .Lmx_loop:
@@ -647,24 +707,30 @@ srLimbDrawMixed:
     lhu $t7, 20($s1)
     lhu $t8, 32($s1)
     RTPT
+    addiu $s1, $s1, 36
+    addiu $s3, $s3, -3
     mfc2 $t0, $12
     mfc2 $t1, $13
     mfc2 $t2, $14
-    mfc2 $t3, $17
-    mfc2 $t4, $18
-    mfc2 $t5, $19
+    swc2 $17, 4($s2)
+    swc2 $18, 12($s2)
+    swc2 $19, 20($s2)
     sw $t0, 0($s2)
-    sh $t3, 4($s2)
     sh $t6, 6($s2)
     sw $t1, 8($s2)
-    sh $t4, 12($s2)
     sh $t7, 14($s2)
     sw $t2, 16($s2)
-    sh $t5, 20($s2)
     sh $t8, 22($s2)
-    addiu $s1, $s1, 36
+    subu $t3, $v1, $t0
+    or $a3, $a3, $t0
+    or $a3, $a3, $t3
+    subu $t3, $v1, $t1
+    or $a3, $a3, $t1
+    or $a3, $a3, $t3
+    subu $t3, $v1, $t2
+    or $a3, $a3, $t2
+    or $a3, $a3, $t3
     addiu $s2, $s2, 24
-    addiu $s3, $s3, -3
     bgtz $s3, .Lmx_loop
     b .Lmx_done
 
@@ -675,24 +741,24 @@ srLimbDrawMixed:
     addiu $s3, $s3, -1
     RTPS
     mfc2 $t0, $14
-    mfc2 $t3, $19
+    swc2 $19, 4($s2)
     sw $t0, 0($s2)
-    sh $t3, 4($s2)
     sh $t6, 6($s2)
+    subu $t3, $v1, $t0
+    or $a3, $a3, $t0
+    or $a3, $a3, $t3
     addiu $s1, $s1, 12
     addiu $s2, $s2, 8
     bgtz $s3, .Lmx_loop
 
 .Lmx_done:
     sw $s6, 0($s5)
-    b .Lfaces_init
+    b .Lclassed
     nop
 
 /*
- * unsigned srLimbCodes(unsigned nv, uint8_t *code): what srLimbDraw's points in the scratchpad say about their faces
- * (boss_ps1.cpp nearFaces), one byte a point, all of them together returned:
- *   1 left of the view, 2 right, 4 above, 8 below; 32 x outside -340..679 or y outside -133..373: a face can be larger
- *   than the GPU draws; 16 alone: sz below 16, the point has no place on the screen.
+ * unsigned srLimbCodes(unsigned nv, uint8_t *code): what srLimbDraw has found of the points in the scratchpad (above), one
+ * byte a point, all of them together returned (boss_ps1.cpp nearFaces). Only after a limb whose `codes` are not 0.
  */
     .section .text.srLimbDraw, "ax", @progbits
     .global srLimbCodes
@@ -700,41 +766,13 @@ srLimbDrawMixed:
 
 srLimbCodes:
     lui $a2, 0x1f80
-    li $a3, 319
-    li $t8, 239
     li $v0, 0
-    li $t7, 16
 1:
-    lw $t0, 0($a2)
-    lhu $t1, 4($a2)
+    lbu $t4, CODE($a2)
     addiu $a0, $a0, -1
-    sll $t2, $t0, 16
-    sra $t2, $t2, 16            /* x */
-    sra $t3, $t0, 16            /* y */
-    li $t4, 16
-    slt $t5, $t1, $t7
-    bnez $t5, 2f
-    srl $t4, $t2, 31
-    slt $t5, $a3, $t2
-    sll $t5, $t5, 1
-    or $t4, $t4, $t5
-    srl $t5, $t3, 31
-    sll $t5, $t5, 2
-    or $t4, $t4, $t5
-    slt $t5, $t8, $t3
-    sll $t5, $t5, 3
-    or $t4, $t4, $t5
-    addiu $t5, $t2, 340
-    sltiu $t5, $t5, 1020
-    addiu $t6, $t3, 133
-    sltiu $t6, $t6, 507
-    and $t5, $t5, $t6
-    bnez $t5, 2f
-    ori $t4, $t4, 32
-2:
+    addiu $a2, $a2, 8
     sb $t4, 0($a1)
     or $v0, $v0, $t4
     addiu $a1, $a1, 1
-    addiu $a2, $a2, 8
     bgtz $a0, 1b
     jr $ra

@@ -48,6 +48,7 @@ static void run(uint32_t entry, uint32_t a0, uint32_t a1, uint32_t a2) {
             case 35: r[d] = r[s] - r[t]; break;
             case 36: r[d] = r[s] & r[t]; break;
             case 37: r[d] = r[s] | r[t]; break;
+            case 38: r[d] = r[s] ^ r[t]; break;
             case 42: r[d] = (int32_t)r[s] < (int32_t)r[t]; break;
             case 43: r[d] = r[s] < r[t]; break;
             default: CHECK(0, "instruction %08x at %08x", i, pc - 4);
@@ -61,8 +62,11 @@ static void run(uint32_t entry, uint32_t a0, uint32_t a1, uint32_t a2) {
         case 9: r[t] = r[s] + im; break;
         case 10: r[t] = (int32_t)r[s] < im; break;
         case 11: r[t] = r[s] < (uint32_t)im; break;
+        case 12: r[t] = r[s] & (i & 0xffff); break;
         case 13: r[t] = r[s] | (i & 0xffff); break;
+        case 14: r[t] = r[s] ^ (i & 0xffff); break;
         case 15: r[t] = i << 16; break;
+        case 33: r[t] = (uint32_t)(int32_t)rd<int16_t>(ea); break;
         case 35: r[t] = rd<uint32_t>(ea); break;
         case 36: r[t] = rd<uint8_t>(ea); break;
         case 37: r[t] = rd<uint16_t>(ea); break;
@@ -70,6 +74,7 @@ static void run(uint32_t entry, uint32_t a0, uint32_t a1, uint32_t a2) {
         case 41: wr<uint16_t>(ea, (uint16_t)r[t]); break;
         case 43: wr<uint32_t>(ea, r[t]); break;
         case 50: cop[t] = rd<int32_t>(ea); break;
+        case 58: wr<uint32_t>(ea, (uint32_t)cop[t]); break;
         case 18:
             if (i & 1u << 25) {
                 switch (i & 63) {
@@ -104,9 +109,9 @@ static void limbCall(uint32_t entry, SrLimbDrawArgs *a, const uint32_t *pal, uin
     if (pal) memcpy(ram + 0x3c000, pal, 64 * 32);
     if (last) wr<uint32_t>(L, *last);
     for (int z = 0; z < 1024; z++) wr<uint32_t>(O + z * 4, 0xffffff);
-    const uint32_t w[15] = {V, F, a->nv, a->nf, a->pageHi, a->clutHi, a->cullMode, M, O + (uint32_t)((a->ot - g_ot) * 4), 0,
-                            a->cap, 0, 0, a->zShift, a->tintRgb};
-    for (int k = 0; k < 15; k++) wr<uint32_t>(A + k * 4, w[k]);
+    const uint32_t w[17] = {V, F, a->nv, a->nf, a->pageHi, a->clutHi, a->cullMode, M, O + (uint32_t)((a->ot - g_ot) * 4), 0,
+                            a->cap, 0, 0, a->zShift, a->tintRgb, a->near, 0};
+    for (int k = 0; k < 17; k++) wr<uint32_t>(A + k * 4, w[k]);
     run(entry, A, P, L);
     if (last) *last = rd<uint32_t>(L);
     const uint32_t end = M + rd<uint32_t>(A + 36) * 4;
@@ -125,6 +130,7 @@ static void limbCall(uint32_t entry, SrLimbDrawArgs *a, const uint32_t *pal, uin
     CHECK(prims == rd<uint32_t>(A + 44) && words == rd<uint32_t>(A + 48), "packet count");
     a->prims += prims;
     a->words += words;
+    a->codes = rd<uint32_t>(A + 64);
 }
 extern "C" {
 void srLimbTransform(SrLimbRec *out, const void *verts, unsigned n) {
