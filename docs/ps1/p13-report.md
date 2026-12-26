@@ -2,7 +2,7 @@
 
 **Status:** DONE (2026-12-22) in the emulators; not tried on a console, and nobody has listened to it yet. All seven
 Chaos Emerald stages play at 60 pictures a second, a boost on a special ring in an act leads to them and back, and the
-emerald reaches the save. Gate G3 is the user's decision (§6): its RAM target is **not** met.
+emerald reaches the save. Gate G3: passed by the user on 2026-12-26 with a lower memory margin (§6).
 Brief: `docs/ports/sonic-rush/execution/p13-special-stages.md`.
 
 ## 1. What is in it
@@ -55,6 +55,11 @@ The stage's own heap peaks at 659 of 731–747 KiB, no request refused, no packe
 The brief's `z71 → ss_6` is wrong: the ring leads to the zone's own stage (z61 → 6, z71 → 7), as on the Dreamcast.
 
 ## 6. Gate G3
+
+**Passed 2026-12-26 (the user's decision).** The 10 % memory target (205 KiB free) is **not** met and is accepted as it is: 24 of the 28
+act runs and every Battle Play race have less, the tightest act 63 KiB (`z61/blz`), the tightest race 28 KiB (`cpu61`), debug build.
+In the tests no request for memory was refused and the use does not grow in play. Speed at that date: acts 59.7 to 60.0, bosses about 30,
+Special Stages 59.4 to 60.0 (`p19-report.md`). Not tried on a console. The table is the state on 2026-12-22.
 
 | Asked | State |
 |---|---|
