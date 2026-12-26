@@ -158,13 +158,13 @@ srLimbDraw:
     lwc2 $3, 16($s1)
     lwc2 $4, 24($s1)
     lwc2 $5, 28($s1)
-    lhu $t6, 8($s1)             /* uv0 (hides COP2 load latency) */
+    subu $t3, $v1, $t0          /* (hides COP2 load latency) */
+    or $a3, $a3, $t0
+    RTPT                        /* 23 cycles: the loads from memory below are free */
+    or $a3, $a3, $t3
+    lhu $t6, 8($s1)             /* uv0 */
     lhu $t7, 20($s1)            /* uv1 */
     lhu $t8, 32($s1)            /* uv2 */
-    RTPT
-    subu $t3, $v1, $t0
-    or $a3, $a3, $t0
-    or $a3, $a3, $t3
     subu $t3, $v1, $t1
     or $a3, $a3, $t1
     or $a3, $a3, $t3
@@ -771,12 +771,12 @@ srLimbDrawMixed:
     lwc2 $3, 16($s1)
     lwc2 $4, 24($s1)
     lwc2 $5, 28($s1)
-    lhu $t6, 8($s1)
-    lhu $t7, 20($s1)
-    lhu $t8, 32($s1)
-    RTPT
     addiu $s1, $s1, 36
     addiu $s3, $s3, -3
+    RTPT
+    lhu $t6, 8 - 36($s1)
+    lhu $t7, 20 - 36($s1)
+    lhu $t8, 32 - 36($s1)
     mfc2 $t0, $12
     mfc2 $t1, $13
     mfc2 $t2, $14

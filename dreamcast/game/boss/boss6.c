@@ -265,7 +265,21 @@ static void GetCurrentMtx(int slot, fx32 *pos, fx32 *dir) {
 #ifdef BOSS_PS1_HW
     for (r = 0; r < 3; r++) {
         fx32 vx = pos[r * 3 + 0], vy = pos[r * 3 + 1], vz = pos[r * 3 + 2];
-        u64 l2 = (u64)((s64)vx * vx + (s64)vy * vy + (s64)vz * vz);
+        u64 l2;
+        if (vx < 0x8000 && vx >= -0x8000 && vy < 0x8000 && vy >= -0x8000 && vz < 0x8000 && vz >= -0x8000) { /* the same in 32 bits */
+            u32 n2 = (u32)(vx * vx) + (u32)(vy * vy) + (u32)(vz * vz), q = 0, b = 1u << 30;
+            while (b > n2) b >>= 2;
+            for (; b != 0; b >>= 2) {
+                if (n2 >= q + b) { n2 -= q + b; q = (q >> 1) + b; }
+                else q >>= 1;
+            }
+            if (q == 0) q = 0x40000000u; /* (all three are 0) */
+            dir[r * 3 + 0] = vx * 4096 / (fx32)q;
+            dir[r * 3 + 1] = vy * 4096 / (fx32)q;
+            dir[r * 3 + 2] = vz * 4096 / (fx32)q;
+            continue;
+        }
+        l2 = (u64)((s64)vx * vx + (s64)vy * vy + (s64)vz * vz);
         u64 res = 0, bit = (u64)1 << 62;
         while (bit > l2) bit >>= 2;
         while (bit != 0) {
@@ -2645,13 +2659,18 @@ static void G3_MultMtx33(Boss6NodeRS *rs, const MtxFx33 *m) { boss_model_set_joi
 
 /* Boss6_StoreNodeMatrix (modified: NNS_G3dGetResDictIdxByName -> bossdata.bin joint table; MTX_STORE ->
  * g_boss_mtx_slot[v] = joint world matrix) */
-static dcp_bool Boss6_StoreNodeMatrix(Boss6NodeRS *p, u32 v, u32 k) {
+static dcp_bool Boss6_StoreNodeMatrix(Boss6NodeRS *p, u32 v, u32 which) {
     s32 r = -1;
     s32 expect;
     int i;
-    for (i = 0; i < 4; i++)
-        if (data_ov000_023658bc[i] == k)
-            r = s_joint[i];
+    /* asked for every node: most are none of the four, and the table (boss_data) need not be read for them */
+    for (i = 0; i < 4 && s_joint[i] != p->node; i++) {}
+    if (i < 4) {
+        const u32 *names = data_ov000_023658bc;
+        for (i = 0; i < 4; i++)
+            if (names[i] == names[which])
+                r = s_joint[i];
+    }
     expect = p->node; /* rs->flag & 0x10 (current node valid) is always set in a NODEDESC callback */
     if (r != expect)
         return DCP_FALSE;
@@ -2664,17 +2683,17 @@ static void Boss6_NodeCallback_PelvisAndPro(Boss6NodeRS *w) {
     u16 st = gBoss6->unk10EC;
     switch (st) {
     case 1:
-        if (!Boss6_StoreNodeMatrix(w, 0x1c, data_ov000_023658bc[2]))
+        if (!Boss6_StoreNodeMatrix(w, 0x1c, 2))
             return;
         gBoss6->unk10EC++;
         return;
     case 2:
-        if (!Boss6_StoreNodeMatrix(w, 0x1d, data_ov000_023658bc[1]))
+        if (!Boss6_StoreNodeMatrix(w, 0x1d, 1))
             return;
         gBoss6->unk10EC++;
         return;
     case 3:
-        if (!Boss6_StoreNodeMatrix(w, 0x1e, data_ov000_023658bc[0]))
+        if (!Boss6_StoreNodeMatrix(w, 0x1e, 0))
             return;
         gBoss6->unk10EC = 0;
         w->done = 1; /* w->unk24 = 0; w->unk92 = 0 */
@@ -2691,12 +2710,12 @@ static void Boss6_NodeCallback_PelvisAndPro(Boss6NodeRS *w) {
 static void Store2Nodes(Boss6NodeRS *p) {
     switch (gBoss6->unk10EC) {
     case 1:
-        if (!Boss6_StoreNodeMatrix(p, 0x1d, data_ov000_023658bc[1]))
+        if (!Boss6_StoreNodeMatrix(p, 0x1d, 1))
             return;
         gBoss6->unk10EC++;
         return;
     case 2:
-        if (!Boss6_StoreNodeMatrix(p, 0x1e, data_ov000_023658bc[0]))
+        if (!Boss6_StoreNodeMatrix(p, 0x1e, 0))
             return;
         gBoss6->unk10EC = 0;
         p->done = 1;
@@ -2716,22 +2735,22 @@ static void Boss6_NodeCallback_Store2Nodes_ov000_022e62fc(Boss6NodeRS *p) { Stor
 static void Store4Nodes(Boss6NodeRS *p) {
     switch (gBoss6->unk10EC) {
     case 1:
-        if (!Boss6_StoreNodeMatrix(p, 0x1c, data_ov000_023658bc[2]))
+        if (!Boss6_StoreNodeMatrix(p, 0x1c, 2))
             return;
         gBoss6->unk10EC++;
         return;
     case 2:
-        if (!Boss6_StoreNodeMatrix(p, 0x1d, data_ov000_023658bc[1]))
+        if (!Boss6_StoreNodeMatrix(p, 0x1d, 1))
             return;
         gBoss6->unk10EC++;
         return;
     case 3:
-        if (!Boss6_StoreNodeMatrix(p, 0x1b, data_ov000_023658bc[3]))
+        if (!Boss6_StoreNodeMatrix(p, 0x1b, 3))
             return;
         gBoss6->unk10EC++;
         return;
     case 4:
-        if (!Boss6_StoreNodeMatrix(p, 0x1e, data_ov000_023658bc[0]))
+        if (!Boss6_StoreNodeMatrix(p, 0x1e, 0))
             return;
         gBoss6->unk10EC = 0;
         p->done = 1;

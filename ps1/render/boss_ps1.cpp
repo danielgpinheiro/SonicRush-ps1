@@ -464,12 +464,13 @@ static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
                 }
                 /* pw_unscaled = diag(pi) * pw_rot */
                 int32_t pwu[9];
-                for (int i = 0; i < 3; i++) {
+                const bool plain = pi[0] == 4096 && pi[1] == 4096 && pi[2] == 4096;
+                for (int i = 0; i < 3 && !plain; i++) {
                     pwu[i * 3 + 0] = (int32_t)(((int64_t)pw[i * 3 + 0] * pi[i]) >> 12);
                     pwu[i * 3 + 1] = (int32_t)(((int64_t)pw[i * 3 + 1] * pi[i]) >> 12);
                     pwu[i * 3 + 2] = (int32_t)(((int64_t)pw[i * 3 + 2] * pi[i]) >> 12);
                 }
-                sr::mtx43Mul(w, rs, ps, pwu);
+                sr::mtx43Mul(w, rs, ps, plain ? pw : pwu);
                 for (int k = 9; k < 12; k++) w[k] += pw[k];
                 for (int c = 0; c < 3; c++) {
                     acc[j][c] = (int32_t)(((int64_t)pa[c] * sc[c]) >> 12);
@@ -499,7 +500,8 @@ static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
         const unsigned kind = pe[0], joint = le16(pe + 2);
         int32_t m12[12];
         if (kind == 0 && joint < nj) {
-            memcpy(m12, s_world[joint], sizeof(m12));
+            writeDcmMtxFx(&outPal[p], s_world[joint]);
+            continue;
         } else if ((kind == 2 || kind == 3) && joint < np && joint < p) {
             readDcmMtxFx(&outPal[joint], m12);
             int32_t l[3];
@@ -1253,12 +1255,16 @@ bool bossCamProject(int32_t wx, int32_t wy, int32_t wz, int *outSx, int *outSy, 
     const int32_t ez = (int32_t)((dx * s_camRot[2] + dy * s_camRot[5] + dz * s_camRot[8]) >> 12);
     const int32_t gz = -ez; /* positive in front of camera (Q12 DS px) */
     if (gz <= 0x2000) return false;
-    const int sx = s_camOfx + (int)(((int64_t)ex * s_camH) / gz);
-    const int sy = s_camOfy - (int)(((int64_t)ey * s_camH) / gz);
+    /* camH is at most 1000: up to 2^21 the product has 31 bits, and one instruction divides */
+    auto toScreen = [gz](int32_t v) -> int {
+        return (uint32_t)v + 0x200000u < 0x400000u ? v * s_camH / gz : (int)(((int64_t)v * s_camH) / gz);
+    };
+    const int sx = s_camOfx + toScreen(ex);
+    const int sy = s_camOfy - toScreen(ey);
     if (outSx) *outSx = sx;
     if (outSy) *outSy = sy;
     if (outOtz) *outOtz = bossDepthToOt(gz >> 12, false);
-    if (outScaleQ12) *outScaleQ12 = (int32_t)(((int64_t)s_camH << 24) / gz);
+    if (outScaleQ12) *outScaleQ12 = s_camH < 256 ? (int32_t)(((uint32_t)s_camH << 24) / (uint32_t)gz) : (int32_t)(((int64_t)s_camH << 24) / gz);
     return true;
 }
 

@@ -604,9 +604,7 @@ static inline void normRowQ12(int32_t *v) {
     const int32_t a = v[0] >> 2, b = v[1] >> 2, c = v[2] >> 2;
     const uint32_t l = isqrt32((uint32_t)(a * a + b * b + c * c)) << 2;
     if (l == 0) return;
-    v[0] = (int32_t)(((int64_t)v[0] << 12) / (int32_t)l);
-    v[1] = (int32_t)(((int64_t)v[1] << 12) / (int32_t)l);
-    v[2] = (int32_t)(((int64_t)v[2] << 12) / (int32_t)l);
+    for (int k = 0; k < 3; k++) v[k] = v[k] * 4096 / (int32_t)l; /* (the squares above hold up to 2^17) */
 }
 
 /* Pose animId at frameInt into s_world; when blendAnim >= 0 every joint is first mixed with blendAnim at
