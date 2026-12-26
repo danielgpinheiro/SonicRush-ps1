@@ -1892,15 +1892,9 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
         int32_t tmp[12];
         if (kind == 0 && joint < nj) {
             const int32_t *w = s_world[joint];
-            for (int i = 0; i < 3; i++) {
-                const int64_t a0 = w[i * 3 + 0], a1 = w[i * 3 + 1], a2 = w[i * 3 + 2];
-                tmp[i * 3 + 0] = (int32_t)((a0 * mv[0] + a1 * mv[3] + a2 * mv[6]) >> 16);
-                tmp[i * 3 + 1] = (int32_t)((a0 * mv[1] + a1 * mv[4] + a2 * mv[7]) >> 16);
-                tmp[i * 3 + 2] = (int32_t)((a0 * mv[2] + a1 * mv[5] + a2 * mv[8]) >> 16);
-            }
-            tmp[9]  = (int32_t)(((int64_t)w[9] * mv[0] + (int64_t)w[10] * mv[3] + (int64_t)w[11] * mv[6]) >> 16) + (mv[9] >> 4);
-            tmp[10] = (int32_t)(((int64_t)w[9] * mv[1] + (int64_t)w[10] * mv[4] + (int64_t)w[11] * mv[7]) >> 16) + (mv[10] >> 4);
-            tmp[11] = (int32_t)(((int64_t)w[9] * mv[2] + (int64_t)w[10] * mv[5] + (int64_t)w[11] * mv[8]) >> 16) + (mv[11] >> 4);
+            sr::mtx43Mul(tmp, w, w + 9, mv);
+            for (int k = 0; k < 12; k++) tmp[k] >>= 4;
+            for (int k = 9; k < 12; k++) tmp[k] += mv[k] >> 4;
         } else {
             for (int k = 0; k < 12; k++) tmp[k] = mv[k] >> 4;
         }
@@ -1970,6 +1964,15 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
     const uint32_t cmdTri = semi ? 0x26808080u : 0x24808080u;
     const uint32_t cmdQuad = semi ? 0x2E808080u : 0x2C808080u;
 
+#ifdef __mips__
+    SrMenuLimbArgs ml{};
+    ml.cull = cull | (semi ? 1u << 25 : 0u);
+    ml.w = w;
+    ml.wEnd = wEnd;
+    ml.otBase = otBase;
+    ml.otRange = otRange;
+    ml.ambient = lit ? ambQ : -1;
+#endif
     for (unsigned li = 0; li < s_h.nl; li++) {
         const uint8_t *le = lim->data + (s_h.fl + li) * 16u;
         const unsigned vis = le[11];
@@ -1990,52 +1993,12 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
         const uint8_t *baseV = vtx->data + (s_h.fv + fv) * kVtxBytes;
         const unsigned countV = nv > 64 ? 64 : nv;
         if (!mixedPal) bind(pi);
-
-        const uint32_t *vk = reinterpret_cast<const uint32_t *>(baseV); /* 12 B a point (pack_menus.py vtx12n) */
-        unsigned k = 0;
-#ifdef __mips__
-        if (!mixedPal && countV) {
-            /* the loop below for a limb with one matrix (a figure has 2,700 points): straight into the GTE, and what does
-             * not need its answer while it works */
-            Pt *o = pt, *const oEnd = pt + countV;
-            const uint32_t *v = vk;
-            uint32_t x, y, z;
-            asm volatile(
-                ".set push\n\t.set noreorder\n"
-                "1:\n\t"
-                "lwc2 $0, 0(%[v])\n\t"
-                "lwc2 $1, 4(%[v])\n\t"
-                "lhu %[x], 8(%[v])\n\t"
-                "addiu %[v], %[v], 12\n\t"
-                "cop2 0x0480012\n\t"
-                "sw %[x], 8(%[o])\n\t"
-                "sw $zero, 12(%[o])\n\t"
-                "mfc2 %[x], $25\n\t"
-                "mfc2 %[y], $26\n\t"
-                "mfc2 %[z], $27\n\t"
-                "sra %[x], %[x], 8\n\t"
-                "sra %[y], %[y], 8\n\t"
-                "andi %[x], %[x], 0xffff\n\t"
-                "sll %[y], %[y], 16\n\t"
-                "or %[x], %[x], %[y]\n\t"
-                "sra %[z], %[z], 8\n\t"
-                "sw %[x], 0(%[o])\n\t"
-                "sw %[z], 4(%[o])\n\t"
-                "addiu %[o], %[o], 16\n\t"
-                "bne %[o], %[e], 1b\n\t"
-                "nop\n\t"
-                ".set pop"
-                : [v] "+r"(v), [o] "+r"(o), [x] "=&r"(x), [y] "=&r"(y), [z] "=&r"(z)
-                : [e] "r"(oEnd)
-                : "memory");
-            k = countV;
-        }
-#endif
-        for (; k < countV; k++, vk += 3) {
-            const uint32_t w1 = vk[1], w2 = vk[2];
+        const uint32_t *const vk = reinterpret_cast<const uint32_t *>(baseV); /* 12 B a point (pack_menus.py vtx12n) */
+        auto point = [&](unsigned k) {
+            const uint32_t *const v = vk + k * 3u;
+            const uint32_t w1 = v[1], w2 = v[2];
             Pt &o = pt[k];
-            if (mixedPal) bind((w1 >> 16) & 0xffu); /* the byte after it is the normal's x */
-            write<Register::VXY0, Unsafe>(vk[0]);
+            write<Register::VXY0, Unsafe>(v[0]);
             write<Register::VZ0, Safe>(w1);
             Kernels::rtv0tr();
             const int32_t sx = (int32_t)readRaw<Register::MAC1>() >> 8;
@@ -2044,7 +2007,27 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
             o.sz = (int32_t)readRaw<Register::MAC3>() >> 8;
             o.uv = w2 & 0xffffu;
             o.shade = lit && mixedPal ? lightOf(w1, w2) : 0u; /* (the light matrix is the point's own now) */
+        };
+        if (mixedPal) { /* its points are in the order of their matrices (pack_menus.py) */
+            const uint8_t *own = baseV + 6; /* the byte after it is the normal's x */
+            unsigned is = ~0u;
+            for (unsigned k = 0; k < countV; k++, own += kVtxBytes) {
+                if (*own != is) bind(is = *own);
+                point(k);
+            }
         }
+#ifdef __mips__
+        ml.points = mixedPal ? pt : nullptr;
+        ml.verts = baseV;
+        ml.faces = fac->data + (s_h.ff + ff) * 8u;
+        ml.nv = countV;
+        ml.nf = nf;
+        ml.pageHi = pageHi;
+        ml.clutHi = clutHi;
+        srMenuLimb(&ml); /* a figure has 2,700 points and 1,500 faces: the loop below, in assembly */
+        if (ml.full) break;
+#else
+        for (unsigned k = 0; k < countV && !mixedPal; k++) point(k);
 
         const uint32_t *fw = reinterpret_cast<const uint32_t *>(fac->data + (s_h.ff + ff) * 8u);
         for (unsigned fi = 0; fi < nf; fi++, fw += 2) {
@@ -2118,7 +2101,12 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
             }
         }
         if (full) break;
+#endif
     }
+#ifdef __mips__
+    w = ml.w;
+    prims = ml.prims;
+#endif
     const uint32_t end = (uint32_t)(w - cf.arena);
     cf.prims = prims;
     cf.words = end - cf.used - prims;

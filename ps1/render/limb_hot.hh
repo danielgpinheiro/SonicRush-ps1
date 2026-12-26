@@ -66,7 +66,25 @@ struct SrLimbRun {
 };
 static_assert(sizeof(SrLimbRun) == 104 || sizeof(void *) != 4, "limb_hot.S srLimbRun reads these offsets");
 
+/* a limb of a front-end figure (limb_hot.S srMenuLimb, pm1MenuDrawOrtho) */
+struct SrMenuLimbArgs {
+    const void *verts;     /* +0 */
+    const void *faces;     /* +4 */
+    uint32_t nv, nf;       /* +8 */
+    uint32_t pageHi, clutHi; /* +16 */
+    uint32_t cull;         /* +24: 0, 1 (front), 2 (back) | see-through << 25 */
+    uint32_t *w, *wEnd;    /* +28: the list (w in/out) */
+    uint32_t *otBase;      /* +36 */
+    int32_t otRange;       /* +40 */
+    uint32_t prims;        /* +44 (in/out) */
+    int32_t ambient;       /* +48: below 0 = no light */
+    uint32_t full;         /* +52 (out): the list has no room */
+    const void *points;    /* +56: made already (16 bytes each), or null: srMenuLimb makes them, in the scratchpad */
+};
+static_assert(sizeof(SrMenuLimbArgs) == 60 || sizeof(void *) != 4, "limb_hot.S srMenuLimb reads these offsets");
+
 extern "C" {
+void srMenuLimb(SrMenuLimbArgs *args);
 void srLimbTransform(SrLimbRec *out, const void *verts, unsigned count);
 void srLimbDraw(SrLimbDrawArgs *args);
 void srLimbDrawWin(SrLimbDrawArgs *args); /* each packet between args->window and its reset */

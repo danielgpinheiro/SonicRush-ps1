@@ -1104,3 +1104,290 @@ srLimbRun:
     addiu $sp, $sp, 56
     jr $ra
 #endif
+
+#ifndef LIMB_WIN
+/* -------------------------------------------------------------------------
+ * void srMenuLimb(SrMenuLimbArgs *a0) (limb_hot.hh): a limb of a front-end figure (pm1MenuDrawOrtho has the same in C,
+ * for the host). The points in the scratchpad, 16 B each: sxy, sz, uv, shade (0: not made yet;
+ * the first face in sight that needs it makes it: half the faces look away).
+ *   0 verts   4 faces    8 nv     12 nf     16 pageHi  20 clutHi  24 cull | semi << 25  28 w (in / out)
+ *  32 wEnd   36 otBase  40 otRange  44 prims (in / out)  48 ambient, below 0: no light  52 full (out)
+ *  56 the points, made already (a limb with more matrices), or 0
+ * ------------------------------------------------------------------------- */
+#define RTV0 cop2 0x0480012
+#define LIGHT cop2 0x04ae412        /* the light matrix * V1, IR limited to 0 */
+#define SHADE(q, out) \
+    lw out, 12(q); \
+    subu $v0, q, $s7; \
+    bnez out, 9f; \
+    srl $v1, $v0, 2; \
+    subu $v0, $v0, $v1; \
+    addu $v0, $v0, $s1; \
+    lw $v1, 4($v0);                 /* the normal's x: bits 24-31 */ \
+    lw $v0, 8($v0);                 /* y: 16-23, z: 24-31 */ \
+    sra $v1, $v1, 24; \
+    andi $v1, $v1, 0xffff; \
+    sra out, $v0, 24; \
+    mtc2 out, $3; \
+    sll $v0, $v0, 8; \
+    sra $v0, $v0, 24; \
+    sll $v0, $v0, 16; \
+    or $v1, $v1, $v0; \
+    mtc2 $v1, $2; \
+    nop; \
+    nop; \
+    LIGHT; \
+    mfc2 out, $9; \
+    nop; \
+    addu out, out, $t7; \
+    sltiu $v0, out, 129; \
+    bnez $v0, 8f; \
+    li out, 128; \
+8:  sll $v0, out, 8; \
+    or $v0, $v0, out; \
+    sll $v1, out, 16; \
+    or out, $v0, $v1; \
+    lui $v1, 0x0100; \
+    or out, out, $v1; \
+    sw out, 12(q); \
+9:
+#define OUTSIDE \
+    andi $v1, $ra, 1; \
+    beqz $v1, 7f; \
+    subu $v0, $zero, $v0; \
+7:
+
+    .section .text.menusovl, "ax", @progbits
+    .global srMenuLimb
+    .type srMenuLimb, @function
+srMenuLimb:
+    addiu $sp, $sp, -40
+    sw $s0, 0($sp)
+    sw $s1, 4($sp)
+    sw $s2, 8($sp)
+    sw $s3, 12($sp)
+    sw $s4, 16($sp)
+    sw $s5, 20($sp)
+    sw $s6, 24($sp)
+    sw $s7, 28($sp)
+    sw $fp, 32($sp)
+    sw $ra, 36($sp)
+    move $s0, $a0
+    lw $s7, 56($s0)
+    lw $s1, 0($s0)
+    bnez $s7, .Lmpoints
+    lui $s7, 0x1f80
+    lw $t3, 8($s0)
+    move $a1, $s1
+    beqz $t3, .Lmdone
+    sll $t3, $t3, 4
+    addu $t3, $t3, $s7
+    move $a0, $s7
+.Lmpoint:
+    lwc2 $0, 0($a1)
+    lwc2 $1, 4($a1)
+    addiu $a0, $a0, 16
+    addiu $a1, $a1, 12
+    RTV0
+    lhu $t0, -4($a1)
+    sw $zero, -4($a0)
+    sw $t0, -8($a0)
+    mfc2 $t0, $25
+    mfc2 $t1, $26
+    mfc2 $t2, $27
+    sra $t0, $t0, 8
+    sra $t1, $t1, 8
+    andi $t0, $t0, 0xffff
+    sll $t1, $t1, 16
+    or $t0, $t0, $t1
+    sra $t2, $t2, 8
+    sw $t0, -16($a0)
+    sw $t2, -12($a0)
+    bne $a0, $t3, .Lmpoint
+.Lmpoints:
+    lw $s2, 4($s0)
+    lw $s3, 12($s0)
+    lw $t8, 16($s0)
+    sll $s3, $s3, 3
+    addu $s3, $s3, $s2
+    lw $t9, 20($s0)
+    lw $ra, 24($s0)
+    lw $s4, 28($s0)
+    lw $s5, 32($s0)
+    lw $s6, 36($s0)
+    lw $fp, 40($s0)
+    lw $t6, 44($s0)
+    lw $t7, 48($s0)
+    beq $s2, $s3, .Lmdone
+.Lmface:
+    lw $t0, 4($s2)
+    lbu $t5, 0($s2)
+    addiu $s2, $s2, 8
+    sll $a0, $t0, 4
+    andi $a0, $a0, 0x3f0
+    addu $a0, $a0, $s7
+    srl $a1, $t0, 4
+    andi $a1, $a1, 0x3f0
+    addu $a1, $a1, $s7
+    srl $a2, $t0, 12
+    andi $a2, $a2, 0x3f0
+    addu $a2, $a2, $s7
+    andi $v1, $ra, 3
+    addiu $t5, $t5, -4              /* 0: four corners */
+    beqz $v1, .Lmseen
+    lwc2 $12, 0($a0)
+    lwc2 $13, 0($a1)
+    lwc2 $14, 0($a2)
+    srl $a3, $t0, 20
+    andi $a3, $a3, 0x3f0
+    NCLIP
+    addu $a3, $a3, $s7
+    mfc2 $v0, $24
+    nop
+    OUTSIDE
+    bltz $v0, .Lmseen
+    bnez $t5, .Lmnext
+    lwc2 $12, 0($a1)
+    lwc2 $13, 0($a3)
+    lwc2 $14, 0($a2)
+    nop
+    nop
+    NCLIP
+    mfc2 $v0, $24
+    nop
+    OUTSIDE
+    bgez $v0, .Lmnext
+.Lmseen:
+    srl $a3, $t0, 20
+    andi $a3, $a3, 0x3f0
+    addu $a3, $a3, $s7
+    beqz $t5, 1f
+    move $a3, $a2
+1:  lw $t0, 4($a0)
+    lw $t1, 4($a1)
+    lw $t2, 4($a2)
+    lw $t3, 4($a3)
+    addu $t0, $t0, $t1
+    addu $t0, $t0, $t2
+    addu $t0, $t0, $t3
+    sra $t0, $t0, 2
+    bgez $t0, 1f
+    move $t0, $zero
+1:  slt $v0, $fp, $t0
+    beqz $v0, 1f
+    move $t0, $fp
+1:  sll $t0, $t0, 2
+    addu $t4, $t0, $s6              /* its bucket */
+    bltz $t7, .Lmflat
+
+    /* with light: 12 words, or 9 */
+    li $t3, 12
+    beqz $t5, 1f
+    li $t3, 9
+1:  sll $v0, $t3, 2
+    addu $v0, $v0, $s4
+    addiu $v0, $v0, 4
+    sltu $v1, $s5, $v0
+    bnez $v1, .Lmfull
+    SHADE($a0, $t0)
+    SHADE($a1, $t1)
+    SHADE($a2, $t2)
+    lw $v0, 0($a0)
+    lw $v1, 8($a0)
+    sw $v0, 8($s4)
+    or $v1, $v1, $t9
+    sw $v1, 12($s4)
+    sw $t1, 16($s4)
+    lw $v0, 0($a1)
+    lw $v1, 8($a1)
+    sw $v0, 20($s4)
+    or $v1, $v1, $t8
+    sw $v1, 24($s4)
+    sw $t2, 28($s4)
+    lw $v0, 0($a2)
+    lw $v1, 8($a2)
+    sw $v0, 32($s4)
+    sw $v1, 36($s4)
+    lui $t2, 0x3300
+    bnez $t5, 1f
+    SHADE($a3, $t1)
+    lw $v0, 0($a3)
+    lw $v1, 8($a3)
+    sw $t1, 40($s4)
+    sw $v0, 44($s4)
+    sw $v1, 48($s4)
+    lui $t2, 0x3b00
+1:  addu $t2, $t2, $t0              /* (+ the 1 of the shade's bit 24) */
+    b .Lmlink
+
+.Lmflat:
+    li $t3, 9
+    beqz $t5, 1f
+    li $t3, 7
+1:  sll $v0, $t3, 2
+    addu $v0, $v0, $s4
+    addiu $v0, $v0, 4
+    sltu $v1, $s5, $v0
+    bnez $v1, .Lmfull
+    lw $v0, 0($a0)
+    lw $v1, 8($a0)
+    sw $v0, 8($s4)
+    or $v1, $v1, $t9
+    sw $v1, 12($s4)
+    lw $v0, 0($a1)
+    lw $v1, 8($a1)
+    sw $v0, 16($s4)
+    or $v1, $v1, $t8
+    sw $v1, 20($s4)
+    lw $v0, 0($a2)
+    lw $v1, 8($a2)
+    sw $v0, 24($s4)
+    sw $v1, 28($s4)
+    li $t2, 0x24808080
+    bnez $t5, .Lmlink
+    lw $v0, 0($a3)
+    lw $v1, 8($a3)
+    sw $v0, 32($s4)
+    sw $v1, 36($s4)
+    li $t2, 0x2c808080
+.Lmlink:
+    lui $v1, 0x0200
+    and $v1, $v1, $ra               /* see-through */
+    or $t2, $t2, $v1
+    sw $t2, 4($s4)
+    lw $v0, 0($t4)
+    sll $v1, $t3, 24
+    sll $v0, $v0, 8
+    srl $v0, $v0, 8
+    or $v0, $v0, $v1
+    sw $v0, 0($s4)
+    sll $v1, $s4, 8
+    srl $v1, $v1, 8
+    sw $v1, 0($t4)
+    sll $t3, $t3, 2
+    addu $s4, $s4, $t3
+    addiu $s4, $s4, 4
+    addiu $t6, $t6, 1
+.Lmnext:
+    bne $s2, $s3, .Lmface
+    b .Lmout
+.Lmfull:
+    li $v0, 1
+    sw $v0, 52($s0)
+.Lmout:
+    sw $s4, 28($s0)
+    sw $t6, 44($s0)
+.Lmdone:
+    lw $s0, 0($sp)
+    lw $s1, 4($sp)
+    lw $s2, 8($sp)
+    lw $s3, 12($sp)
+    lw $s4, 16($sp)
+    lw $s5, 20($sp)
+    lw $s6, 24($sp)
+    lw $s7, 28($sp)
+    lw $fp, 32($sp)
+    lw $ra, 36($sp)
+    addiu $sp, $sp, 40
+    jr $ra
+#endif
