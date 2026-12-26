@@ -586,8 +586,8 @@ static uint32_t *limbPrim(unsigned words, int otz) {
 }
 /* a DS colour (5 bits a channel) as a GPU tint, 0x80 = the texture as it is */
 static inline uint32_t tint15(uint32_t c) {
-    auto k = [c](unsigned s) { return ((c >> s & 31u) * 132u + 16u) >> 5; };
-    return k(0) | k(5) << 8 | k(10) << 16;
+    const uint32_t k = (c & 31u) | (c & 0x3e0u) << 3 | (c & 0x7c00u) << 6; /* (each channel * 132 + 16) >> 5 */
+    return (k << 2) + ((k + 0x040404u) >> 3 & 0x070707u);
 }
 static inline uint32_t vertTint(const uint8_t *v) { return tint15(le16(v + 10)); }
 struct SkyV { int16_t x, y, z; uint8_t u, v; int32_t sxy, sz, vz; uint32_t rgb; };
@@ -810,7 +810,7 @@ __attribute__((noinline, optimize("O2"))) static int nearFaces(const SrLimbDrawA
             if (y > y1) y1 = y;
         }
         if (!(any & kBehind) && x1 - x0 < 1020 && y1 - y0 < 508 && x0 >= -1020 && x1 <= 1020 && y0 >= -510 && y1 <= 510) continue;
-        drawn += skySplitFace(da.verts, fe, 0x24000000u | (da.tintRgb & 0xffffffu), false, da.pageHi, da.clutHi);
+        drawn += skySplitFace(da.verts, fe, 0x24000000u | (da.tintRgb & 0x02ffffffu), false, da.pageHi, da.clutHi);
     }
     return drawn;
 }
@@ -2388,7 +2388,8 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
         const bool cullBack  = (mflags & kMfCullBack) != 0;
         const bool cullFront = (mflags & kMfCullFront) != 0;
         cullMode = (cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u);
-        if (keep && !isTrans && !untex && !(mflags & kMfUvAnim))
+        if (isTrans) effTint |= 0x02000000u; /* the packets' see-through bit: srLimbDraw takes it with the colour */
+        if (keep && !untex && !(mflags & kMfUvAnim))
             looks[matIdx] = {(uint16_t)(pageHi >> 16), (uint8_t)cullMode, 1, clutHi, effTint};
         } else if (!shown) continue;
         da.tintRgb = effTint;
@@ -2399,7 +2400,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
         s_before = untex && isTrans ? 0xE1000200u | blend : 0;
         const bool moving = (mflags & kMfUvAnim) && !untex;
 
-        if (fastAsm && !isTrans && !untex && !moving && !s_paint) {
+        if (fastAsm && !untex && !moving && !s_paint) {
             da.verts = baseV; da.faces = baseF;
             da.nv = countV; da.nf = nf;
             da.pageHi = pageHi; da.clutHi = clutHi;
