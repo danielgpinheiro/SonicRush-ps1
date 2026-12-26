@@ -64,6 +64,7 @@ const ZfxLine *zonefx_lines(void);       /* the 192 window rows of the BG */
 int  zonefx_bldy_level(void);            /* current EVY (0..16) */
 int  zonefx_water_row(void);             /* first tinted row of the window (192 = none) */
 const uint16_t *zonefx_palette(int which);/* 0 = map tiles, 1 = BG, 2 / 3 = tinted (as shown) */
+u16  zonefx_palette_gen(int which);      /* another number = other colours in zonefx_palette(which) */
 u32  zonefx_palette_updates(void);       /* palette RAM rewrites so far */
 /* ZoneFx_Zone3Boss_Update (Mirage Road boss arena: gBossStatus & 1): the three light
  * colours (BGR555) the 3D lights use this frame; 0 = no change */

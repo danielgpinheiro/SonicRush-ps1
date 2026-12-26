@@ -102,6 +102,7 @@ typedef struct {
     LfoParam lfo; int lfoCounter, lfoDelayCnt;
     int volume; /* last computed volume register (vol | shift<<8) */
     int regTimer, regPan;
+    int tmBase, tmPitch, tmOut; /* what calc_timer gave last (tmOut 0: nothing yet) */
     int stopReq; /* stop at next register update */
     const SndBank *bank; /* the bank of the note's wave */
 } ExChan;
@@ -556,7 +557,12 @@ static void exchannel_main(void) {
             e->stopReq = 1; chan_finished(i); voices--;
         } else {
             e->volume = calc_volume(vol);
-            int tm = calc_timer(e->baseTimer, pitch);
+            int tm;
+            if (!e->tmOut || e->baseTimer != e->tmBase || pitch != e->tmPitch) { /* (most notes hold their pitch) */
+                e->tmBase = e->baseTimer; e->tmPitch = pitch;
+                e->tmOut = calc_timer(e->baseTimer, pitch);
+            }
+            tm = e->tmOut;
             if (e->type == 1) tm &= 0xFFFC;
             pan += 0x40; if (pan < 0) pan = 0; else if (pan > 127) pan = 127;
             e->regTimer = tm; e->regPan = pan;

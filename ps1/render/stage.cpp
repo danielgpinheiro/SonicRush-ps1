@@ -89,6 +89,7 @@ static uint16_t s_zfxBgPals[kMaxBgPals][256] STAGE_WORK;
 static int s_zfxNumBgPals;
 static uint16_t s_zfxSent[4][256] STAGE_WORK;
 static uint8_t s_zfxSentOk[4];
+static uint16_t s_zfxGen[4];   /* zonefx_palette_gen of what was sent */
 static bool s_zfxAttached;
 static int s_zfxZone = -1;
 
@@ -900,6 +901,9 @@ void stageZoneFxSync(const StagePack &pack) {
     for (int k = 0; k < nPal; k++) {
         const uint16_t *src = zonefx_palette(k);
         if (!src) continue;
+        const uint16_t gen = zonefx_palette_gen(k);
+        if (s_zfxSentOk[k] && gen == s_zfxGen[k]) continue;
+        s_zfxGen[k] = gen;
         unsigned lo = 256, hi = 0;
         if (!s_zfxSentOk[k]) {
             lo = 0; hi = 256;

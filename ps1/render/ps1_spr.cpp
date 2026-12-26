@@ -840,9 +840,8 @@ void ps1UiEmit(int screenFlash, bool bright) {
         const bool semi = alpha < 0xd8;
         const unsigned abr = alpha >= 0x60 ? 0u : 1u;
         const uint32_t pm = (semi && abr == 1) ? alpha : 255u;
-        const uint32_t r = (((q->argb >> 16) & 0xffu) * pm) / 255u;
-        const uint32_t g = (((q->argb >> 8) & 0xffu) * pm) / 255u;
-        const uint32_t b = ((q->argb & 0xffu) * pm) / 255u;
+        uint32_t r = (q->argb >> 16) & 0xffu, g = (q->argb >> 8) & 0xffu, b = q->argb & 0xffu;
+        if (pm != 255u) { r = r * pm / 255u; g = g * pm / 255u; b = b * pm / 255u; }
 
         if (q->tex < 0) {
             const uint32_t bgr = (b << 16) | (g << 8) | r;

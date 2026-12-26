@@ -242,6 +242,11 @@ static void bg_zone2_lines(void) {
         if (t % 8 == 0)
             spd -= spd / 10;
         s_lines[i].x = (u16)(x + (u16)(((0x500 - t) * SIN(ang)) >> 20));
+        if (t >= 32) {   /* its angle has gone round once */
+            s_lines[i].y = s_lines[i - 32].y;
+            t++;
+            continue;
+        }
         /* (wave.unk4 << ((wave.unk4 << 9) + 10)): an ARM register shift uses the low byte,
          * which is 10 */
         s_lines[i].y = (u16)(y + ((COS((u16)((t << 11) - (c << 10))) << 5) >> 16));
@@ -578,6 +583,10 @@ static void darken(u16 *pal, int evy) {
     }
 }
 
+/* how often each palette as shown (s_show) was made: the same number = the same colours */
+static u16 s_show_gen[2];
+static u8 s_show_old;   /* the palettes as shown are not from s_buf as it is */
+static s16 s_show_bldy, s_show_alarm;
 /* ZoneFx_Update (+ ZoneFx_Zone2/5 tasks) */
 static void zone_fx_update(void) {
     u8 dirty[2] = { 0, 0 };
@@ -634,6 +643,7 @@ static void zone_fx_update(void) {
             for (j = 0; j < 4; j++)
                 p[j] = p[j + 1];
             p[j] = (u16)((t & 0x7fff) | (p[j] & 0x8000));
+            dirty[0] = 1;
         }
         s_water_row = camera_window_split_raw();
         if (!(g_obj_camera[0].flags & 0x1000000) || (g_obj_camera[0].flags & 0x2000000))
@@ -648,18 +658,30 @@ static void zone_fx_update(void) {
     default:
         break;
     }
-    /* the palettes as shown: BLDY (zone 4), the alarm (zone 5), the tint (zone 2) */
-    memcpy(s_show[0], s_buf[0], 512);
-    memcpy(s_show[1], s_buf[1], 512);
-    if (s_fx_kind == 4) {
-        darken(s_show[0], s_bldy[0]);
-        darken(s_show[1], s_bldy[0]);
-    }
-    if (s_fx_kind == 5 && (g_obj_camera[0].flags34 & 0x10000))
-        zone5_alarm(s_show[1]);
-    if (s_fx_kind == 2) {
-        zone2_tint(s_show[2], s_buf[0]);
-        zone2_tint(s_show[3], s_buf[1]);
+    /* the palettes as shown: BLDY (zone 4), the alarm (zone 5), the tint (zone 2). Only those that changed: most
+     * pictures change none */
+    {
+        const s16 bldy = s_fx_kind == 4 ? (s16)s_bldy[0] : 0;
+        const int alarm = s_fx_kind == 5 && (g_obj_camera[0].flags34 & 0x10000) != 0;
+        if (s_show_old || bldy != s_show_bldy)
+            dirty[0] = dirty[1] = 1;
+        if (alarm || s_show_alarm)
+            dirty[1] = 1;
+        s_show_old = 0;
+        s_show_bldy = bldy;
+        s_show_alarm = (s16)alarm;
+        for (i = 0; i < 2; i++) {
+            if (!dirty[i])
+                continue;
+            s_show_gen[i]++;
+            memcpy(s_show[i], s_buf[i], 512);
+            if (bldy)
+                darken(s_show[i], bldy);
+            if (i == 1 && alarm)
+                zone5_alarm(s_show[1]);
+            if (s_fx_kind == 2)
+                zone2_tint(s_show[2 + i], s_buf[i]);
+        }
     }
 }
 
@@ -716,6 +738,7 @@ int zonefx_water_row(void) {
     return s_fx_kind == 2 ? (s_water_row < 0 ? 0 : s_water_row > 192 ? 192 : s_water_row) : 192;
 }
 const uint16_t *zonefx_palette(int which) { return s_show[which & 3]; }
+u16 zonefx_palette_gen(int which) { return s_show_gen[which & 1]; }
 u32 zonefx_palette_updates(void) { return s_pal_writes; }
 
 /* ZoneFx_Zone3Boss_Update: every 7 frames of the fight the lights alternate */
@@ -775,6 +798,7 @@ void zonefx_init(struct Level *lv, int zone, int act) {
     }
 #endif
     memcpy(s_buf, s_base, sizeof(s_buf));
+    s_show_old = 1;
     s_bldy_on = 0;
     if (!s_data_ok && s_fx_kind != 2)
         s_fx_kind = 0;
@@ -798,6 +822,8 @@ void zonefx_init(struct Level *lv, int zone, int act) {
 #endif
     memcpy(s_show[0], s_buf[0], 512);
     memcpy(s_show[1], s_buf[1], 512);
+    s_show_gen[0]++;
+    s_show_gen[1]++;
     s_on = 1;
     camera_set_zone_hook(zonefx_update);
     zone_bg_update();   /* the first frame's line table (Init + one update) */
@@ -949,6 +975,7 @@ void zonefx_host_reinit_palettes(void) {
     int i;
     const u8 (*tab)[8] = s_fx_kind == 4 ? s_data.z4_anim : s_fx_kind == 5 ? s_data.z5_anim : s_data.z7_anim;
     memcpy(s_buf, s_base, sizeof(s_buf));
+    s_show_old = 1;
     for (i = 0; i < s_n_ent; i++)
         ZoneFx_InitPaletteAnim(&s_ent[i], tab[i]);
 }
