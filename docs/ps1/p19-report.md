@@ -14,7 +14,7 @@ A line is 63.56 µs: 263 lines are one picture at 60 fps, 526 at 30 fps. Late = 
 | Bosses 30 fps, p99 <= 470 lines, none late | not met: 28.7 to 30.0; only `extra` comes near the p99 (477) |
 | Battle Play 30 pictures in every second | not met: 26.5 to 30.0; only `pads52` and `pads71` hold every second |
 | Special Stages 60 fps | not met: 58.9 to 59.9, worst seconds 51 to 58 (REG-171) |
-| Menus 60 fps | not met and not improved: 57.5, worst second 39 |
+| Menus 60 fps | not met: 58.4, worst second 42 (57.5 and 39 in the tables below, which are from before the last change to the figures) |
 | 3D cutscenes 30 fps | `transform` and `demo2` on average; `demo1` 28.6 |
 | Shorter loads, 10 % of RAM free, rendering list (WP7) | not done |
 
@@ -158,6 +158,7 @@ Other scenes:
 | `e01cf7a3` | fix: zonefx.c builds with the host compiler again and the debug program keeps its 1 KiB margin (REG-010): no O2 for one function |
 | `97ed479e` | perf: routines that run in turn sit next to each other (ps1/hot.ld), so they stop throwing each other out of the instruction cache |
 | `6b075f4a` | perf: the sound driver finds the tracks that play from their channels and advances a voice by a kept step (same registers, 1.28 million frames compared) |
+| next commit | the menus' figures: a point straight into the GTE. Menus 57.5 -> 58.4 fps, late pictures 220 -> 149, 216.6 -> 209.2 lines; 152 pictures compared, equal but for the build number |
 
 `df51ad64` was committed with the fast suite failing (REG-010; the camera and vs host suites did not compile). `e01cf7a3`
 fixes it: do not stop at `df51ad64` when bisecting.

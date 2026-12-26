@@ -1990,7 +1990,46 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
         if (!mixedPal) bind(pi);
 
         const uint32_t *vk = reinterpret_cast<const uint32_t *>(baseV); /* 12 B a point (pack_menus.py vtx12n) */
-        for (unsigned k = 0; k < countV; k++, vk += 3) {
+        unsigned k = 0;
+#ifdef __mips__
+        if (!mixedPal && countV) {
+            /* the loop below for a limb with one matrix (a figure has 2,700 points): straight into the GTE, and what does
+             * not need its answer while it works */
+            Pt *o = pt, *const oEnd = pt + countV;
+            const uint32_t *v = vk;
+            uint32_t x, y, z;
+            asm volatile(
+                ".set push\n\t.set noreorder\n"
+                "1:\n\t"
+                "lwc2 $0, 0(%[v])\n\t"
+                "lwc2 $1, 4(%[v])\n\t"
+                "lhu %[x], 8(%[v])\n\t"
+                "addiu %[v], %[v], 12\n\t"
+                "cop2 0x0480012\n\t"
+                "sw %[x], 8(%[o])\n\t"
+                "sw $zero, 12(%[o])\n\t"
+                "mfc2 %[x], $25\n\t"
+                "mfc2 %[y], $26\n\t"
+                "mfc2 %[z], $27\n\t"
+                "sra %[x], %[x], 8\n\t"
+                "sra %[y], %[y], 8\n\t"
+                "andi %[x], %[x], 0xffff\n\t"
+                "sll %[y], %[y], 16\n\t"
+                "or %[x], %[x], %[y]\n\t"
+                "sra %[z], %[z], 8\n\t"
+                "sw %[x], 0(%[o])\n\t"
+                "sw %[z], 4(%[o])\n\t"
+                "addiu %[o], %[o], 16\n\t"
+                "bne %[o], %[e], 1b\n\t"
+                "nop\n\t"
+                ".set pop"
+                : [v] "+r"(v), [o] "+r"(o), [x] "=&r"(x), [y] "=&r"(y), [z] "=&r"(z)
+                : [e] "r"(oEnd)
+                : "memory");
+            k = countV;
+        }
+#endif
+        for (; k < countV; k++, vk += 3) {
             const uint32_t w1 = vk[1], w2 = vk[2];
             Pt &o = pt[k];
             if (mixedPal) bind((w1 >> 16) & 0xffu); /* the byte after it is the normal's x */
@@ -2013,18 +2052,25 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
             Pt &e = quad ? pt[(ix >> 24) & 63u] : c;
             if (cull) {
                 /* Ortho screen Y flips handedness: d.cull == 2 (CULL_BACK) culls cross >= 0; d.cull == 1 (CULL_FRONT) culls cross <= 0. */
-                write<Register::SXY0, Unsafe>((uint32_t)a.sxy);
-                write<Register::SXY1, Unsafe>((uint32_t)b.sxy);
-                write<Register::SXY2, Safe>((uint32_t)c.sxy);
-                Kernels::nclip();
-                int32_t cross = (int32_t)readRaw<Register::MAC0>();
+                auto area = [](const Pt &p0, const Pt &p1, const Pt &p2) -> int32_t {
+#ifdef __mips__
+                    int32_t v;
+                    asm volatile(
+                        "lwc2 $12, %1\n\tlwc2 $13, %2\n\tlwc2 $14, %3\n\tnop\n\tnop\n\tcop2 0x1400006\n\tmfc2 %0, $24\n\tnop"
+                        : "=r"(v) : "m"(p0.sxy), "m"(p1.sxy), "m"(p2.sxy));
+                    return v;
+#else
+                    write<Register::SXY0, Unsafe>((uint32_t)p0.sxy);
+                    write<Register::SXY1, Unsafe>((uint32_t)p1.sxy);
+                    write<Register::SXY2, Safe>((uint32_t)p2.sxy);
+                    Kernels::nclip();
+                    return (int32_t)readRaw<Register::MAC0>();
+#endif
+                };
+                int32_t cross = area(a, b, c);
                 bool culled = (cull == 2u) ? (cross >= 0) : (cross <= 0);
                 if (culled && quad) {
-                    write<Register::SXY0, Unsafe>((uint32_t)b.sxy);
-                    write<Register::SXY1, Unsafe>((uint32_t)e.sxy);
-                    write<Register::SXY2, Safe>((uint32_t)c.sxy);
-                    Kernels::nclip();
-                    cross = (int32_t)readRaw<Register::MAC0>();
+                    cross = area(b, e, c);
                     culled = (cull == 2u) ? (cross >= 0) : (cross <= 0);
                 }
                 if (culled) continue;
