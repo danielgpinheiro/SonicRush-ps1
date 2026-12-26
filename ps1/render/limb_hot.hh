@@ -20,9 +20,10 @@ struct SrLimbDrawArgs {
     uint32_t zShift;      /* +52: right-shift on sum-of-4 SZ (8 for zScale=3; 8+(zScale-3) for higher precision) */
     uint32_t tintRgb;     /* +56: 0x00BBGGRR modulation color (0x00808080 = neutral 1.0x) */
     uint32_t near;        /* +60: not 0 = a point of the limb may be behind the camera's plane */
-    uint32_t codes;       /* +64 (out): the points' codes together (srLimbCodes); 0 = nothing was left out for its size or depth */
+    uint32_t left;        /* +64 (out): the faces left out for their size or depth: their numbers are in `list` */
     uint32_t window;      /* +68: srLimbDrawWin's GP0(E2h) word */
     uint32_t uv;          /* +72: srLimbDrawWin adds it to every point's texels */
+    uint8_t list[64];     /* +76 (out): a limb has at most 64 faces */
 };
 
 /* a material ready to draw */
@@ -72,7 +73,7 @@ void srLimbDrawWin(SrLimbDrawArgs *args); /* each packet between args->window an
 void srLimbRun(SrLimbRun *run);
 void srLimbDrawMixed(SrLimbDrawArgs *args, const uint32_t *gtePal, uint32_t *lastPiPtr);
 void srLimbFaces(SrLimbDrawArgs *args);
-unsigned srLimbCodes(unsigned nv, uint8_t *code); /* after srLimbDraw, when its codes are not 0 */
+unsigned srLimbCodes(unsigned nv, uint8_t *code); /* after srLimbDraw, when it has left a face out */
 int srFaceClip(const SrLimbRec *rec, const uint8_t *idx, unsigned n);
 }
 

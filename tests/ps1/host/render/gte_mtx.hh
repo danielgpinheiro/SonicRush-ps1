@@ -18,4 +18,12 @@ inline void mtx43Mul(int32_t *w, const int32_t *r, const int32_t *t, const int32
     mtx33Mul(w, r, m);
     w[9] = o[0]; w[10] = o[1]; w[11] = o[2];
 }
+inline void mtx43MulAll(int32_t (*out)[12], const void *mats, unsigned n, const int32_t *m) {
+    for (unsigned i = 0; i < n; i++) {
+        int32_t a[12];
+        __builtin_memcpy(a, (const char *)mats + i * 48, 48);
+        mtx43Mul(out[i], a, a + 9, m);
+        for (int k = 9; k < 12; k++) out[i][k] += m[k];
+    }
+}
 }  // namespace sr

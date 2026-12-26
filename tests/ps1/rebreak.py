@@ -128,7 +128,7 @@ BREAKS = [
     E("REG_084_depth_with_the_cache", "the cached pose is drawn nearer", (PM1, "(cf.ot - otBias)", "(cf.ot - (useCachedGtePal ? 6 : 0))")),
     E("REG_075_precision", "a fixed scale leaves four bits of rotation", (BOSS, "return rShift >= 0 ? (v >> rShift) : (v << -rShift);", "return rShift >= 0 ? ((v >> 8 >> rShift) << 8) : ((v >> 8 << 8) << -rShift);")),
     E("REG_078_joints_of_two_models", "the shared table is not calculated again", (BOSS, "if (s_w && mi < s_nmdls && s_w->worldOwner != m) {", "if (false) {")),
-    E("REG_082_near_plane", "faces past the camera's plane are dropped", (BOSS, "if (da.near && (da.codes & 48u)) splitNear();", "")),
+    E("REG_082_near_plane", "faces past the camera's plane are dropped", (BOSS, "if (da.near && da.left) splitNear();", "")),
     E("REG_152_hidden_faces", "every face near the camera is clipped", (BOSS, "if (!(any & (kBehind | kWide)) || (c0 & c1 & c2 & c3 & (kSides | kBehind))) continue;", "if (!(any & (kBehind | kWide))) continue;"), (BOSS, "            if (out) continue;\n", "")),
     E("REG_150_sky_ramp", "the ramp has 16 colours", data=(PACKS + "BF.PAK", every(b"MTPL", 32, 2, bytes(30)))),
     E("REG_150_eight_bit", "the page is always 4 bits", (BOSS, "blend | (te[1] & 16u) << 3) << 16;", "blend) << 16;")),

@@ -111,7 +111,8 @@ srLimbTransform:
  *  16: pageHi 20: clutHi 24: cullMode
  *  28: arena  32: ot     36: used    40: cap
  *  44: prims  48: words  52: zShift  56: tintRgb
- *  60: near   64: codes (out)            68: window, 72: uv (srLimbDrawWin)
+ *  60: near   64: left (out)             68: window, 72: uv (srLimbDrawWin)
+ *  76: list (out)
  * ------------------------------------------------------------------------- */
     .section .text.srLimbDraw, "ax", @progbits
     .global srLimbDraw
@@ -228,7 +229,7 @@ srLimbDraw:
     lw $t4, 60($s0)             /* near: a point may be behind the camera's plane */
     lw $t9, 8($s0)              /* nv */
     or $a3, $a3, $t4
-    sw $zero, 64($s0)           /* codes */
+    sw $zero, 64($s0)           /* left */
     beqz $a3, .Linside
 
     /* a code a point: 1 left of the view, 2 right, 4 above, 8 below; 32 x outside -340..679 or y outside -133..373: a
@@ -238,10 +239,26 @@ srLimbDraw:
     move $a2, $s7
     li $v0, 0                   /* any */
     li $v1, 15                  /* all */
+    li $s1, ALL
+    li $s2, 0x80008000
 .Lcode:
+    lw $t2, 0($a2)              /* most points are inside, also of a limb that is not */
+    lhu $t1, 4($a2)
+    subu $t3, $s1, $t2
+    or $t3, $t3, $t2
+    and $t3, $t3, $s2
+    sltiu $t5, $t1, 16
+    or $t3, $t3, $t5
+    bnez $t3, .Lcoding
+    sb $zero, CODE($a2)
+    addiu $t9, $t9, -1
+    addiu $a2, $a2, 8
+    li $v1, 0
+    bgtz $t9, .Lcode
+    b .Lcodes_done
+.Lcoding:
     lh $t2, 0($a2)              /* x */
     lh $t3, 2($a2)              /* y */
-    lhu $t1, 4($a2)
     li $t4, 16
     sltiu $t5, $t1, 16
     bnez $t5, .Lcoded
@@ -271,8 +288,8 @@ srLimbDraw:
     addiu $t9, $t9, -1
     addiu $a2, $a2, 8
     bgtz $t9, .Lcode
+.Lcodes_done:
     bnez $v1, .Lret             /* the whole limb is outside one side */
-    sw $v0, 64($s0)
     move $a3, $v0
 
     /* --- Pass 2: NCLIP, OT link, and POLY_FT4/FT3 emit --- */
@@ -577,7 +594,7 @@ srLimbDraw:
     or $t4, $t4, $t5
     or $t4, $t4, $t6
     or $t4, $t4, $t7
-    bnez $t4, .LnB
+    bnez $t4, .Lleft
     .irp k, 0, 2                /* x, y */
     lh $t4, \k($t0)             /* min */
     move $t5, $t4               /* max */
@@ -592,30 +609,40 @@ srLimbDraw:
     move $t5, $v0
 1:
     .endr
-    bltz $t5, .LnB              /* max < 0 */
+    bltz $t5, .Lleft              /* max < 0 */
     .if \k == 0
     slti $v0, $t4, 320
-    beqz $v0, .LnB
+    beqz $v0, .Lleft
     addiu $v0, $t4, 1020
-    bltz $v0, .LnB
+    bltz $v0, .Lleft
     slti $v0, $t5, 1021
-    beqz $v0, .LnB
+    beqz $v0, .Lleft
     subu $v0, $t5, $t4
     sltiu $v0, $v0, 1020
-    beqz $v0, .LnB
+    beqz $v0, .Lleft
     .else
     slti $v0, $t4, 240
-    beqz $v0, .LnB
+    beqz $v0, .Lleft
     addiu $v0, $t4, 510
-    bltz $v0, .LnB
+    bltz $v0, .Lleft
     slti $v0, $t5, 511
-    beqz $v0, .LnB
+    beqz $v0, .Lleft
     subu $v0, $t5, $t4
     sltiu $v0, $v0, 508
-    beqz $v0, .LnB
+    beqz $v0, .Lleft
     .endif
     .endr
     b .Lguarded
+.Lleft:                         /* a face for whoever cuts it (boss_ps1.cpp nearFaces): its number */
+    lw $t4, 4($s0)
+    lw $t5, 64($s0)
+    subu $t4, $s1, $t4
+    srl $t4, $t4, 3
+    addu $t6, $t5, $s0
+    sb $t4, 76($t6)
+    addiu $t5, $t5, 1
+    sw $t5, 64($s0)
+    b .LnB
 
 .Lfdone:
     /* Write back used, prims, words */
@@ -799,7 +826,7 @@ srLimbDrawMixed:
 
 /*
  * unsigned srLimbCodes(unsigned nv, uint8_t *code): what srLimbDraw has found of the points in the scratchpad (above), one
- * byte a point, all of them together returned (boss_ps1.cpp nearFaces). Only after a limb whose `codes` are not 0.
+ * byte a point, all of them together returned (boss_ps1.cpp nearFaces). Only after a limb whose `left` is not 0.
  */
     .section .text.srLimbDraw, "ax", @progbits
     .global srLimbCodes
@@ -1049,7 +1076,7 @@ srLimbRun:
     beqz $s6, .Lr_on
     lw $a0, 32($s0)
     lw $t0, 64($a0)
-    andi $t0, $t0, 48
+    nop
     bnez $t0, .Lr_split
 .Lr_on:
     bne $s1, $s2, .Lr_limb

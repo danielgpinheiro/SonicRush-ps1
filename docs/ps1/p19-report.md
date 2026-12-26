@@ -161,7 +161,8 @@ Other scenes:
 | `f1ac759a` | the menus' figures: a point straight into the GTE. Menus 57.5 -> 58.4 fps, late pictures 220 -> 149, 216.6 -> 209.2 lines; 152 pictures compared, equal but for the build number |
 | `ff3a0200` | loads: the title card's picture in one read, the music last on the disc, the cutscene files in reading order (REG-173). Leaf Storm 1 waits 776 -> 509 vblanks for the disc, Mirage Road 1 841 -> 587; an act starts 4 s earlier; it took 4 KiB of the heap, which the next commit gives back |
 | `9871921a` | Special Stages: the strips' pieces by shifts, end points carried over: 4.5 to 4.7 lines less a picture in all seven. The act is not drawn behind its title card (REG-174). The card's picture is read through the drawing buffers, no heap |
-| next commit | the computer rival's search for a way: its worst step 327 -> under 150 lines, late pictures in the slow stretch of Huge Crisis 2 22 -> 13 (1.68 million searches on all 28 packed routes, equal to the old one; the race's end state equal) |
+| `0461de87` | the computer rival's search for a way: its worst step 327 -> under 150 lines, late pictures in the slow stretch of Huge Crisis 2 22 -> 13 (1.68 million searches on all 28 packed routes, equal to the old one; the race's end state equal) |
+| next commit | the bosses' models: the pack's tables, the camera's planes and the view matrix are found once and not for every model; joints and matrices copied as words; one GTE matrix load for a whole palette; faces that pass the camera listed by the assembly and cut by faster code; points inside the view skip their sorting. Same input, processor times 4: zone 2 538 -> 509 lines a picture, zone 5 490 -> 477, zone 1 act 1 210 -> 209; 1,494 pictures of nine scenes equal but for the build number |
 
 `df51ad64` was committed with the fast suite failing (REG-010; the camera and vs host suites did not compile). `e01cf7a3`
 fixes it: do not stop at `df51ad64` when bisecting.

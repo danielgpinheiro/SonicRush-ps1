@@ -81,6 +81,11 @@ struct BossPs1Work {
     uint32_t lookKey[kMaxBossModels][3]; /* what a model's looks were made from */
     uint8_t uvVerts[64 * kVtxBytes];     /* a limb whose uv moves, in one repeat of its texture; or a piece of a face */
     int32_t uvAt[64][2];
+    /* the pack's sections every draw and every pose asks for (packSections) */
+    struct { const Section *jnt, *pal, *mat, *tex, *lim, *vtx, *fac, *ball, *manm; } sec;
+    /* world -> view and the four side planes, kept until the camera moves (viewReady) */
+    bool viewReady;
+    int32_t view[12], plane[4];
 };
 static BossPs1Work *s_w = nullptr;
 static_assert(sizeof(void *) != 4 || sizeof(BossPs1Work) <= 36 * 1024, "ps1/heapcap.ld keeps 36 KiB for it after two overlays");
@@ -134,6 +139,15 @@ static inline __attribute__((always_inline)) const Section *findSec(const char *
     return findTag((uint32_t)(uint8_t)t[0] | (uint32_t)(uint8_t)t[1] << 8 | (uint32_t)(uint8_t)t[2] << 16 | (uint32_t)(uint8_t)t[3] << 24);
 }
 
+__attribute__((noinline)) static void packSections() {
+    s_w->sec = {findSec("MJNT"), findSec("MPAL"), findSec("MMAT"), findSec("MTEX"), findSec("MLIM"),
+                findSec("MVTX"), findSec("MFAC"), findSec("MLBB"), findSec("MANM")};
+}
+static inline const auto &packSecs() {
+    if (!s_w->sec.jnt) packSections();
+    return s_w->sec;
+}
+
 static uint32_t isqrt32(uint32_t n) {
     uint32_t r = 0, bit = 1u << 30;
     while (bit > n) bit >>= 2;
@@ -157,6 +171,13 @@ static uint64_t isqrt64(uint64_t n) {
 }
 
 static void normVecQ12(int32_t v[3]) {
+    if ((((uint32_t)v[0] + 0x8000u) | ((uint32_t)v[1] + 0x8000u) | ((uint32_t)v[2] + 0x8000u)) < 0x10000u) { /* the same in 32 bits */
+        const int32_t n = (int32_t)isqrt32((uint32_t)(v[0] * v[0]) + (uint32_t)(v[1] * v[1]) + (uint32_t)(v[2] * v[2]));
+        if (n) {
+            v[0] = v[0] * 4096 / n; v[1] = v[1] * 4096 / n; v[2] = v[2] * 4096 / n;
+            return;
+        }
+    }
     uint64_t l2 = (uint64_t)((int64_t)v[0] * v[0] + (int64_t)v[1] * v[1] + (int64_t)v[2] * v[2]);
     uint64_t l = isqrt64(l2);
     if (l == 0) { v[0] = v[1] = 0; v[2] = 4096; return; }
@@ -207,30 +228,31 @@ static void mtx43MulQ12(int32_t out[12], const int32_t a[12], const int32_t b[12
     out[9] += t0; out[10] += t1; out[11] += t2;
 }
 
-static inline void readDcmMtxFx(const dcm_mtx_t *m, int32_t out[12]) {
-    for (int r = 0; r < 4; r++)
-        for (int c = 0; c < 3; c++)
-            out[r * 3 + c] = boss_mtx_fx(m, r, c);
+/* a dcm_mtx_t holds twelve fx32 in its floats */
+typedef int32_t __attribute__((may_alias)) MtxWord;
+static_assert(sizeof(dcm_mtx_t) == 48, "a matrix is copied as twelve words");
+__attribute__((noinline, optimize("O2"))) static void copyMtx(MtxWord *o, const MtxWord *w) {
+    for (const MtxWord *end = o + 12; o < end; o += 4, w += 4) {
+        const int32_t a = w[0], b = w[1], c = w[2], d = w[3];
+        o[0] = a; o[1] = b; o[2] = c; o[3] = d;
+    }
 }
-static inline void writeDcmMtxFx(dcm_mtx_t *m, const int32_t in[12]) {
-    for (int r = 0; r < 4; r++)
-        for (int c = 0; c < 3; c++)
-            boss_mtx_set_fx(m, r, c, in[r * 3 + c]);
-}
+static inline void readDcmMtxFx(const dcm_mtx_t *m, int32_t out[12]) { copyMtx(out, reinterpret_cast<const MtxWord *>(m)); }
+static inline void writeDcmMtxFx(dcm_mtx_t *m, const int32_t in[12]) { copyMtx(reinterpret_cast<MtxWord *>(m), in); }
 
 /* Load bind locals for model mi from MJNT into dst[0..nj-1]. */
 __attribute__((optimize("O2")))
 static void loadBindLocals(unsigned mi, LocalJnt *dst) {
-    const Section *jnt = findSec("MJNT");
     const MdlHeader &mh = s_mdls[mi];
-    const unsigned nj = mh.nj > 64 ? 64 : mh.nj;
-    for (unsigned j = 0; j < nj; j++) {
-        const uint8_t *je = jnt->data + (mh.fj + j) * 64u;
-        const int32_t *q = reinterpret_cast<const int32_t *>(je + 4);
-        dst[j].t[0] = q[0]; dst[j].t[1] = q[1]; dst[j].t[2] = q[2];
-        for (int k = 0; k < 9; k++) dst[j].r[k] = q[3 + k];
-        dst[j].s[0] = q[12]; dst[j].s[1] = q[13]; dst[j].s[2] = q[14];
-    }
+    /* a joint of the pack: its parent, then the fifteen words of a LocalJnt */
+    static_assert(sizeof(LocalJnt) == 60, "a pack's joint is copied as it is");
+    const int32_t *q = reinterpret_cast<const int32_t *>(packSecs().jnt->data + mh.fj * 64u) + 1;
+    int32_t *o = dst->t;
+    for (unsigned j = mh.nj > 64 ? 64 : mh.nj; j; j--, q++)
+        for (const int32_t *end = o + 15; o < end; o += 5, q += 5) {
+            const int32_t a = q[0], b = q[1], c = q[2], d = q[3], e = q[4];
+            o[0] = a; o[1] = b; o[2] = c; o[3] = d; o[4] = e;
+        }
 }
 
 /* Sample a packed DANI animation (pack_dani format from pack_player.py) into dst[0..nj-1]
@@ -294,6 +316,16 @@ static void sampleDani(const uint8_t *dani, int animIdx, int frameInt, unsigned 
     const uint8_t *chBase = ah + 8u;
     const uint8_t *pool = chBase + aJoints * chSize;
 
+    /* three values of key s0 (moving), or of the only one: Q(12-shift) int16 -> Q12 int32 */
+    auto vec = [&](int32_t *o, const uint8_t *keys, bool moving, unsigned shift) __attribute__((noinline)) {
+        const int16_t *p = reinterpret_cast<const int16_t *>(keys + (moving ? s0 : 0u) * 6u);
+        if (!moving || !interp) {
+            o[0] = (int32_t)p[0] << shift; o[1] = (int32_t)p[1] << shift; o[2] = (int32_t)p[2] << shift;
+            return;
+        }
+        const int16_t *q = reinterpret_cast<const int16_t *>(keys + s1 * 6u);
+        for (unsigned k = 0; k < 3; k++) o[k] = (((int32_t)p[k] * wa + (int32_t)q[k] * wb) << shift) / sp;
+    };
     for (unsigned j = 0; j < lim; j++) {
         const uint8_t *ch = chBase + j * chSize;
         unsigned tm, rm, sm, shifts;
@@ -318,37 +350,12 @@ static void sampleDani(const uint8_t *dani, int animIdx, int frameInt, unsigned 
         const unsigned tShift = (shifts & 0x0Fu) + 1u;
         const unsigned sShift = (shifts >> 4) & 0x0Fu;
 
-        /* Translation: adaptive Q(12-tShift) int16[3] -> Q12 int32[3] */
-        if (tm == 1u) {
-            dst[j].t[0] = dst[j].t[1] = dst[j].t[2] = 0;
-        } else if (tm == 2u || (tm == 3u && !interp)) {
-            const int16_t *p = reinterpret_cast<const int16_t *>(pool + to + (tm == 3u ? s0 : 0u) * 6u);
-            dst[j].t[0] = (int32_t)p[0] << tShift;
-            dst[j].t[1] = (int32_t)p[1] << tShift;
-            dst[j].t[2] = (int32_t)p[2] << tShift;
-        } else if (tm == 3u) {
-            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + to + s0 * 6u);
-            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + to + s1 * 6u);
-            dst[j].t[0] = (((int32_t)p0[0] * wa + (int32_t)p1[0] * wb) << tShift) / sp;
-            dst[j].t[1] = (((int32_t)p0[1] * wa + (int32_t)p1[1] * wb) << tShift) / sp;
-            dst[j].t[2] = (((int32_t)p0[2] * wa + (int32_t)p1[2] * wb) << tShift) / sp;
-        }
-
-        /* Scale: adaptive Q(12-sShift) int16[3] -> Q12 int32[3] */
-        if (sm == 1u) {
-            dst[j].s[0] = dst[j].s[1] = dst[j].s[2] = 4096;
-        } else if (sm == 2u || (sm == 3u && !interp)) {
-            const int16_t *p = reinterpret_cast<const int16_t *>(pool + so + (sm == 3u ? s0 : 0u) * 6u);
-            dst[j].s[0] = (int32_t)p[0] << sShift;
-            dst[j].s[1] = (int32_t)p[1] << sShift;
-            dst[j].s[2] = (int32_t)p[2] << sShift;
-        } else if (sm == 3u) {
-            const int16_t *p0 = reinterpret_cast<const int16_t *>(pool + so + s0 * 6u);
-            const int16_t *p1 = reinterpret_cast<const int16_t *>(pool + so + s1 * 6u);
-            dst[j].s[0] = (((int32_t)p0[0] * wa + (int32_t)p1[0] * wb) << sShift) / sp;
-            dst[j].s[1] = (((int32_t)p0[1] * wa + (int32_t)p1[1] * wb) << sShift) / sp;
-            dst[j].s[2] = (((int32_t)p0[2] * wa + (int32_t)p1[2] * wb) << sShift) / sp;
-        }
+        /* Translation, scale: adaptive Q(12-shift) int16[3] -> Q12 int32[3]; 0: the bind pose's, 1: none, 2: one, 3: a key a step */
+        LocalJnt &d = dst[j];
+        if (tm == 1u) d.t[0] = d.t[1] = d.t[2] = 0;
+        else if (tm > 1u) vec(d.t, pool + to, tm == 3u, tShift);
+        if (sm == 1u) d.s[0] = d.s[1] = d.s[2] = 4096;
+        else if (sm > 1u) vec(d.s, pool + so, sm == 3u, sShift);
 
         /* Rotation: rm=1 identity, rm=2/3 Q14 unit quat (w,x,y,z), rm=4/5 Q12 3x3 row matrix */
         if (rm == 1u) {
@@ -416,8 +423,7 @@ static void blendLocalsQ12(LocalJnt *a, const LocalJnt *b, unsigned nj, fx32 ra,
 __attribute__((optimize("O2")))
 __attribute__((optimize("O2")))
 static void poseHierarchy(unsigned mi, const LocalJnt *loc, dcm_mtx_t *outPal) {
-    const Section *jnt = findSec("MJNT");
-    const Section *pal = findSec("MPAL");
+    const Section *jnt = packSecs().jnt, *pal = s_w->sec.pal;
     const MdlHeader &mh = s_mdls[mi];
     const unsigned nj = mh.nj > 64 ? 64 : mh.nj;
     int32_t acc[64][3], invAcc[64][3];
@@ -592,21 +598,23 @@ static inline uint32_t tint15(uint32_t c) {
     return (k << 2) + ((k + 0x040404u) >> 3 & 0x070707u);
 }
 static inline uint32_t vertTint(const uint8_t *v) { return tint15(le16(v + 10)); }
-struct SkyV { int16_t x, y, z; uint8_t u, v; int32_t sxy, sz, vz; uint32_t rgb; };
+struct SkyV { int16_t x, y, z; uint8_t u, v; int32_t sxy, sz, vz; uint32_t rgb; bool out; /* the GPU cannot draw to it */ };
 /* the split also serves the models (REG-082): their pieces sort at model depth (s_splitSky
  * false: OT 120..880 from s_splitZShift) and keep the model's back-face culling (s_splitCull) */
 static bool s_splitSky = true;
 static int s_splitZShift = 0;
 static unsigned s_splitCull = 0;
-static inline void skyProject(SkyV &a) {
+__attribute__((noinline, optimize("O2"))) static void skyProject(SkyV &a) {
     write<Register::VXY0, Unsafe>((uint32_t)(uint16_t)a.x | ((uint32_t)(uint16_t)a.y << 16));
     write<Register::VZ0, Safe>((uint32_t)(uint16_t)a.z);
     Kernels::rtps();
     a.sxy = (int32_t)readRaw<Register::SXY2>();
     a.sz = (int32_t)readRaw<Register::SZ3>();
     a.vz = (int32_t)readRaw<Register::MAC3>();
+    const int x = (int16_t)a.sxy, y = a.sxy >> 16;
+    a.out = a.sz < 2 || (unsigned)(x + 1020) > 2040u || (unsigned)(y + 1020) > 2040u;
 }
-__attribute__((noinline, optimize("Os"))) static SkyV skyMid(const SkyV &a, const SkyV &b) {
+__attribute__((noinline, optimize("O2"))) static SkyV skyMid(const SkyV &a, const SkyV &b) {
     SkyV m;
     m.x = (int16_t)((a.x + b.x) >> 1); m.y = (int16_t)((a.y + b.y) >> 1); m.z = (int16_t)((a.z + b.z) >> 1);
     m.u = (uint8_t)((a.u + b.u + 1) >> 1); m.v = (uint8_t)((a.v + b.v + 1) >> 1);
@@ -615,13 +623,11 @@ __attribute__((noinline, optimize("Os"))) static SkyV skyMid(const SkyV &a, cons
     return m;
 }
 /* an edge the GPU cannot draw: an end behind the near limit or outside the coordinates' range, or its length */
-__attribute__((noinline, optimize("Os"))) static bool skyLong(const SkyV &a, const SkyV &b) {
-    const int ax = (int16_t)a.sxy, ay = a.sxy >> 16, bx = (int16_t)b.sxy, by = b.sxy >> 16;
-    auto out = [](int v, int most) { return v < -most || v > most; };
-    return a.sz < 2 || b.sz < 2 || out(ax, 1020) || out(bx, 1020) || out(ay, 1020) || out(by, 1020) ||
-           out(ax - bx, 1019) || out(ay - by, 507);
+static inline bool skyLong(const SkyV &a, const SkyV &b) {
+    const int dx = (int16_t)a.sxy - (int16_t)b.sxy, dy = (a.sxy >> 16) - (b.sxy >> 16);
+    return a.out || b.out || (unsigned)(dx + 1019) > 2038u || (unsigned)(dy + 507) > 1014u;
 }
-__attribute__((noinline, optimize("Os"))) static int skyTri(const SkyV &a, const SkyV &b, const SkyV &c, int depth, uint32_t cmd, bool untextured,
+__attribute__((noinline, optimize("O2"))) static int skyTri(const SkyV &a, const SkyV &b, const SkyV &c, int depth, uint32_t cmd, bool untextured,
                   uint32_t pageHi, uint32_t clutHi) {
     const int minSz = 2;
     if (a.sz < minSz && b.sz < minSz && c.sz < minSz) return 0;   /* wholly behind */
@@ -683,7 +689,7 @@ __attribute__((noinline, optimize("Os"))) static int skyTri(const SkyV &a, const
     const SkyV bc = skyMid(b, c);
     return go(ab, b, bc) + go(a, ab, bc) + go(a, bc, c);
 }
-__attribute__((noinline, optimize("Os"))) static SkyV skyVert(const uint8_t *verts, unsigned i) {
+__attribute__((noinline, optimize("O2"))) static SkyV skyVert(const uint8_t *verts, unsigned i) {
     const uint8_t *v = verts + i * kVtxBytes;
     SkyV r;
     r.x = (int16_t)le16(v + 0); r.y = (int16_t)le16(v + 2); r.z = (int16_t)le16(v + 4);
@@ -713,7 +719,7 @@ __attribute__((noinline, optimize("Os"))) static SkyV skyLerpNear(const SkyV &a,
     skyProject(m);
     return m;
 }
-__attribute__((noinline, optimize("Os"))) static int skyClipTri(const SkyV &a, const SkyV &b, const SkyV &c, uint32_t cmd, bool untextured,
+__attribute__((noinline, optimize("O2"))) static int skyClipTri(const SkyV &a, const SkyV &b, const SkyV &c, uint32_t cmd, bool untextured,
                       uint32_t pageHi, uint32_t clutHi) {
     const SkyV *in[3] = {&a, &b, &c};
     SkyV out[4];
@@ -785,11 +791,11 @@ __attribute__((noinline, optimize("O2"))) static int nearFaces(const SrLimbDrawA
     s_splitCull = da.cullMode;
     s_splitNear = modelNear();
     int drawn = 0;
-    const uint8_t *fe = da.faces;
-    for (unsigned f = 0; f < da.nf; f++, fe += 8) {
+    for (unsigned f = 0; f < da.left; f++) {
+        const uint8_t *fe = da.faces + da.list[f] * 8u;
         const unsigned n = fe[0], c0 = code[fe[4]], c1 = code[fe[5]], c2 = code[fe[6]], c3 = n == 4 ? code[fe[7]] : c2;
         const unsigned any = c0 | c1 | c2 | c3;
-        if (!(any & (kBehind | kWide)) || (c0 & c1 & c2 & c3 & (kSides | kBehind))) continue;
+        if (c0 & c1 & c2 & c3 & (kSides | kBehind)) continue;
         if (any & kBehind) {
             /* a point with no place on the screen is asked the planes only when all the others are out of one side */
             unsigned out = kSides;
@@ -1146,6 +1152,7 @@ bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint3
 /* Update integer Q12 LookAt camera from explicit eye/at/up/fovy (+ optional off-axis frustum). */
 static void updateCamParams(const int32_t eye[3], const int32_t at[3], const int32_t up[3],
                             int32_t fovy, int offaxis, const int32_t fr[4], int32_t nearFx) {
+    if (s_w) s_w->viewReady = false;
     int32_t z[3] = { eye[0] - at[0], eye[1] - at[1], eye[2] - at[2] };
     normVecQ12(z);
     int32_t x[3] = {
@@ -1902,7 +1909,7 @@ static int matKey(const uint8_t *pool, unsigned ref, unsigned frame) {
 /* the model's material animations at their frames (Model slots 1..3, the one that fades out first): s_w->mat. False:
  * none runs. The Dreamcast port's boss_model_matstates + dcm_matanim_apply, evaluated by the packer. */
 __attribute__((noinline, optimize("Os"))) static bool matStates(const BossModel *m, unsigned mi) {
-    const Section *s = findSec("MANM");
+    const Section *s = packSecs().manm;
     if (!s) return false;
     bool any = false;
     for (unsigned slot = 1; slot <= 3; slot++)
@@ -2146,7 +2153,18 @@ int boss_camera_ps1_project(const BossVec *v, s32 *sx, s32 *sy) {
     return 0;
 }
 
-__attribute__((optimize("O2")))
+/* the world -> view matrix (row vectors) and how far a ball's middle may be outside each side plane, in radii */
+__attribute__((noinline)) static void viewMake() {
+    int32_t *const v = s_w->view;
+    memcpy(v, s_camRot, sizeof(s_camRot));
+    for (int c = 0; c < 3; c++)
+        v[9 + c] = -(int32_t)(((int64_t)s_camEye[0] * s_camRot[c] + (int64_t)s_camEye[1] * s_camRot[3 + c] + (int64_t)s_camEye[2] * s_camRot[6 + c]) >> 12);
+    const int32_t side[4] = {s_camOfx, 320 - s_camOfx, s_camOfy, 240 - s_camOfy};
+    for (int k = 0; k < 4; k++) s_w->plane[k] = (int32_t)isqrt32((uint32_t)(s_camH * s_camH + side[k] * side[k])) + 1;
+    s_w->viewReady = true;
+}
+
+__attribute__((optimize("Os")))
 int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_mtx_t *mtx, const u8 *vis, int list) {
     if (list != 0) return 0; /* PS1 OT draws OP+PT+TR in one pass! */
     if (!s_pakReady || !m || !m->res || !m->res->loaded || !m->res->bytes || (m->flag & 1)) return 0;
@@ -2156,16 +2174,13 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     if (mh.nl == 0 || mh.nv == 0 || mh.nf == 0) return 0;
     boss_ps1_pose_now(m);
 
-    const Section *matS = findSec("MMAT"), *texS = findSec("MTEX"),
-                  *limS = findSec("MLIM"), *vtxS = findSec("MVTX"), *facS = findSec("MFAC");
+    const auto &sec = packSecs();
+    const Section *matS = sec.mat, *texS = sec.tex, *limS = sec.lim, *vtxS = sec.vtx, *facS = sec.fac;
     if (!matS || !texS || !limS || !vtxS || !facS) return 0;
 
-    /* Build world->view matrix V12 (row vectors) */
-    int32_t V12[12];
-    memcpy(V12, s_camRot, sizeof(s_camRot));
-    V12[9]  = -(int32_t)(((int64_t)s_camEye[0] * s_camRot[0] + (int64_t)s_camEye[1] * s_camRot[3] + (int64_t)s_camEye[2] * s_camRot[6]) >> 12);
-    V12[10] = -(int32_t)(((int64_t)s_camEye[0] * s_camRot[1] + (int64_t)s_camEye[1] * s_camRot[4] + (int64_t)s_camEye[2] * s_camRot[7]) >> 12);
-    V12[11] = -(int32_t)(((int64_t)s_camEye[0] * s_camRot[2] + (int64_t)s_camEye[1] * s_camRot[5] + (int64_t)s_camEye[2] * s_camRot[8]) >> 12);
+    const int32_t sideX = 320 - s_camOfx, sideY = 240 - s_camOfy;
+    if (!s_w->viewReady) viewMake();
+    const int32_t *const V12 = s_w->view;
 
     /* ModelView = mtx * V12 */
     int32_t mdl12[12], mv12[12];
@@ -2185,14 +2200,9 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     bool anyNear = false;
     uint8_t reach[64]; /* a palette's largest scale, 1/16 steps: 0 = not asked yet */
     memset(reach, 0, sizeof(reach));
+    if (pal) sr::mtx43MulAll(s_palMv, pal, np, mv12);
     for (unsigned p = 0; p < np; p++) {
-        if (pal) {
-            int32_t p12[12];
-            readDcmMtxFx(&pal[p], p12);
-            mtx43MulQ12(s_palMv[p], p12, mv12);
-        } else {
-            memcpy(s_palMv[p], mv12, sizeof(mv12));
-        }
+        if (!pal) memcpy(s_palMv[p], mv12, sizeof(mv12));
         while (zScale > -16 && !tryPackGte(s_gtePal[p], s_palMv[p], mh.shift, zScale))
             zScale--;
     }
@@ -2227,10 +2237,8 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     da.tintRgb = tintRgb;
 
     /* the four side planes for a ball: its middle further out than the radius times these */
-    const Section *balls = findSec("MLBB");
-    const int32_t H2 = s_camH * s_camH, sideX = 320 - s_camOfx, sideY = 240 - s_camOfy;
-    const int32_t planeL = (int32_t)isqrt32((uint32_t)(H2 + s_camOfx * s_camOfx)) + 1, planeR = (int32_t)isqrt32((uint32_t)(H2 + sideX * sideX)) + 1,
-                  planeU = (int32_t)isqrt32((uint32_t)(H2 + s_camOfy * s_camOfy)) + 1, planeD = (int32_t)isqrt32((uint32_t)(H2 + sideY * sideY)) + 1;
+    const Section *balls = sec.ball;
+    const int32_t planeL = s_w->plane[0], planeR = s_w->plane[1], planeU = s_w->plane[2], planeD = s_w->plane[3];
 
     uint32_t lastPi = 0xFFFFFFFFu, litFor = 0, litTint = 0;
     int totalDrawn = 0;
@@ -2449,7 +2457,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
                 da.near = near;
                 da.window = move.window;
                 srLimbDrawWin(&da);
-                if (da.near && (da.codes & 48u)) {
+                if (da.near && da.left) {
                     da.verts = movedTexels(baseV, countV, da.uv);
                     splitNear(move.window);
                 }
@@ -2472,7 +2480,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
                 }
                 da.near = near;
                 srLimbDraw(&da);
-                if (da.near && (da.codes & 48u)) splitNear();
+                if (da.near && da.left) splitNear();
             } else {
                 da.near = anyNear;
                 srLimbDrawMixed(&da, &s_gtePal[0][0], &lastPi);

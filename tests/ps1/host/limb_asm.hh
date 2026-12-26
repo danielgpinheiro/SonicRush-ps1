@@ -131,7 +131,8 @@ static void limbPackets(SrLimbDrawArgs *a) {
     CHECK(prims == rd<uint32_t>(A + 44) && words == rd<uint32_t>(A + 48), "packet count");
     a->prims += prims;
     a->words += words;
-    a->codes = rd<uint32_t>(A + 64);
+    a->left = rd<uint32_t>(A + 64);
+    for (unsigned k = 0; k < sizeof(a->list); k++) a->list[k] = rd<uint8_t>(A + 76 + k);
 }
 static void limbCall(uint32_t entry, SrLimbDrawArgs *a, const uint32_t *pal, uint32_t *last) {
     using namespace mips;

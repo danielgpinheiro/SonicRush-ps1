@@ -104,4 +104,25 @@ inline __attribute__((optimize("O2"))) void mtx43Mul(int32_t *w, const int32_t *
     w[9] = o[0]; w[10] = o[1]; w[11] = o[2];
 }
 
+/* out[i] = the i-th of n matrices (twelve words each) * M, M's translation added: M is loaded once for all of them */
+__attribute__((noinline, optimize("O2"), unused)) static void mtx43MulAll(int32_t (*out)[12], const void *mats, unsigned n, const int32_t *m) {
+    typedef int32_t __attribute__((may_alias)) Word;
+    const bool fits = gteFits9(m);
+    if (fits) gteLoadM(m);
+    int32_t *o = *out;
+    for (const Word *a = static_cast<const Word *>(mats); n; n--, a += 12, o += 12) {
+        const uint32_t lim = ((uint32_t)a[9] + 0x20000000u) | ((uint32_t)a[10] + 0x20000000u) | ((uint32_t)a[11] + 0x20000000u);
+        if (fits && lim < 0x40000000u && gteFits9(a)) {
+            gteVec(a + 9, o + 9);
+            gteRow(a, o);
+            gteRow(a + 3, o + 3);
+            gteRow(a + 6, o + 6);
+        } else {
+            mtx43Mul(o, a, a + 9, m); /* it loads M, or leaves the registers alone */
+            if (fits) gteLoadM(m);
+        }
+        o[9] += m[9]; o[10] += m[10]; o[11] += m[11];
+    }
+}
+
 }  // namespace sr
