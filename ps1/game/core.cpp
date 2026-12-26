@@ -675,7 +675,8 @@ static bool isStageTransientTag(const char tag[4], bool isBoss) {
     if (tag[0] == 'C' && tag[1] == 'H' && tag[2] == 'R' && (tag[3] == 'E' || tag[3] == 'O' || (isBoss && tag[3] == '0')))
         return true;
     if (tag[0] == 'B' && tag[1] == 'G' &&
-        ((tag[2] == 'P' && tag[3] == 'L') || (tag[2] == 'C' && tag[3] == 'H') || (tag[2] == 'A' && tag[3] == 'P')))
+        ((tag[2] == 'P' && tag[3] == 'L') || (tag[2] == 'C' && tag[3] == 'H') || (tag[2] == 'A' && tag[3] == 'P') ||
+         (tag[2] == 'M' && tag[3] == 'P'))) /* the backdrop's map: stage.cpp keeps its runs */
         return true;
     if (tag[0] == 'V' && tag[1] == 'R' && tag[2] == 'A' && tag[3] == 'M') return true;
     if (tag[0] == 'C' && tag[1] == 'L' && tag[2] == 'U' && tag[3] == 'T') return true;

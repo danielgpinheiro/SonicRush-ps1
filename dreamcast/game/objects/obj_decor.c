@@ -1001,6 +1001,8 @@ void spawn_decorations_in_block(u16 x, u16 y, const void *rcv, const void *ov, u
         const s32 l = (s32)rc->l - bx, t = (s32)rc->t - by, r = (s32)rc->r - bx, b = (s32)rc->b - by;
         const s32 ol = (s32)o->l - bx, ot = (s32)o->t - by, or = (s32)o->r - bx, ob = (s32)o->b - by;
         const ObjParam *const end = &g_obj.dprm[g_obj.lv_dec_region[ri + 1]];
+        if (ol < 0 && ot < 0 && or > 0xff && ob > 0xff)
+            return; /* the whole block was in view already */
         for (e = &g_obj.dprm[g_obj.lv_dec_region[ri]]; e < end; e++) {
             const s32 ex = e->x0, ey = e->y0;
             s32 m;

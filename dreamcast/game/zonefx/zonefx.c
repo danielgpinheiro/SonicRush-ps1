@@ -554,11 +554,12 @@ static void zone5_alarm(u16 *dst) {
  * so rows 0..14 are shown tinted and row 15 keeps its normal colours */
 static void zone2_tint(u16 *dst, const u16 *src) {
     int i;
-    for (i = 0; i < 256; i++) {
-        u16 c = src[i];
-        s32 r = R_(c) - 10, g = G_(c) - 1;
-        dst[i] = i < 0xf0 ? RGB_(c, CLAMP(r, 0, 0x1f), CLAMP(g, 0, 0x1f), B_(c)) : c;
+    for (i = 0; i < 0xf0; i++) { /* on the fields where they are: this runs on every frame that turns a palette */
+        const u32 c = src[i], r = c & 0x7c00, g = c & 0x3e0;
+        dst[i] = (u16)((c & 0x801f) | (r > (10u << 10) ? r - (10u << 10) : 0) | (g > (1u << 5) ? g - (1u << 5) : 0));
     }
+    for (; i < 256; i++)
+        dst[i] = src[i];
 }
 /* BLDY brightness decrease of BG1..3 (ZoneFx_SetBrightnessBlend: BG1 | BG2 | BG3) */
 static void darken(u16 *pal, int evy) {

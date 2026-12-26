@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """P19: the cost of every picture of a scene, from the debug disc on the windowless DuckStation.
 
-    perf_sweep.py [-k TEXT] [--fast] [--worst N] [--json FILE] [--compare FILE] [--no-build]
+    perf_sweep.py [-k TEXT] [--fast] [--same] [--worst N] [--json FILE] [--compare FILE] [--no-build]
 
 The debug build keeps a record of the last 64 pictures (g_srFrameLog, ps1/demo.cpp); the emulator copies it once a second,
 so every picture of a scene is counted. Lines are 63.56 us: 263 in a vertical blank. Scenes run with the interpreter, which
 counts the instruction cache's misses (--fast: the recompiler, which does not: too good). One row a scene: pictures a
 second and the worst second; lines a picture, middle / 95 % / worst; pictures that came late; the GPU's rest; the parts of
 the middle picture.
+
+--same compares two builds: a late picture moves the inputs, so the same scene plays another run in a faster build. Here
+the CPU runs 4 times as fast, no picture is late, every build plays the same run, and the row is the mean lines a picture
+(times 4) with its parts.
 """
 import argparse
 import json
@@ -99,6 +103,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-k", default="")
     ap.add_argument("--fast", action="store_true")
+    ap.add_argument("--same", action="store_true")
     ap.add_argument("--worst", type=int, default=0, help="also print the N most expensive pictures of each scene")
     ap.add_argument("--json")
     ap.add_argument("--compare")
@@ -113,16 +118,30 @@ def main():
         emu.DEBUG = Path(a.disc).resolve()
     old = json.loads(Path(a.compare).read_text()) if a.compare else {}
     out = {}
-    print("scene       fps  worst | lines p50  p95  p99  max | late  tail | tick   d0   d1   d2   d3   d4  words")
+    extra = "" if a.fast else SETTINGS
+    if a.same:
+        extra += " CPU/OverclockEnable=true CPU/OverclockNumerator=4 CPU/OverclockDenominator=1"
+    print("scene       mean lines  (before)  | tick  stage objects player 3d ui" if a.same else
+          "scene       fps  worst | lines p50  p95  p99  max | late  tail | tick   d0   d1   d2   d3   d4  words")
     for name, (debug, frames, inputs) in scenes().items():
         if not re.search(a.k, name):
             continue
         r = emu.scenario("perf_" + name.replace("/", "_"), f"{debug} {a.debug}", frames, inputs, watch="g_srFrameLog",
-                         settings="" if a.fast else SETTINGS)
+                         settings=extra + (" Pad2/Type=DigitalController" if name.startswith("pads") else ""))
         kind, want = kind_of(name)
         m = row(r, kind, want)
         if not m:
             print(f"{name:10s} no pictures (exit {r.code}): {r.log[-1:]}", flush=True)
+            continue
+        if a.same:
+            recs = [d for d in records(r) if d["kind"] == kind][60:]
+            m = {k: round(4 * statistics.mean(d[k] for d in recs), 1) for k in ("build", "tick", "d0", "d1", "d2", "d3", "d4")}
+            m["pictures"] = len(recs)
+            out[name] = m
+            was = old.get(name)
+            print(f"{name:10s} {m['build']:6.1f}  {'(%.1f)' % was['build'] if was else '':9s} | " +
+                  "  ".join(f"{m[k]:5.1f}" + (f" ({m[k] - was[k]:+.1f})" if was else "") for k in ("tick", "d0", "d1", "d2", "d3", "d4")) +
+                  f"  {m['pictures']}", flush=True)
             continue
         out[name] = m
         was = old.get(name)

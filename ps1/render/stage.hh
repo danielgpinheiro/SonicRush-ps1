@@ -10,7 +10,7 @@
  *   LAYA/LAYB u16 w, u16 h, u16 block ids
  *   CHRE/CHRO 128 B isEmpty/isOpaque bitmaps over the 1024 chars, copied to scratchpad
  *   VRAM  u16[16] records {tag, x, y, w, h, bpp, kind, pad}; the tag names the upload section
- *   BGPT u32 backdrop, BGMP u16 w,h + screen entries, BGPL 256 words (16 CLUT16 banks), BGCH 32 KiB 4bpp page
+ *   BGPT u32 backdrop, BGMP u16 w,h + screen entries (only while loading), BGPL 256 words (16 CLUT16 banks), BGCH 32 KiB 4bpp page
  */
 #pragma once
 

@@ -72,10 +72,11 @@ static void backdrop(int zone, int act, unsigned bw, unsigned bh, int flips = 0)
     g_pack.zone = zone; g_pack.act = act; g_pack.count = 1;
     memcpy(g_pack.sections[0].tag, "BGMP", 5);
     g_pack.sections[0].data = g_bgmp.data(); g_pack.sections[0].size = g_bgmp.size();
-    s_hasBgCh = s_zfxAttached = true; s_bgRunMap = nullptr;
+    s_hasBgCh = s_zfxAttached = true;
 }
-static uint32_t g_occ[30];
-static void drawBackdrop(int camY = 0) { gpuClear(); drawBg(g_pack, 0, camY, 0, g_occ, g_occ); gpuRun(); }
+static uint32_t g_occ[30]; static uint8_t g_solid[1024];     /* the characters of one colour: none, unless a test says so */
+static void backdropRuns() { bgFindRuns((const uint16_t *)g_bgmp.data() + 2, ((uint16_t *)g_bgmp.data())[0], ((uint16_t *)g_bgmp.data())[1], g_solid); }
+static void drawBackdrop(int camY = 0) { backdropRuns(); gpuClear(); drawBg(g_pack, 0, camY, 0, g_occ, g_occ); gpuRun(); }
 static int bgRow(const Pixel &p) { return ((p.clut & 1) << 8) | p.v; }
 static int bgCol(const Pixel &p) { return ((p.clut >> 1 & 1) << 8) | p.u; }
 """
@@ -452,6 +453,86 @@ int main() {
         }
     }
 }""")
+
+    @reg(120, "the backdrop's runs of cells: another cell, a hole, or one drawn twice")
+    def test_REG_120_backdrop_runs(self):
+        """made-up maps of plain, solid, empty and mirrored cells, behind made-up opaque blocks, at every scroll"""
+        run_render(STAGE, r"""
+int main() {
+    unsigned rnd = 1; auto pick = [&](unsigned n) { rnd = rnd * 1103515245u + 12345u; return (rnd >> 16) % n; };
+    for (int t = 0; t < 160; t++) {
+        const unsigned bw = t & 1 ? 32 : 64;
+        backdrop(4, 0, bw, 64);
+        uint16_t *m = (uint16_t *)g_bgmp.data() + 2;
+        for (unsigned c = 0; c < 1024; c++) g_solid[c] = c % 32 >= 28 ? 0x80 | (c & 3 ? c % 4 : 0) : 0;
+        for (unsigned i = 0; i < bw * 64; ) {                    /* runs of 1..40 cells of one kind */
+            const unsigned kind = pick(6), c = pick(1024), pal = pick(16), len = 1 + pick(kind < 3 ? 40 : 6);
+            for (unsigned k = 0; k < len && i < bw * 64; k++, i++)
+                m[i] = (uint16_t)(kind == 0 ? 0 : kind == 1 ? (c & ~31u) | 28 | (c & 3) | pal << 12 :
+                                  ((c + k) & 1023) | pal << 12 | (kind == 2 ? (1 + pick(3)) << 10 : 0));
+        }
+        for (int c = 0; c < 256; c++) s_bgRgb24[0][c] = 0x10000 + c;
+        const int sx = pick(512), sy = pick(400);
+        for (int i = 0; i < 192; i++) g_lines[i] = {(uint16_t)sx, (uint16_t)sy};
+        uint32_t lo[30], hi[30];
+        for (int r = 0; r < 30; r++) {
+            const unsigned a = pick(41), b = a + pick(41 - a);
+            uint64_t h = t % 4 == 0 ? 0 : t % 4 == 3 ? ~0ull : ((1ull << (b - a)) - 1) << a;
+            if (pick(5) == 0) h |= 1ull << pick(40);
+            lo[r] = (uint32_t)h; hi[r] = (uint32_t)(h >> 32) & 0xff;
+        }
+        backdropRuns(); gpuClear(); drawBg(g_pack, 0, 0, 0, lo, hi); gpuRun();
+        int cells = 0;
+        for (int y = 24; y < 240; y++) for (int x = 0; x < 320; x++) {
+            const int bx = (x + sx) & (bw * 8 - 1), by = (y - 24 + sy) & 511;
+            const unsigned e = m[(by >> 3) * bw + (bx >> 3)], c = e & 1023;
+            const bool hidden = (x < 256 ? lo[y >> 3] >> (x >> 3) : hi[y >> 3] >> ((x >> 3) - 32)) & 1;
+            const Pixel &p = g_px[y][x];
+            const bool empty = c == 0 || g_solid[c] == 0x80;
+            CHECK(g_hits[y][x] <= 1, "map %d: pixel %d,%d drawn %d times", t, x, y, g_hits[y][x]);
+            if (empty) { CHECK(!p.drawn, "map %d: pixel %d,%d is an empty cell and is drawn", t, x, y); continue; }
+            if (!p.drawn) { CHECK(hidden, "map %d: hole at %d,%d (cell %x)", t, x, y, e); continue; }
+            cells++;
+            if (g_solid[c]) continue;
+            CHECK((p.u >> 3) == (c & 31) && (p.v >> 3) == (c >> 5) && p.clut == (497u << 6 | e >> 12),
+                  "map %d: pixel %d,%d shows character %d of colours %x, not %d of %d", t, x, y, (p.v >> 3) * 32 + (p.u >> 3), p.clut, c, e >> 12);
+            if (!(e & 0xc00)) CHECK((p.u & 7) == (bx & 7) && (p.v & 7) == (by & 7), "map %d: pixel %d,%d shows texel %d,%d", t, x, y, p.u & 7, p.v & 7);
+        }
+        CHECK(t % 4 == 3 || cells > 5000, "map %d: only %d pixels", t, cells);
+    }
+}""")
+
+    @reg(120, "a backdrop with more runs than the table holds is not drawn")
+    def test_REG_120_backdrop_table(self):
+        room = int(re.search(r"kBgRuns = (\d+);  /\* the stages", text("ps1/render/stage.cpp"))[1])
+        blocks = int(re.search(r"kBlocks = (\d+)u;", text("ps1/render/stage.cpp"))[1])
+        for z in range(1, 8):
+            for a in (1, 2):
+                s = rpak(release(f"iso/Z{z}{a}.PAK").read_bytes())
+                w, h = struct.unpack_from("<2H", s["BGMP"])
+                ent = struct.unpack_from(f"<{w * h}H", s["BGMP"], 4)
+
+                def one(c):
+                    px = {s["BGCH"][((c >> 5) * 8 + j) * 128 + (c & 31) * 4 + i] for j in range(8) for i in range(4)}
+                    b = px.pop()
+                    return b & 15 if not px and b >> 4 == b & 15 else None
+                solid = [one(c) for c in range(1024)]
+                runs = 0
+                for y in range(h):
+                    before = None
+                    for x, e in enumerate(ent[y * w:y * w + w]):
+                        c = e & 1023
+                        if c == 0:
+                            now, joins = "empty", before == "empty"
+                        elif solid[c] is not None:
+                            now, joins = ("one", solid[c], e >> 12), before == ("one", solid[c], e >> 12)
+                        else:                                   # the next picture cell must follow in the page, or go before
+                            step = -1 if e & 0x400 else 1
+                            now, joins = ("cell", e), before == ("cell", e - step) and c % 32 != 0
+                        runs += not joins
+                        before = now
+                self.assertLessEqual(runs, room, f"zone {z} act {a}")
+                self.assertLess(len(s["BLKS"]) // 128, blocks, f"zone {z} act {a}")
 
     @reg(58, "Mirage Road's heat haze is blocky")
     def test_REG_058_haze(self):
