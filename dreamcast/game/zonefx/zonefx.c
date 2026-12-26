@@ -215,7 +215,7 @@ static void bg_zone2_scroll(const ZScreen *p) {
     }
 }
 /* ZoneBg_Zone2_BuildLineScroll */
-__attribute__((optimize("O2"))) static void bg_zone2_lines(void) {
+static void bg_zone2_lines(void) {
     const s16 *const trig = dcp_sincos();
     ZfxLine *const lines = s_lines;
     u16 i, x, y, ang, spd;
