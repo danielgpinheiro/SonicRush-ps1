@@ -819,6 +819,8 @@ static int boss7_model_draw(const BossModel *m, const dcm_mtx_t *pal, const dcm_
                             const dcm_lights_t *lights, int list) {
 #ifdef BOSS_PS1_HW
     int n;
+    if (!m->posed) /* hidden: the rival blinks after a hit (REG-167) */
+        return 0;
     if (lights == &s_lights_after) {
         const u16 col[3] = {s_after_col, s_after_col, s_after_col};
         boss_ps1_set_lights(col);
@@ -2480,6 +2482,9 @@ static void Boss7PartD5_Draw(void *p) {
             sub->trans[c] = w->unk48C[i][c];
         boss7_pose(sub, w->unk260, w->after_vis, w->vis_on);
         if (sub->posed && sub->palette != NULL) {
+#ifdef BOSS_PS1_HW
+            boss_ps1_pose_now(sub);
+#endif
             memcpy(g_boss7_after_pal, sub->palette, sub->res->mdl.hdr->num_palette * sizeof(dcm_mtx_t));
             w->after_mtx = sub->mdl_mtx;
             w->after_posed = 1;

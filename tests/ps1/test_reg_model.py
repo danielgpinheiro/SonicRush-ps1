@@ -258,6 +258,7 @@ BOSS_STUBS = r"""
 extern "C" {
 s16 dcp_sin(u16 a) { return (s16)lrint(sin(a * M_PI / 32768) * 4096); }
 s16 dcp_cos(u16 a) { return (s16)lrint(cos(a * M_PI / 32768) * 4096); }
+volatile uint8_t g_srPoseLater;
 BossGame g_boss_game; BossCamera data_ov000_0236a444;
 int boss_draw(int) { return 0; }
 static int g_blendMode, g_blendEvy; void boss_ps1_blend(int *m, int *e) { *m = g_blendMode; *e = g_blendEvy; }
@@ -544,6 +545,29 @@ class Models(unittest.TestCase):
             asm = self.against_maths(m, True)
             self.assertGreater(len(asm), 60)
             self.assertEqual(cpp, asm)
+
+    @reg(119, "the shields' textured parts through the assembly: another picture than the C++ loop's")
+    def test_REG_119_shield_parts(self):
+        """the same packets, in the same order, for turned models with clear and solid parts"""
+        for seed in (3, 4):
+            m = grid(seed)
+            m.limbs = [(v, f, c | (0x10 if i % 2 else 0), n, d) for i, (v, f, c, n, d) in enumerate(m.limbs)]
+            out = []
+            for asm in (False, True):
+                out.append(packets(pm1("""
+int main() {
+    load();
+    for (unsigned a = 0; a < 65536; a += 0x1555) {
+        const int32_t s = dcp_sin((u16)a), c = dcp_cos((u16)a), r[9] = {c, 0, -s, 0, 4096, 0, s, 0, c};
+        emitEffectModel(30, -20, 166, 0, 50 << 9, r, ~0u);
+    }
+    dump();
+}
+""", m.pak(), asm=asm)))
+            cpp = [p for p in out[0] if gpu_can_draw(corners(p[1]))]
+            self.assertGreater(len(cpp), 200)
+            self.assertEqual({p[1][0] >> 25 & 1 for p in cpp}, {0, 1}, "clear and solid parts")
+            self.assertEqual(cpp, out[1])
 
     @reg(73, "several hands and faces at once: hidden parts are drawn")
     def test_REG_073_visible_parts(self):
@@ -934,6 +958,96 @@ int main() {
     for (int s = 5; s < 15; s++) { snprintf(p, 8, "p%d", s); snprintf(v, 8, "v%d", s); model(p, v, s); }
 }
 """, data={k: x for s, pak, shape in jobs for k, x in ((f"p{s}", pak), (f"v{s}", shape))})
+
+    @reg(121, "a limb in sight is left out, or its check costs without leaving any out")
+    def test_REG_121_limb_balls(self):
+        # the same models from many places, near and far, with and without the balls: the same packets in the same order
+        m = grid(11)
+        sec = dict(m.sections(()))
+        pak = m.pak([("MLBB", pack_boss.limb_balls([sec["MDLH"]], [sec["MLIM"]], [sec["MVTX"]]))])
+        boss(r"""
+static std::vector<std::vector<uint32_t>> draw() {
+    gpuClear();
+    boss_ps1_model_draw_ex(&g_m[0], g_m[0].palette, &g_m[0].mdl_mtx, nullptr, 0);
+    std::vector<std::vector<uint32_t>> r;
+    for (Packet *p : g_list) { r.push_back(p->w); r.back().push_back((uint32_t)p->z); }
+    return r;
+}
+static double rnd(double a, double b) { return a + (b - a) * (rand() & 0xffff) / 65536.0; }
+int main() {
+    load();
+    int shown = 0;
+    const Section *balls = findSec("MLBB");
+    CHECK(balls, "no balls");
+    for (int i = 0; i < 500; i++) {
+        const double t = rnd(0, 6.283), u = rnd(-1.4, 1.4), c = cos(t), s = sin(t), a = cos(u), b = sin(u);
+        const double R[9] = {c, s, 0, -s * a, c * a, b, s * b, -c * b, a};
+        const double zoom = i % 3 == 0 ? rnd(.2, 1) : i % 3 == 1 ? rnd(1, 3) : 1;
+        for (int k = 0; k < 9; k++) g_m[0].rot.m[k] = (int)lrint(R[k] * 4096);
+        for (int k = 0; k < 3; k++) g_m[0].scale[k] = (int)lrint(zoom * 4096 * (i % 5 == 0 ? rnd(.5, 1.5) : 1));
+        for (int k = 0; k < 3; k++) g_m[0].trans[k] = (int)lrint(rnd(-60, 60) * 4096);
+        s_camEye[0] = s_camEye[1] = 0; s_camEye[2] = (int)lrint(rnd(-10, i & 1 ? 40 : 200) * 4096);
+        g_m[0].posed = 0;
+        boss_model_pose(&g_m[0], nullptr);
+        const auto with = draw();
+        char *tag = const_cast<char *>(&balls->tag[0]);
+        *tag = 'X';
+        const auto without = draw();
+        *tag = 'M';
+        CHECK(with == without, "view %d: %zu packets, %zu without the balls", i, with.size(), without.size());
+        shown += !with.empty();
+    }
+    CHECK(shown > 125, "only %d views show anything", shown);
+}
+""", pak)
+
+    @reg(121, "a pose put off to the second step of a picture is not the one its last step asked for")
+    def test_REG_121_pose_put_off(self):
+        m = Mesh(9, [(-1, (1, 2, 3)), (0, (10, 0, 0))]).limb([(0, 0, 0, 0), (9, 0, 0, 0), (0, 9, 0, 1)], [(0, 1, 2)])
+        raw = dca([9], lambda f: [((f, 5, 5), ("q", [16384, 0, 0, 0]), (1, 1, 1)), ((-4 * f, 9, 0), ("q", [16384, 0, 0, 0]), (1, 1, 1))])
+        boss(r"""
+int main() {
+    load();
+    const std::vector<uint8_t> a = slurp("a");
+    static BossAnimRes res{}; static BossAnmObj anm{};
+    res.bytes = (void *)a.data(); res.loaded = 1; res.count = 1; anm.res = &res;
+    s_camEye[2] = 260 << 12;
+    for (int k = 0; k < 2; k++) g_m[k].anm[0] = &anm;
+    for (int f = 0; f < 8; f++) {
+        anm.frame = f << 12;                       /* model 1: every pose made at once */
+        boss_model_pose(&g_m[1], nullptr);
+        dcm_mtx_t now, late;
+        boss_model_joint_world(&g_m[1], 1, &now);
+        g_srPoseLater = 1;                         /* model 0: put off, then asked for by the game or by the drawing */
+        boss_model_pose(&g_m[0], nullptr);
+        g_srPoseLater = 0;
+        CHECK(g_m[0].posed == 2, "frame %d: not put off", f);
+        boss_model_joint_world(&g_m[0], 1, &late);
+        CHECK(!memcmp(&now, &late, sizeof now), "frame %d: the joint", f);
+        gpuClear(); boss_model_draw(&g_m[0], 0);
+        CHECK(!memcmp(g_pal[0], g_pal[1], sizeof g_pal[0]), "frame %d: the drawn pose", f);
+        CHECK(g_list.size() == 1 && g_m[0].posed == 1, "frame %d: %zu packets", f, g_list.size());
+    }
+}
+""", m.pak(), {"a": dani(raw, 1, False)})
+
+    @reg(167, "Boss 7's rival does not blink after a hit: it is drawn in the pictures that hide it")
+    def test_REG_167_rival_blinks(self):
+        f = func(text("dreamcast/game/boss/boss7.c"), "static int boss7_model_draw(")
+        out = run_cpp("""
+#include <stdio.h>
+#define BOSS_PS1_HW 1
+typedef unsigned char u8; typedef unsigned short u16;
+struct dcm_mtx_t {}; struct dcm_lights_t {}; struct BossModel { int posed; };
+static dcm_lights_t s_lights_after; static u16 s_after_col, data_02074960[7][3][3]; static int g_drawn;
+static void boss_ps1_set_lights(const u16 *) {}
+static int boss_ps1_model_draw_ex(const BossModel *, const dcm_mtx_t *, const dcm_mtx_t *, const u8 *, int) { return ++g_drawn; }
+""" + f + """
+int main() {
+    for (int posed = 0; posed < 3; posed++) { BossModel m = {posed}; g_drawn = 0; boss7_model_draw(&m, 0, 0, 0, 0, 0); printf("%d", g_drawn); }
+}
+""")
+        self.assertEqual(out, "011")
 
     @reg(78, "Egg Libra broken: a joint is read after another model has overwritten the table")
     def test_REG_078_joints_of_two_models(self):

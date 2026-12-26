@@ -183,6 +183,7 @@ void boss_ps1_set_b7bac(const u8 *buf, u32 sz);
 void boss_camera_ps1_get(fx32 eye[3], fx32 at[3], fx32 up[3], fx32 *fovy, fx32 *aspect);
 int boss_camera_ps1_project(const BossVec *v, s32 *sx, s32 *sy);
 void boss_ps1_visibility(const BossAnmObj *a, const dcm_model_t *mdl, u8 *vis);
+void boss_ps1_pose_now(const BossModel *m); /* makes the pose boss_model_pose put off, before reading its palette */
 int boss_ps1_matset(const char *name, const u16 **nframes, u32 *count);
 void boss_ps1_set_alpha(const BossModelRes *res, u32 alpha); /* NNS_G3dMdlSetMdlAlphaAll */
 extern int g_boss_draw_alpha;                                /* the alpha of a whole instance, 255 = opaque */

@@ -13,6 +13,7 @@ Sections emitted (all resident geometry/anim/data FIRST; VRAM MTPG/MTPL at TAIL 
     MMAT  28 B per material
     MTEX  12 B per texture (page, flags, pal, x, y, w, h)
     MLIM  16 B per limb (losslessly coalesced <=64 verts, vpi-sorted mixed limbs)
+    MLBB  8 B per limb: the ball around its vertices, int16 x, y, z, uint16 radius (0xffff: they hang on several bones)
     MVTX  12 B per vertex (x, y, z, palette index, page u, v; pack_player.vtx12)
     MFAC   8 B per face (PS1 POLY_FT4 Z-order / POLY_FT3)
     ANMT  72 B per .dca animation file: char name[64], u32 off, u32 size (in ANMB)
@@ -483,6 +484,23 @@ def _limbs_along(raw_limbs, raw_verts, raw_faces, order, scale: float):
             m_verts += list(vmap)
             m_faces += [struct.pack("<BBHBBBB", len(f), 0, 0, *(f + [0])[:4]) for f in fs]
     return m_limbs, m_verts, m_faces
+
+
+def limb_balls(headers, limbs, vertices) -> bytes:
+    """MLBB: what the drawing code needs to leave a limb out of sight alone (P19)"""
+    limbs, vertices = b"".join(limbs), b"".join(vertices)
+    out = bytearray(len(limbs) // 16 * 8)
+    for h in headers:
+        nl, first_limb, first_vert = struct.unpack_from("<H", h, 30)[0], *struct.unpack_from("<2I", h, 52)
+        for li in range(first_limb, first_limb + nl):
+            _pi, fv, nv = struct.unpack_from("<3H", limbs, li * 16)
+            pts = [struct.unpack_from("<4h", vertices, (first_vert + fv + i) * rcm.VTX_SIZE) for i in range(nv)]
+            r, mid = 0xffff, (0, 0, 0)
+            if pts and len({p[3] for p in pts}) == 1:
+                mid = tuple((min(p[k] for p in pts) + max(p[k] for p in pts)) // 2 for k in range(3))
+                r = min(0xffff, math.isqrt(max(sum((p[k] - mid[k]) ** 2 for k in range(3)) for p in pts)) + 1)
+            struct.pack_into("<3hH", out, li * 8, *mid, r)
+    return bytes(out)
 
 
 def trim_bossdata(raw: bytes, stage_id: int) -> bytes:
@@ -1229,6 +1247,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         ("MMAT", b"".join(materials)),
         ("MTEX", b"".join(texes)),
         ("MLIM", b"".join(limbs)),
+        ("MLBB", limb_balls(headers, limbs, vertices)),
         ("MVTX", b"".join(vertices)),
         ("MFAC", b"".join(faces)),
         ("ANMT", bytes(anmt)),

@@ -997,6 +997,25 @@ void spawn_decorations_in_block(u16 x, u16 y, const void *rcv, const void *ov, u
     ObjDecCreateFn fn;
     if (ri >= (u32)h->region_cols * h->region_rows)
         return;
+    if ((f & 5) == 5 && !((o->l | o->t) & 0x80000000u)) { /* a view that moved: the same tests on the block's own coordinates, each once (PS1: the hottest scan) */
+        const s32 l = (s32)rc->l - bx, t = (s32)rc->t - by, r = (s32)rc->r - bx, b = (s32)rc->b - by;
+        const s32 ol = (s32)o->l - bx, ot = (s32)o->t - by, or = (s32)o->r - bx, ob = (s32)o->b - by;
+        const ObjParam *const end = &g_obj.dprm[g_obj.lv_dec_region[ri + 1]];
+        for (e = &g_obj.dprm[g_obj.lv_dec_region[ri]]; e < end; e++) {
+            const s32 ex = e->x0, ey = e->y0;
+            s32 m;
+            if ((ex > ol && ex < or && ey > ot && ey < ob) || ex == 0xff || e->type >= 0xf2)
+                continue;
+            m = tbl[e->type];
+            if (ex < l + ((f & 0x10) ? 0 : m) || ey < t + ((f & 0x20) ? 0 : m) ||
+                ex > r - ((f & 0x40) ? 0 : m) || ey > b - ((f & 0x80) ? 0 : m))
+                continue;
+            fn = obj_dec_create_fn(e->type);
+            if (fn != NULL)
+                fn(e, (bx + ex) << 8, (by + ey) << 8);
+        }
+        return;
+    }
     for (i = g_obj.lv_dec_region[ri]; i < g_obj.lv_dec_region[ri + 1]; i++) {
         e = &g_obj.dprm[i];
         if (e->x0 == 0xff)

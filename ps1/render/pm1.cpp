@@ -12,6 +12,7 @@
 #include <psyqo/xprintf.h>
 #include "debug_overlay.h"
 #include "gpu_chain.hh"
+#include "render/gte_mtx.hh"
 #include "render/limb_hot.hh"
 #if SR_CORE
 #include "platform/cdread.hh"
@@ -245,16 +246,7 @@ __attribute__((optimize("Os"))) void buildPalette(const int32_t *rootRot) {
             if (rootRot) {
                 /* Row-vector multiply W_final = W * R_root, then transpose 3x3 for GTE column-vector. */
                 int32_t wf[12];
-                for (int i = 0; i < 3; i++) {
-                    const int32_t a0 = w[i * 3 + 0], a1 = w[i * 3 + 1], a2 = w[i * 3 + 2];
-                    wf[i * 3 + 0] = (a0 * rootRot[0] + a1 * rootRot[3] + a2 * rootRot[6]) >> 12;
-                    wf[i * 3 + 1] = (a0 * rootRot[1] + a1 * rootRot[4] + a2 * rootRot[7]) >> 12;
-                    wf[i * 3 + 2] = (a0 * rootRot[2] + a1 * rootRot[5] + a2 * rootRot[8]) >> 12;
-                }
-                const int32_t tx = w[9], ty = w[10], tz = w[11];
-                wf[9]  = (tx * rootRot[0] + ty * rootRot[3] + tz * rootRot[6]) >> 12;
-                wf[10] = (tx * rootRot[1] + ty * rootRot[4] + tz * rootRot[7]) >> 12;
-                wf[11] = (tx * rootRot[2] + ty * rootRot[5] + tz * rootRot[8]) >> 12;
+                sr::mtx43Mul(wf, w, w + 9, rootRot);
                 dst[0] = wf[0]; dst[1] = wf[3]; dst[2] = wf[6];
                 dst[3] = wf[1]; dst[4] = wf[4]; dst[5] = wf[7];
                 dst[6] = wf[2]; dst[7] = wf[5]; dst[8] = wf[8];
@@ -298,16 +290,8 @@ void propagateJoint(unsigned j, int parent, const int32_t t[3], const int32_t r[
         const int32_t *pw = s_world[parent];
         const bool pone = one[parent];
         if (pone && unit) {
-            for (int i = 0; i < 3; i++) {
-                const int32_t l0 = r[i * 3 + 0], l1 = r[i * 3 + 1], l2 = r[i * 3 + 2];
-                w[i * 3 + 0] = (l0 * pw[0] + l1 * pw[3] + l2 * pw[6]) >> 12;
-                w[i * 3 + 1] = (l0 * pw[1] + l1 * pw[4] + l2 * pw[7]) >> 12;
-                w[i * 3 + 2] = (l0 * pw[2] + l1 * pw[5] + l2 * pw[8]) >> 12;
-            }
-            const int32_t lx = t[0], ly = t[1], lz = t[2];
-            w[9]  = pw[9]  + ((lx * pw[0] + ly * pw[3] + lz * pw[6]) >> 12);
-            w[10] = pw[10] + ((lx * pw[1] + ly * pw[4] + lz * pw[7]) >> 12);
-            w[11] = pw[11] + ((lx * pw[2] + ly * pw[5] + lz * pw[8]) >> 12);
+            sr::mtx43Mul(w, r, t, pw);
+            w[9] += pw[9]; w[10] += pw[10]; w[11] += pw[11];
             one[j] = true;
             return;
         }
@@ -1475,15 +1459,8 @@ void drawPoseInView(const int32_t rot[9], int32_t scaleQ12, const int32_t trans[
 
     /* mv = M12 * V12 */
     int32_t mv[12];
-    for (int i = 0; i < 3; i++) {
-        const int64_t a0 = M12[i * 3 + 0], a1 = M12[i * 3 + 1], a2 = M12[i * 3 + 2];
-        mv[i * 3 + 0] = (int32_t)((a0 * V12[0] + a1 * V12[3] + a2 * V12[6]) >> 12);
-        mv[i * 3 + 1] = (int32_t)((a0 * V12[1] + a1 * V12[4] + a2 * V12[7]) >> 12);
-        mv[i * 3 + 2] = (int32_t)((a0 * V12[2] + a1 * V12[5] + a2 * V12[8]) >> 12);
-    }
-    mv[9]  = (int32_t)(((int64_t)M12[9] * V12[0] + (int64_t)M12[10] * V12[3] + (int64_t)M12[11] * V12[6]) >> 12) + V12[9];
-    mv[10] = (int32_t)(((int64_t)M12[9] * V12[1] + (int64_t)M12[10] * V12[4] + (int64_t)M12[11] * V12[7]) >> 12) + V12[10];
-    mv[11] = (int32_t)(((int64_t)M12[9] * V12[2] + (int64_t)M12[10] * V12[5] + (int64_t)M12[11] * V12[8]) >> 12) + V12[11];
+    mtx43Mul(mv, M12, M12 + 9, V12);
+    mv[9] += V12[9]; mv[10] += V12[10]; mv[11] += V12[11];
 
     /* Pack every palette joint (s_world[j] * mv) into s_gtePal[p] using highest safe zScale
      * (typically zScale = 6..7 instead of 3, giving Sonic & son_ball 8x-16x higher GTE rotation precision!). */
@@ -1491,21 +1468,15 @@ void drawPoseInView(const int32_t rot[9], int32_t scaleQ12, const int32_t trans[
     const unsigned nj = s_h.nj > 64 ? 64 : s_h.nj;
     const unsigned np = s_h.np > 64 ? 64 : s_h.np;
     auto &pmvs = s_palette; /* reuse resident 64x12 matrix scratch (0 stack bytes!) */
+    uint32_t mostR = 0, mostT = 0; /* no element is larger: its bits, with the sign taken off */
     for (unsigned pi = 0; pi < np; pi++) {
         const uint8_t *pe = pal->data + (s_h.fp + pi) * 8u;
         const unsigned kind = pe[0], joint = *(const uint16_t *)(pe + 2);
         int32_t *pmv = pmvs[pi];
         if (kind == 0 && joint < nj) {
             const int32_t *w = s_world[joint];
-            for (int i = 0; i < 3; i++) {
-                const int64_t a0 = w[i * 3 + 0], a1 = w[i * 3 + 1], a2 = w[i * 3 + 2];
-                pmv[i * 3 + 0] = (int32_t)((a0 * mv[0] + a1 * mv[3] + a2 * mv[6]) >> 12);
-                pmv[i * 3 + 1] = (int32_t)((a0 * mv[1] + a1 * mv[4] + a2 * mv[7]) >> 12);
-                pmv[i * 3 + 2] = (int32_t)((a0 * mv[2] + a1 * mv[5] + a2 * mv[8]) >> 12);
-            }
-            pmv[9]  = (int32_t)(((int64_t)w[9] * mv[0] + (int64_t)w[10] * mv[3] + (int64_t)w[11] * mv[6]) >> 12) + mv[9];
-            pmv[10] = (int32_t)(((int64_t)w[9] * mv[1] + (int64_t)w[10] * mv[4] + (int64_t)w[11] * mv[7]) >> 12) + mv[10];
-            pmv[11] = (int32_t)(((int64_t)w[9] * mv[2] + (int64_t)w[10] * mv[5] + (int64_t)w[11] * mv[8]) >> 12) + mv[11];
+            mtx43Mul(pmv, w, w + 9, mv);
+            pmv[9] += mv[9]; pmv[10] += mv[10]; pmv[11] += mv[11];
         } else if ((kind == 2 || kind == 3) && joint < pi) {
             /* Billboard palette entry (used by son_ball glow!): keep view translation & row lengths, face camera. */
             const int32_t *src = pmvs[joint];
@@ -1521,6 +1492,8 @@ void drawPoseInView(const int32_t rot[9], int32_t scaleQ12, const int32_t trans[
         } else {
             memcpy(pmv, mv, sizeof(int32_t) * 12);
         }
+        for (int k = 0; k < 9; k++) mostR |= (uint32_t)(pmv[k] ^ (pmv[k] >> 31));
+        for (int k = 9; k < 12; k++) mostT |= (uint32_t)(pmv[k] ^ (pmv[k] >> 31));
     }
 
     int zScale = (s_h.shift > 5) ? (int)(s_h.shift - 2) : 3;
@@ -1530,7 +1503,8 @@ void drawPoseInView(const int32_t rot[9], int32_t scaleQ12, const int32_t trans[
         const int rShift = (int)s_h.shift - zScale;
         const int tShift = 12 - zScale;
         bool fits = true;
-        for (unsigned pi = 0; pi < np; pi++) {
+        const bool sure = rShift >= 0 && tShift >= 0 && (mostR >> rShift) < 30000u && (mostT >> tShift) < 28000u;
+        for (unsigned pi = 0; pi < np && !sure; pi++) {
             const int32_t *pmv = pmvs[pi];
             for (int k = 0; k < 9; k++) {
                 const int32_t v = rShift >= 0 ? (pmv[k] >> rShift) : (pmv[k] << -rShift);
@@ -2336,6 +2310,34 @@ static void emitEffectModel(int screenX, int screenY, int hFocal, int zShift, in
         const bool cullFront = (mflags & kMfCullFront) != 0;
         /* Keep untextured shield rings visible from both sides as they spin 360 deg around the player. */
         const unsigned cullMode = !hasTex ? 0u : ((cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u));
+
+#if SR_LIMB_ASM
+        if (hasTex) { /* the player's loop (limb_hot.S) */
+            ChainFast cf;
+            chainFastBegin(cf);
+            SrLimbDrawArgs da = {};
+            da.verts = baseV;
+            da.faces = fac->data + (s_h.ff + ff) * 8;
+            da.nv = countV;
+            da.nf = nf;
+            da.pageHi = pageHi;
+            da.clutHi = clutHi;
+            da.cullMode = cullMode;
+            da.arena = cf.arena;
+            da.ot = cf.ot;
+            da.used = cf.used;
+            da.cap = cf.cap;
+            da.zShift = 8;
+            da.tintRgb = semiTrans ? 0x02808080u : 0x00808080u; /* 2C -> 2E */
+            da.near = limbIsNear(gteMat);
+            srLimbDraw(&da);
+            cf.used = da.used;
+            cf.prims = da.prims;
+            cf.words = da.words;
+            chainFastEnd(cf);
+            continue;
+        }
+#endif
 
         for (unsigned k = 0; k < countV; k++) {
             const uint8_t *vk = baseV + k * kVtxBytes;

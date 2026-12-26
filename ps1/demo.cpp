@@ -130,6 +130,8 @@ void emerald(psyqo::Trig<> &trig, psyqo::Angle rot) {
 
 }  // namespace
 
+extern "C" volatile uint8_t g_srPoseLater;
+volatile uint8_t g_srPoseLater; /* the first of a boss picture's two game steps: ps1/render/boss_ps1.cpp */
 #if SR_CORE && SR_DEBUG_OVERLAY
 /* one record a picture, for tools/ps1/perf_sweep.py: frame, vsyncs of the picture before, build, both ticks, draw, the five
  * parts of g_srDrawSplit, GPU tail, words, prims, 0, kind (0 another scene, 1 one tick a picture, 2 two), 0 */
@@ -255,7 +257,9 @@ void DemoScene::frame() {
         chainKickNow();
     }
     const uint16_t lTick = lines();
+    g_srPoseLater = boss30 ? (uint8_t)(g_srLogicTicks | 1u) : 0;
     sr::coreTick(padWord, pad2Word);
+    g_srPoseLater = 0;
     if (boss30) {
         /* Gate G2: locked 30 fps draw / 60 Hz logic pacing on heavy 3D bosses (and in the split-screen battles, P17). */
         sr::coreTick(padWord, pad2Word);
