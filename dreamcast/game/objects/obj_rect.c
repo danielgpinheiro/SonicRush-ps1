@@ -177,15 +177,18 @@ static void check_group(ObjBox **la, ObjBox **lb, u8 na, u8 nb, u8 bit) {
                 break;
             if (b == NULL || ((b->flags | a->flags) & 0x1000) || !(b->flags & 4) || (void *)b == a->owner)
                 continue;
+            /* most pairs are apart sideways: the rest of the box is read for the others only */
             bx = (b->flags & 1) ? b->x - b->r : b->x + b->l;
-            by = (b->flags & 2) ? b->y - b->b : b->y + b->t;
-            bz = b->z + b->zn;
             bw = (u16)(b->r - b->l);
+            if (!((ax <= bx && ax + aw >= bx) || (ax >= bx && bx + bw >= ax)))
+                goto seen;
+            by = (b->flags & 2) ? b->y - b->b : b->y + b->t;
             bh = (u16)(b->b - b->t);
+            if (!((ay <= by && ay + ah >= by) || (ay >= by && by + bh >= ay)))
+                goto seen;
+            bz = b->z + b->zn;
             bd = (u16)(b->zf - b->zn);
-            if (((ax <= bx && ax + aw >= bx) || (ax >= bx && bx + bw >= ax)) &&
-                ((ay <= by && ay + ah >= by) || (ay >= by && by + bh >= ay)) &&
-                ((az <= bz && az + ad >= bz) || (az >= bz && bz + bd >= az))) {
+            if ((az <= bz && az + ad >= bz) || (az >= bz && bz + bd >= az)) {
                 r = check_func_call(a, b);
                 if (r & 1)
                     la[i] = NULL;
@@ -197,6 +200,7 @@ static void check_group(ObjBox **la, ObjBox **lb, u8 na, u8 nb, u8 bit) {
                 if (r & 2)
                     la[i] = NULL;
             }
+        seen:
             if (b->flags & 0x400) {
                 b->flags |= 0x200;
                 b->flags &= ~0x400;

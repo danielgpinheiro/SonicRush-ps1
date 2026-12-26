@@ -573,6 +573,8 @@ __attribute__((noinline, optimize("O2"))) static void emitBgSkyStrip(ChainSpan &
     bgUsed = (unsigned)(o.p - bg.data);
 }
 
+extern "C" int g_zfx_rows;
+int g_zfx_rows = 192; /* zonefx.c makes this many rows of Water Palace's wave */
 /* BG1: 8x8 4bpp tiles with exact 1:1 Dreamcast zonefx_lines() per-band / wave scroll & dual CLUTs. */
 void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
             const uint32_t occLo[30], const uint32_t occHi[30]) {
@@ -588,6 +590,7 @@ void drawBg(const StagePack &pack, int camX, int camY, unsigned frame,
     unsigned bgUsed = 0;
 #if SR_CORE && SR_MODEL_BENCH
     if (s_zfxAttached) {
+        g_zfx_rows = row0 + kScreenH < 192 ? row0 + kScreenH : 192;
         const ZfxLine *zl = zonefx_lines();
         const bool waterOn = (pack.zone == 1) && (g_obj_camera[0].flags & 0x1000000u) &&
                              !(g_obj_camera[0].flags & 0x2000000u);

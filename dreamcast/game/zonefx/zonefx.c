@@ -214,6 +214,11 @@ static void bg_zone2_scroll(const ZScreen *p) {
         s_n0 = s_n1 = 0xC0;
     }
 }
+#ifdef __mips__
+extern int g_zfx_rows;   /* render/stage.cpp: how many rows the view shows (half of a split screen: fewer); the wave stops there */
+#else
+#define g_zfx_rows 0xc0
+#endif
 /* ZoneBg_Zone2_BuildLineScroll */
 static void bg_zone2_lines(void) {
     const s16 *const trig = dcp_sincos();
@@ -242,7 +247,7 @@ static void bg_zone2_lines(void) {
     ang = (u16)(c << 9);
     spd = 0x2000;
     t = 0;
-    for (; i < 0xc0; i++) {
+    for (; i < g_zfx_rows; i++) {
         ang -= spd;
         if (t % 8 == 0)
             spd -= spd / 10;

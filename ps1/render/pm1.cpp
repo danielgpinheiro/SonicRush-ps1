@@ -314,12 +314,7 @@ void propagateJoint(unsigned j, int parent, const int32_t t[3], const int32_t r[
                 }
             }
         }
-        for (int i = 0; i < 3; i++) {
-            const int32_t l0 = loc[i * 3 + 0], l1 = loc[i * 3 + 1], l2 = loc[i * 3 + 2];
-            w[i * 3 + 0] = (l0 * pw[0] + l1 * pw[3] + l2 * pw[6]) >> 12;
-            w[i * 3 + 1] = (l0 * pw[1] + l1 * pw[4] + l2 * pw[7]) >> 12;
-            w[i * 3 + 2] = (l0 * pw[2] + l1 * pw[5] + l2 * pw[8]) >> 12;
-        }
+        sr::mtx33Mul(w, loc, pw);
         const int32_t lx = loc[9], ly = loc[10], lz = loc[11];
         w[9]  = pw[9]  + qmul(lx, pw[0]) + qmul(ly, pw[3]) + qmul(lz, pw[6]);
         w[10] = pw[10] + qmul(lx, pw[1]) + qmul(ly, pw[4]) + qmul(lz, pw[7]);
@@ -712,9 +707,13 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
     for (unsigned p = 0; p < np && !da.near; p++) da.near = limbIsNear(s_gtePal[p]);
 #endif
     uint32_t lastPi = 0xffffffffu;
+    /* what a material says holds for the limbs that follow with the same one: looked up once */
+    unsigned lastMat = 0xffffffffu, cullMode = 0;
+    uint32_t pageHi = 0, clutHi = 0;
+    bool matOk = false;
+    const uint8_t *const vtxBase = vtx->data + s_h.fv * kVtxBytes, *const facBase = fac->data + s_h.ff * 8;
     const bool hidePlayerAlts = !s_useVisBits && (s_h.nj == 36 && s_h.np >= 18 && s_h.np <= 24);
-    for (unsigned li = 0; li < s_h.nl; li++) {
-        const uint8_t *le = lim->data + (s_h.fl + li) * 16;
+    for (const uint8_t *le = lim->data + s_h.fl * 16, *end = le + s_h.nl * 16; le != end; le += 16) {
         const unsigned vis = le[11];
         if (s_useVisBits) {
             if (vis < s_h.nj && !s_visBits[vis]) continue;
@@ -728,20 +727,31 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
         const unsigned ff = *(const uint16_t *)(le + 6), nf = *(const uint16_t *)(le + 8);
         const unsigned material = le[10];
         const bool mixedPal = (le[13] & 1u) != 0;
-        const uint8_t *me = mat->data + (s_h.fm + material) * 28;
-        const unsigned ti = *(const uint16_t *)me;
-        const uint16_t mflags = *(const uint16_t *)(me + 2);
-        if (ti >= s_h.nt) continue;
-        const uint8_t *te = tex->data + (s_h.ft + ti) * 12;
-        const int16_t page = s_pageMap[te[0]], cl = s_clutMap[*(const uint16_t *)(te + 2)];
-        if (page < 0 || cl < 0) continue;
-        const uint32_t pageHi = texpageAttr((unsigned)page) << 16;
-        const uint32_t clutHi = clutAttr((unsigned)cl) << 16;
-        const uint8_t *baseV = vtx->data + (s_h.fv + fv) * kVtxBytes;
+        if (material != lastMat) {
+            lastMat = material;
+            matOk = false;
+            const uint8_t *me = mat->data + (s_h.fm + material) * 28;
+            const unsigned ti = *(const uint16_t *)me;
+            const uint16_t mflags = *(const uint16_t *)(me + 2);
+            if (ti >= s_h.nt) continue;
+            const uint8_t *te = tex->data + (s_h.ft + ti) * 12;
+            const int16_t page = s_pageMap[te[0]], cl = s_clutMap[*(const uint16_t *)(te + 2)];
+            if (page < 0 || cl < 0) continue;
+            matOk = true;
+            pageHi = texpageAttr((unsigned)page) << 16;
+            clutHi = clutAttr((unsigned)cl) << 16;
+            const bool cullBack = (mflags & kMfCullBack) != 0;
+            const bool cullFront = (mflags & kMfCullFront) != 0;
+            cullMode = (cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u);
+#if SR_LIMB_ASM
+            da.pageHi = pageHi;
+            da.clutHi = clutHi;
+            da.cullMode = cullMode;
+#endif
+        }
+        if (!matOk) continue;
+        const uint8_t *baseV = vtxBase + fv * kVtxBytes;
         const unsigned countV = nv > 64 ? 64 : nv;
-        const bool cullBack = (mflags & kMfCullBack) != 0;
-        const bool cullFront = (mflags & kMfCullFront) != 0;
-        const unsigned cullMode = (cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u);
         if (!mixedPal) {
             if (pi != lastPi && pi < np) {
                 gteLoadFast(s_gtePal[pi]);
@@ -749,24 +759,18 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
             }
 #if SR_LIMB_ASM
             da.verts = baseV;
-            da.faces = fac->data + (s_h.ff + ff) * 8;
+            da.faces = facBase + ff * 8;
             da.nv = countV;
             da.nf = nf;
-            da.pageHi = pageHi;
-            da.clutHi = clutHi;
-            da.cullMode = cullMode;
             srLimbDraw(&da);
             continue;
 #endif
         } else {
 #if SR_LIMB_ASM
             da.verts = baseV;
-            da.faces = fac->data + (s_h.ff + ff) * 8;
+            da.faces = facBase + ff * 8;
             da.nv = countV;
             da.nf = nf;
-            da.pageHi = pageHi;
-            da.clutHi = clutHi;
-            da.cullMode = cullMode;
             srLimbDrawMixed(&da, &s_gtePal[0][0], &lastPi);
             continue;
 #endif
@@ -790,7 +794,7 @@ void emitCurrentModel(int screenX, int screenY, int hFocal, int zShift, int32_t 
             s_uv[k] = le16(vk + 8);
         }
         for (unsigned fi = 0; fi < nf; fi++) {
-            const uint8_t *fe = fac->data + (s_h.ff + ff + fi) * 8;
+            const uint8_t *fe = facBase + (ff + fi) * 8;
             const unsigned n = fe[0] == 4 ? 4 : 3;
             const unsigned i0 = fe[4], i1 = fe[5], i2 = fe[6];
             if (s_rec[i0].sz < 16 || s_rec[i1].sz < 16 || s_rec[i2].sz < 16) continue;

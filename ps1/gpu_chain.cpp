@@ -143,7 +143,7 @@ uint32_t sr::chainRoom() { return s_curCap - s_used; }
 
 /* A model seen in both halves: its projection offset is a whole number of pixels, so its packets differ only by that
  * offset. The bucket of a packet is where view 0's table holds it; order inside a bucket is kept. */
-__attribute__((optimize("Os"))) bool sr::chainReplay(uint32_t from, uint32_t to, int lo, int hi, int dx, int dy, uint32_t tint, bool own) {
+__attribute__((optimize("O2"))) bool sr::chainReplay(uint32_t from, uint32_t to, int lo, int hi, int dx, int dy, uint32_t tint, bool own) {
     if (to <= from) return true;
     if (s_used + (to - from) > s_curCap) return false;
     uint32_t *const base = curArena();
@@ -151,7 +151,7 @@ __attribute__((optimize("Os"))) bool sr::chainReplay(uint32_t from, uint32_t to,
     const uint32_t *src = reinterpret_cast<const uint32_t *>((own ? dstOt() : curOt()) + 1);
     uint32_t *dst = reinterpret_cast<uint32_t *>(dstOt() + 1);
     uint32_t *out = base + s_used;
-    const uint32_t ddx = (uint32_t)dx & 0xffffu, ddy = (uint32_t)dy << 16;
+    const uint32_t dxy = ((uint32_t)dx & 0xffffu) | (uint32_t)dy << 16, low = dxy & 0x7fff7fffu;
     unsigned prims = 0, words = 0;
     for (int z = lo; z <= hi; z++) {
         const uint32_t stop = (uint32_t)((uintptr_t)(src + z - 1) & 0xffffff); /* an empty bucket links there */
@@ -169,16 +169,17 @@ __attribute__((optimize("Os"))) bool sr::chainReplay(uint32_t from, uint32_t to,
             link = out;
             out[0] = (n << 24) | old;
             out[1] = tint ? (p[1] & 0xff000000u) | tint : p[1];
-            const uint32_t *q = p + 2;
+            /* a corner at a time: its place moved (the halves of the word apart), its texels as they are */
             uint32_t *o = out + 2;
-            for (unsigned k = n >> 1; k; k--) {
+            out += n + 1;
+            const uint32_t *q = p + 2;
+            while (o < out) {
                 const uint32_t xy = q[0], uv = q[1];
-                o[0] = ((xy + ddx) & 0xffffu) | ((xy & 0xffff0000u) + ddy);
-                o[1] = uv;
                 q += 2;
+                o[0] = (((xy ^ dxy) & 0x80008000u) ^ ((xy & 0x7fff7fffu) + low));
+                o[1] = uv;
                 o += 2;
             }
-            out += n + 1;
             words += n;
             prims++;
         }
