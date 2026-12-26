@@ -351,9 +351,34 @@ def parse_assets(boss_key: str) -> tuple[list[str], list[str], list[str]]:
     return dcms, dcas, dcvs
 
 
-def _coalesce_limbs(raw_limbs, raw_verts, raw_faces):
+def _cell(raw_verts, shift: int) -> float | None:
+    """How wide a limb of this model may be, in its vertex units: the arenas and their scenery are far wider than the
+    picture, and a limb is transformed whole as soon as any of it may be in sight. None: a small model, or a sky (the
+    limbs srLimbRun does not draw cost more each than their points)."""
+    if not raw_verts or shift == 14:
+        return None
+    pts = [struct.unpack_from("<3h", v, 0) for v in raw_verts]
+    wide = max(max(p[k] for p in pts) - min(p[k] for p in pts) for k in range(3))
+    return max(100 * (1 << shift), wide / 12) if wide > 400 * (1 << shift) else None
+
+
+def _split_by_place(faces: list[list[bytes]], cell: float) -> list[list[list[bytes]]]:
+    """faces (their vertices) in groups of neighbours, each of at most 64 vertices and, down to six faces, one cell wide"""
+    pts = [[struct.unpack_from("<3h", v, 0) for v in f] for f in faces]
+    ext = [(min(p[k] for f in pts for p in f), max(p[k] for f in pts for p in f)) for k in range(3)]
+    k = max(range(3), key=lambda a: ext[a][1] - ext[a][0])
+    if len({v for f in faces for v in f}) <= 64 and (ext[k][1] - ext[k][0] <= cell or len(faces) <= 6):
+        return [faces]
+    by = sorted(range(len(faces)), key=lambda i: sum(p[k] for p in pts[i]) / len(pts[i]))
+    low = set(by[:len(by) // 2])
+    return (_split_by_place([f for i, f in enumerate(faces) if i in low], cell)
+            + _split_by_place([f for i, f in enumerate(faces) if i not in low], cell))
+
+
+def _coalesce_limbs(raw_limbs, raw_verts, raw_faces, shift: int = 0, moving=()):
     """Coalesce limbs sharing (mat, vis, visdef, flags, pal) up to 64 verts per limb.
     Vertex UV byte pairs at MVTX+14 are already normalized per-face before coalescing."""
+    cell = _cell(raw_verts, shift)
     groups: dict[tuple, list[tuple[int, list[bytes], list[bytes]]]] = {}
     group_order: list[tuple] = []
     nvtx = len(raw_verts)
@@ -403,6 +428,13 @@ def _coalesce_limbs(raw_limbs, raw_verts, raw_faces):
     for key in group_order:
         l_mat, l_vis, l_visdef, l_fl, pi_key, l_pad = key
         b_pi = 0 if pi_key < 0 else pi_key
+        if cell and pi_key >= 0 and not l_fl & LF_COLOUR and l_mat not in moving:
+            quads = [[vs[i] for i in struct.unpack_from("<4B", f, 4)[:f[0]]] for _pi, vs, fs in groups[key] for f in fs]
+            for part in _split_by_place(quads, cell):
+                vmap: dict[bytes, int] = {}
+                fs = [struct.pack("<BBH4B", len(q), 0, 0, *([vmap.setdefault(v, len(vmap)) for v in q] + [0])[:4]) for q in part]
+                flush_batch(b_pi, l_mat, l_vis, l_visdef, l_fl, l_pad, list(vmap), fs)
+            continue
         b_verts: list[bytes] = []
         b_vmap: dict[bytes, int] = {}
         b_faces: list[bytes] = []
@@ -431,6 +463,9 @@ def _coalesce_limbs(raw_limbs, raw_verts, raw_faces):
 
     return m_limbs, m_verts, m_faces
 
+
+# their arenas are mostly in sight at once: more limbs cost 3 lines a picture there and save none (P19)
+WHOLE_ARENA = ("z63", "z73")
 
 BOSS_STAGE_IDS = {
     "z13": 2, "z23": 5, "z33": 8, "z43": 11,
@@ -1171,7 +1206,8 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
         if along:
             m_limbs, m_verts, m_faces = _limbs_along(raw_limbs, raw_verts, raw_faces, along, float(scale))
         else:
-            m_limbs, m_verts, m_faces = _coalesce_limbs(raw_limbs, raw_verts, raw_faces)
+            m_limbs, m_verts, m_faces = _coalesce_limbs(raw_limbs, raw_verts, raw_faces, 14 if boss_key in WHOLE_ARENA else shift,
+                                                        {i for i, mb in enumerate(m_mats) if struct.unpack_from("<H", mb, 2)[0] & MF_UVANIM})
 
         joints += m_joints
         palettes += m_pals
