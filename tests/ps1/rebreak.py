@@ -276,6 +276,7 @@ BREAKS = [
     E("REG_099_layer", "a delayed start keeps the old track's channel", ("ps1/audio/audio_ps1.cpp", "s_baseChannel = (uint8_t)PS1XaTrackChannel(tr);", "s_baseChannel = (uint8_t)g_srXaChannel;"), tier="emu"),
     E("REG_106_no_input", "the keys hold Right", (CORE, "        uint16_t pKeys = mute ? 0u : keys;", "        uint16_t pKeys = (uint16_t)(keys | 0x10u);"), tier="emu"),
     E("REG_107_held", "boss acts take no keys until a button", (CORE, "const bool mute = SR_TEST && s_isBoss && !s_userInputSeen;", "const bool mute = s_isBoss;"), tier="emu"),
+    E("REG_172_demo_room", "the sound tables take the heap although they have a room of their own", ("ps1/audio/snd_out_ps1.cpp", "size > 4096u && size <= s_bankRoomBytes ? s_bankRoom : ", ""), tier="emu", build=["playmenu", "playmenudbg"]),
     E("REG_109_release_demos", "the recordings are not found", (CORE, "if (demo_start(req.demo, &s_demoInfo) != 0) {", "if (demo_start(req.demo, &s_demoInfo) != 0 || true) {"), tier="emu", build=["playmenu", "playmenudbg"]),
     E("REG_110_right_pack", "an act without a mapping loads Leaf Storm", (CORE, "if ((zone >= 0 && zone <= 6 && act >= 0", "if ((zone >= 0 && zone <= 5 && act >= 0"), tier="emu", only="z71/son"),
     E("REG_112_zone_one", "the menus drop the next stage", ("ps1/render/mn_ps1.cpp", "        s_exitReq = menus_stage_exit(", "        (void)menus_stage_exit("), tier="emu"),

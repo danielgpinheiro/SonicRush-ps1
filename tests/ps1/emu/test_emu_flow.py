@@ -175,6 +175,12 @@ class Demos(Case):
     def test_REG_134_debug_demos(self):
         self.demos(scenario("demo_debug", "card=0", 14000))
 
+    @reg(172, "no room for an attract demo's table or keys while the menus run")
+    def test_REG_172_demo_room(self):
+        for r in (attract(), scenario("demo_debug", "card=0", 14000)):
+            self.demos(r)
+            self.assertFalse(r.find(r"demo: .*missing"), "a demo's file was not read")
+
 
 class Races(Case):
     def race(self, z, a, **k):

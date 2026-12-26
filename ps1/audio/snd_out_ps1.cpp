@@ -551,8 +551,10 @@ void *snd_out_read_file(const char *path, uint32_t off, uint32_t size) {
     uint32_t lba = 0, fsz = 0;
     if (!ps1AudioResolvePath(path, &lba, &fsz)) return nullptr;
     if (off > fsz || size > fsz - off) return nullptr;
-    uint8_t *buf = static_cast<uint8_t *>(malloc(size ? size : 1u));
-    if (!buf && size <= s_bankRoomBytes) buf = s_bankRoom;   /* one bank at a time; free() leaves arena blocks alone */
+    /* the tables of a bank go to the room the scene keeps for them, also where the heap could just hold them: the rest of
+     * the heap is for the scene (REG-172). One bank at a time; free() leaves arena blocks alone */
+    uint8_t *buf = size > 4096u && size <= s_bankRoomBytes ? s_bankRoom : static_cast<uint8_t *>(malloc(size ? size : 1u));
+    if (!buf && size <= s_bankRoomBytes) buf = s_bankRoom;
     if (!buf) {
         printf("SRUSH snd: no room for %u B of %s\n", (unsigned)size, path);
         return nullptr;

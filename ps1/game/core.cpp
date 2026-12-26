@@ -432,11 +432,12 @@ static void teardownStage() {
 
 /* The menus and the cutscenes own the arenas, so a sound bank's tables (18 KiB for the menus') come from the resident
  * heap; where that cannot hold them (the debug builds: their own code is in its place) the end of the scene's heap is
- * their room. Returns what is left for the scene. */
+ * their room. The menus keep `keep` bytes of the resident heap free: an attract demo's table and keys are read while they
+ * still run (REG-172). Returns what is left for the scene. */
 extern "C" void ps1_audio_set_bank_room(void *p, uint32_t bytes);
-static uint32_t bankRoom(uint8_t *heap, uint32_t bytes) {
+static uint32_t bankRoom(uint8_t *heap, uint32_t bytes, uint32_t keep = 0) {
     constexpr uint32_t kBank = 18u * 1024u + 256u;
-    void *p = malloc(kBank);
+    void *p = malloc(kBank + keep);
     free(p);
     if (p || !heap || bytes < 2u * kBank) return bytes;
     bytes = (bytes - kBank) & ~63u;
@@ -565,7 +566,7 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     /* 6. Hand the remaining ~510 KiB of merged Pack+Pool Arena to the Menu Heap! */
     uint32_t heapBytes = g_arena[kArPack].room() & ~63u;
     uint8_t *heapBase = g_arena[kArPack].alloc(heapBytes, 64);
-    heapBytes = bankRoom(heapBase, heapBytes);
+    heapBytes = bankRoom(heapBase, heapBytes, 1536u);
 #if SR_DEBUG_OVERLAY
     if (g_srVsProf == 1) profTable(heapBase + (heapBytes -= 65536u)); /* the sampling profiler's table */
 #endif
@@ -1283,8 +1284,8 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
                 printf("SRUSH core: %s ok (%uK, room=%uK)\n", bossSpec->bossPak,
                        (unsigned)(bResUsed >> 10), (unsigned)(g_arena[kArPack].room() >> 10));
                 /* The built-in pair (58 KiB) becomes one frame's list, a block here the other's: up to 14,848 words, as
-                 * many as leave 20 KiB (no boss was seen to allocate here later). Water Palace with Blaze gets fewer. */
-                const uint32_t left = g_arena[kArPack].room(), keep = 20u * 1024u;
+                 * many as leave 17 KiB: the after-image takes 13.6 KiB there later. Water Palace with Blaze gets fewer. */
+                const uint32_t left = g_arena[kArPack].room(), keep = 17u * 1024u;
                 uint32_t words = left > keep ? ((left - keep) / 4u) & ~255u : 0u;
                 if (words > 14848u) words = 14848u;
                 if (words > 7424u)
@@ -1494,7 +1495,8 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
 }  // namespace
 
 /* Small game files for the Dreamcast modules' fopen (attract-demo table and key files): the path's basename,
- * upper-cased, is looked up in FILES.TBL and read into a heap block the module frees. */
+ * upper-cased, is looked up in FILES.TBL and read into a heap block the module frees. The block has the file's size, not
+ * whole sectors: the menus leave little of the heap (REG-172). */
 extern "C" int ps1_file_load(const char *path, u8 **out, u32 *size) {
     *out = nullptr;
     *size = 0;
@@ -1507,9 +1509,9 @@ extern "C" int ps1_file_load(const char *path, u8 **out, u32 *size) {
     name[n] = 0;
     uint32_t lba = 0, sz = 0;
     if (!sr_ftbFind(name, &lba, &sz) || sz == 0 || sz > 64u * 1024u) return -1;
-    u8 *buf = static_cast<u8 *>(malloc((sz + 2047u) & ~2047u));
+    u8 *buf = static_cast<u8 *>(malloc(sz));
     if (!buf) return -1;
-    if (!sr_cdReadBlocking(lba, (sz + 2047u) >> 11, buf)) {
+    if (!sr_cdReadBytes(lba, 0, sz, buf)) {
         free(buf);
         return -1;
     }
