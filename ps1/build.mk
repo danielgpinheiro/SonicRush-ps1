@@ -113,6 +113,9 @@ endif
 
 include $(ROOT)/../SonicRush_nugget/psyqo/psyqo.mk
 
+# the SDK's rules follow the headers of C and C++ files, not what a .S file includes (REG-169)
+render/limb_win.o: $(ROOT)/ps1/render/limb_hot.S
+
 # Tiny hot inner-loop units compiled at -O2 (placed AFTER psyqo.mk so -O2 overrides -Os without bloating .text)
 # ZONES.OVL is read in parts (overlay.ld: the battle part only for a race, a zone's part freed in a race elsewhere): each
 # file keeps its own strings, or the linker merges them all into one part (REG-144: the 3D objects lost their names)

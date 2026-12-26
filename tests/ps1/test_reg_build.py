@@ -248,6 +248,16 @@ class Sources(unittest.TestCase):
         self.assertRegex(code("ps1/render/pm1.cpp"), r"#if.*LIMB_ASM")
 
 
+    @reg(169, "an assembly file is not built again when the file it includes has changed")
+    def test_REG_169_included_assembly(self):
+        rules = text("ps1/build.mk")
+        pairs = [(p, inc) for p in ps1_sources(".S") for inc in re.findall(r'^\s*(?:#|\.)include\s+"([^"]+)"', text(p), re.M)]
+        self.assertTrue(pairs, "no assembly file includes another: is limb_win.S gone?")
+        for p, inc in pairs:
+            made = str(p).split("ps1/", 1)[1][:-2] + ".o"
+            self.assertRegex(rules, rf"(?m)^{re.escape(made)}:.*/{re.escape(inc)}(\s|$)", f"{made} does not depend on {inc}")
+
+
 class Disc(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -22,16 +22,24 @@ struct SrLimbDrawArgs {
     uint32_t near;        /* +60: not 0 = a point of the limb may be behind the camera's plane */
     uint32_t codes;       /* +64 (out): the points' codes together (srLimbCodes); 0 = nothing was left out for its size or depth */
     uint32_t window;      /* +68: srLimbDrawWin's GP0(E2h) word */
+    uint32_t uv;          /* +72: srLimbDrawWin adds it to every point's texels */
 };
 
 /* a material ready to draw */
 struct SrLimbLook {
     uint16_t page;    /* +0: pageHi >> 16 */
     uint8_t cull;     /* +2 */
-    uint8_t kind;     /* +3: 0 = not made, or more than srLimbDraw does; 1 = as it is here; 2 = not drawn at all */
+    uint8_t kind;     /* +3: 0 = not made, or more than srLimbDraw does; 1 = as it is here; 2 = not drawn at all;
+                       * 3 and up = its texture moves and repeats, moves[kind - 3]: srLimbDrawWin, the limbs that have the texels for it (kLimbTexels) */
     uint32_t clutHi;  /* +4 */
     uint32_t tint;    /* +8 */
 };
+struct SrLimbMove {
+    uint32_t window;  /* +0: the GP0(E2h) word */
+    uint16_t wrap;    /* +4: u and v size - 1 */
+    uint16_t shift;   /* +6: how far the texture has moved, below the size */
+};
+constexpr uint8_t kLimbTexels = 4; /* limb flag (pack_boss.py LF_TEXELS): texels from the limb's first, whose place in the repeat is at +14 */
 
 /* a boss model's limbs one after another (limb_hot.S srLimbRun) */
 struct SrLimbRun {
@@ -52,8 +60,10 @@ struct SrLimbRun {
     uint32_t split;        /* +84 (out): the limb before `le` has faces for nearFaces */
     uint8_t (*matReach)(const uint32_t *);   /* +88 */
     uint32_t nm;           /* +92 */
+    void (*drawWin)(SrLimbDrawArgs *); /* +96: srLimbDrawWin, which is in the boss runtime */
+    const struct SrLimbMove *moves;    /* +100: this picture's moving textures */
 };
-static_assert(sizeof(SrLimbRun) == 96 || sizeof(void *) != 4, "limb_hot.S srLimbRun reads these offsets");
+static_assert(sizeof(SrLimbRun) == 104 || sizeof(void *) != 4, "limb_hot.S srLimbRun reads these offsets");
 
 extern "C" {
 void srLimbTransform(SrLimbRec *out, const void *verts, unsigned count);

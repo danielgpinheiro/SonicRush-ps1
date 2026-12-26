@@ -258,6 +258,7 @@ How they are covered: 158 by a proven test (the open speed entries too: their te
 | REG-130 | Video-memory test found nothing to compare | A 14-byte record read as 16 | `58099a67` | p04 report | PX, DS | fixed | high | L3: `test_REG_130_record_size`; proven |
 | REG-131 | Two builds of one source give different discs | Uninitialised sector tails; a clock in the manifest; the folder date still differs | `d25cd95d`, `a6ae441d`; the folder date: `tools/ps1/mkdisc.sh` | commits; CC 12-22 | build | fixed | high | L1: `test_REG_131_file_dates`, `test_REG_131_folder_date`; proven |
 | REG-154 | A test does not find a message that the program did write | The debug build writes its performance line in pieces: a message between two of them was dropped with it | `tests/ps1/emu/emulib.py`: the line is cut there | REG-112's test, 2026-12-24 | test tools | fixed | high | L3: `test_REG_154_cut_performance_line`; proven |
+| REG-169 | Water of boss 2 stands still in most pictures though the tests of the same source pass | `limb_win.S` takes its code from `limb_hot.S` with an include; the build did not know, so a change left the old `limb_win.o` in the program | `ps1/build.mk`: `limb_win.o` depends on `limb_hot.S` | P19 (2026-12-26), found by comparing pictures, before any commit of the change | build | fixed | high | L1: `test_REG_169_included_assembly`; proven |
 
 ## Not in the list
 

@@ -144,7 +144,7 @@ static void limbCall(uint32_t entry, SrLimbDrawArgs *a, const uint32_t *pal, uin
     const uint32_t w[17] = {V, F, a->nv, a->nf, a->pageHi, a->clutHi, a->cullMode, M, O + (uint32_t)((a->ot - g_ot) * 4), 0,
                             a->cap, 0, 0, a->zShift, a->tintRgb, a->near, 0};
     for (int k = 0; k < 17; k++) wr<uint32_t>(A + k * 4, w[k]);
-    wr<uint32_t>(A + 68, a->window);
+    wr<uint32_t>(A + 68, a->window); wr<uint32_t>(A + 72, a->uv);
     run(entry, A, P, L);
     if (last) *last = rd<uint32_t>(L);
     limbPackets(a);
@@ -182,14 +182,15 @@ void srLimbRun(SrLimbRun *q) {
     memcpy(at(P, 4), q->gtePal, q->np * 32); memcpy(at(W, 4), q->reach, 64);
     if (q->vis) memcpy(at(X, 4), q->vis, 64);
     memcpy(at(C, 4), q->looks, q->nm * 12);
+    memcpy(at(C + 0x1000, 4), q->moves, 64);
     SrLimbDrawArgs *a = q->da;
     for (int z = 0; z < 1024; z++) wr<uint32_t>(O + z * 4, 0xffffff);
     const uint32_t w[17] = {0, 0, 0, 0, 0, 0, 0, M, O + (uint32_t)((a->ot - g_ot) * 4), 0, a->cap, 0, 0, a->zShift, a->tintRgb, 0, 0};
     for (int k = 0; k < 17; k++) wr<uint32_t>(A + k * 4, w[k]);
-    const uint32_t v[24] = {L, L + n * 16, B, P, W, q->vis ? X : 0, q->lastPi, C, A, V, F, q->np, (uint32_t)q->camH, (uint32_t)q->ofx, (uint32_t)q->sideX,
+    const uint32_t v[26] = {L, L + n * 16, B, P, W, q->vis ? X : 0, q->lastPi, C, A, V, F, q->np, (uint32_t)q->camH, (uint32_t)q->ofx, (uint32_t)q->sideX,
                             (uint32_t)q->ofy, (uint32_t)q->sideY, (uint32_t)q->planeL, (uint32_t)q->planeR, (uint32_t)q->planeU, (uint32_t)q->planeD,
-                            0, 0x8000ffe0u, q->nm};
-    for (int k = 0; k < 24; k++) wr<uint32_t>(R + k * 4, v[k]);
+                            0, 0x8000ffe0u, q->nm, LIMB_WIN, C + 0x1000};
+    for (int k = 0; k < 26; k++) wr<uint32_t>(R + k * 4, v[k]);
     reach = q->matReach;
     run(LIMB_RUN, R, 0, 0);
     memcpy(q->reach, at(W, 4), 64);
@@ -204,6 +205,7 @@ void srLimbRun(SrLimbRun *q) {
         a->nv = e[2]; a->nf = e[4];
         a->pageHi = rd<uint32_t>(A + 16); a->clutHi = rd<uint32_t>(A + 20); a->cullMode = rd<uint32_t>(A + 24);
         a->tintRgb = rd<uint32_t>(A + 56); a->near = rd<uint32_t>(A + 60);
+        a->window = rd<uint32_t>(A + 68); a->uv = rd<uint32_t>(A + 72);
     }
     limbPackets(a);
 }

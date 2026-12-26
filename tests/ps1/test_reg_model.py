@@ -897,11 +897,16 @@ int main() {
 
     @reg(121, "P19: the texture window that repeats a moving texture shows other texels, or is left on for the next face")
     def test_REG_121_moving_repeats(self):
-        # a face over `span` repeats of a texture of 64 at (64, 128) of its page, moving 24 texels a frame. Up to 255 texels go
-        # as one packet with the GPU's texture window; more are cut at the repeats
+        # a face over `span` repeats of a texture of 64 at (64, 128) of its page, moving 24 texels a frame. A limb with ready
+        # texels (pack_boss.py LF_TEXELS) goes as one packet with the GPU's texture window, others are cut at the repeats. The
+        # limb of ready texels starts 40 texels into a repeat
         for span, packets in ((3, 1), (5, 5)):
             m = Mesh(8, [(-1, (0, 0, 0))]).limb(self.QUAD, [(0, 1, 2, 3)], cull=0x1003)
             m.tails[0] = [struct.pack("<2h", u * 4, v * 4) for u, v in ((0, 32), (64 * span, 32), (0, 0), (64 * span, 0))]
+            sections = m.sections
+            if packets == 1:
+                m.tails[0] = [struct.pack("<4B", u, v, 0, 0) for u, v in ((0, 32), (64 * span, 32), (0, 0), (64 * span, 0))]
+                m.sections = lambda extra: [(t, d[:13] + struct.pack("<BH", 4, 40) if t == "MLIM" else d) for t, d in sections(extra)]
             pak = m.pak([self.matset({(0, 0): {"a": [4096] * 9, "d": [4096] * 9, "e": [1536 * (i % 8) for i in range(9)], "f": [0] * 9}}, 9, 3)])
             pak = pak.replace(struct.pack("<BBHHHHH", 0, 0, 0, 0, 0, 256, 256), struct.pack("<BBHHHHH", 0, 0, 0, 64, 128, 64, 64), 1)
             boss(self.MATSET + r"""
@@ -909,7 +914,6 @@ int main() {
     load(); play("set.nsbma");
     for (int f = 0; f < 8; f++) {
         frame(f);
-        memset(g_px, 0, sizeof g_px); memset(g_hits, 0, sizeof g_hits);
         gpuRun();
         CHECK(!g_window, "frame %%d: the window stays on: %%05x", f, g_window);
         CHECK((int)g_list.size() <= %d + (%d > 1), "frame %%d: %%d packets", f, (int)g_list.size());
@@ -917,14 +921,14 @@ int main() {
         for (int x = 0; x < 320; x++) if (g_px[120][x].drawn) { x0 = std::min(x0, x); x1 = std::max(x1, x); }
         for (int x = x0 + 1; x < x1; x++, n++) {
             const Pixel &p = g_px[120][x];
-            const int want = ((x - x0) * 64 * %d / (x1 - x0 + 1) + 24 * f) & 63, off = (p.u - want) & 63;
+            const int want = ((x - x0) * 64 * %d / (x1 - x0 + 1) + 24 * f + %d) & 63, off = (p.u - want) & 63;
             CHECK(p.drawn && p.u >= 64 && p.u < 128 && p.v >= 128 && p.v < 192, "frame %%d: pixel %%d outside the texture: %%d, %%d", f, x - x0, p.u, p.v);
             CHECK(off <= 6 || off >= 58, "frame %%d: pixel %%d shows texel %%d for %%d", f, x - x0, p.u - 64, want);
         }
         CHECK(n > 30, "frame %%d: %%d pixels", f, n);
     }
 }
-""" % (packets, packets, span), pak)
+""" % (packets, packets, span, 40 if packets == 1 else 0), pak)
 
     @reg(149, "materials without light are white instead of their own colour")
     def test_REG_149_own_colours(self):
@@ -1049,8 +1053,15 @@ int main() {
             faces = [rnd.sample(range(n), rnd.choice((3, 4))) for _ in range(8)]
             m.limb(verts, faces, cull=rnd.choice(kinds), node=i % 6, default=i % 5 != 4)
             m.tails[i] = [struct.pack("<BBH", rnd.randrange(256), rnd.randrange(256), rnd.randrange(0x8000)) for _ in range(n)]
+        for i in range(42, 50):                 # the texture moves: ready texels, somewhere in the repeat
+            c = [rnd.uniform(-w, w) for w in (26, 18, 40)]
+            verts = [tuple(x + rnd.uniform(-9, 9) for x in c) + (i & 1,) for _ in range(9)]
+            m.limb(verts, [rnd.sample(range(9), rnd.choice((3, 4))) for _ in range(8)], cull=0x1003, node=i % 6)
+            m.tails[i] = [struct.pack("<4B", rnd.randrange(120), rnd.randrange(120), 0, 0) for _ in range(9)]
         sec = dict(m.sections(()))
         lim = bytearray(sec["MLIM"])
+        for i in range(42, 50):
+            struct.pack_into("<BH", lim, i * 16 + 13, 4, rnd.randrange(120) | rnd.randrange(120) << 8)
         for i in range(42):
             if i % 7:
                 lim[i * 16 + 13] &= ~2      # one limb in seven is painted

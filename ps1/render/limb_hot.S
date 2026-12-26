@@ -15,11 +15,13 @@
 #define ROOM 12
 #define SPENT lui $v0, 0xe200
 #define WINDOW(at) sw $ra, 4($s3); sw $v0, at($s3)
+#define MOVE(uv) addu uv, uv, $a1
 #else
 #define PRE 0
 #define ROOM 10
 #define SPENT
 #define WINDOW(at)
+#define MOVE(uv)
 #endif
 
 #define RTPT  cop2 0x0280030
@@ -109,7 +111,7 @@ srLimbTransform:
  *  16: pageHi 20: clutHi 24: cullMode
  *  28: arena  32: ot     36: used    40: cap
  *  44: prims  48: words  52: zShift  56: tintRgb
- *  60: near   64: codes (out)            68: window (srLimbDrawWin)
+ *  60: near   64: codes (out)            68: window, 72: uv (srLimbDrawWin)
  * ------------------------------------------------------------------------- */
     .section .text.srLimbDraw, "ax", @progbits
     .global srLimbDraw
@@ -131,6 +133,7 @@ srLimbDraw:
 #ifdef LIMB_WIN
     sw $ra, 0($sp)
     lw $ra, 68($s0)             /* the window's command word */
+    lw $a1, 72($s0)             /* how far the texels are on */
 #endif
 
     /* --- Pass 1: Transform nv vertices into Scratchpad (8 B/vert) ---
@@ -169,6 +172,9 @@ srLimbDraw:
     or $a3, $a3, $t3
     addiu $s1, $s1, 36
     addiu $s3, $s3, -3
+    MOVE($t6)
+    MOVE($t7)
+    MOVE($t8)
     mfc2 $t0, $12               /* SXY0 */
     mfc2 $t1, $13               /* SXY1 */
     mfc2 $t2, $14               /* SXY2 */
@@ -197,6 +203,7 @@ srLimbDraw:
     or $a3, $a3, $t0
     or $a3, $a3, $t3
     addiu $s1, $s1, 12
+    MOVE($t6)
     mfc2 $t0, $14               /* SXY2 */
     swc2 $19, 4($s2)            /* SZ3 */
     sw $t0, 0($s2)
@@ -867,6 +874,7 @@ srLimbRun:
 .Lr_shown:
     lbu $t2, 13($s1)            /* flags: points of several matrices, painted */
     lhu $s5, 0($s1)             /* pi */
+    andi $t2, $t2, 3
     bnez $t2, .Lr_out
     lw $t3, 44($s0)
     lhu $t4, 6($s3)             /* the ball's radius */
@@ -981,7 +989,25 @@ srLimbRun:
     srl $t1, $t3, 24
     beqz $t1, .Lr_out
     addiu $t1, $t1, -1
-    bnez $t1, .Lr_next
+    la $t9, srLimbDraw
+    beqz $t1, .Lr_look
+    addiu $t1, $t1, -1
+    beqz $t1, .Lr_next
+    lbu $t7, 13($s1)            /* a moving texture: the limb's place in its repeat, the texture's shift */
+    lw $t9, 100($s0)
+    beqz $t7, .Lr_out
+    sll $t1, $t1, 3
+    addu $t9, $t9, $t1
+    lhu $t1, 14($s1)
+    lhu $t7, 6 - 8($t9)
+    lhu $t8, 4 - 8($t9)
+    addu $t1, $t1, $t7
+    and $t1, $t1, $t8
+    lw $t7, 0 - 8($t9)
+    lw $t9, 96($s0)
+    sw $t1, 72($a0)
+    sw $t7, 68($a0)
+.Lr_look:
     lw $t7, 8($t0)              /* tint */
     sll $t1, $t3, 16
     srl $t3, $t3, 16
@@ -1017,7 +1043,7 @@ srLimbRun:
     sw $t1, 4($a0)
     sw $t2, 8($a0)
     sw $t3, 12($a0)
-    jal srLimbDraw
+    jalr $t9
     addiu $s1, $s1, 16
     addiu $s3, $s3, 8
     beqz $s6, .Lr_on

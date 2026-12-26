@@ -71,6 +71,7 @@ def _rgb15(argb: int) -> int:
 
 # MMAT flags of this packer: the uv is computed at the draw (REG-147) / the texture itself has half clear texels
 MF_UVANIM, MF_CLEARTEX = 0x1000, 0x2000
+LF_TEXELS = 4     # MLIM flag: the texture moves and repeats; whole texels from the limb's first, its place in the repeat in the last field
 LF_COLOUR = 2     # MLIM flag: every vertex carries its own colour (REG-149)
 
 
@@ -375,12 +376,17 @@ def _split_by_place(faces: list[list[bytes]], cell: float) -> list[list[list[byt
             + _split_by_place([f for i, f in enumerate(faces) if i not in low], cell))
 
 
-def _split_by_texels(faces: list[list[bytes]], scale: tuple[int, int]) -> list[list[list[bytes]]]:
-    """faces whose texture moves and repeats, in groups of at most 64 vertices and 192 texels each way: with the repeat the
-    first one starts in, that is what a corner's 8 bits can say (moveWindow in ps1/render/boss_ps1.cpp)"""
-    uv = [[struct.unpack_from("<2h", v, 14) for v in f] for f in faces]
-    ext = [(max(p[k] for f in uv for p in f) - min(p[k] for f in uv for p in f)) * abs(scale[k]) / 16384 for k in (0, 1)]
-    if len(faces) == 1 or len({v for f in faces for v in f}) <= 64 and max(ext) <= 190:
+def _texels(v: bytes, scale) -> tuple[int, int]:
+    """a corner's texels, counted on over the repeats (emitMoving in ps1/render/boss_ps1.cpp reckons the same)"""
+    return tuple(c * s >> 14 for c, s in zip(struct.unpack_from("<2h", v, 14), scale))
+
+
+def _split_by_texels(faces: list[list[bytes]], scale) -> list[list[list[bytes]]]:
+    """faces whose texture (a, d, w, h) moves and repeats, in groups of at most 64 vertices whose texels fit a corner's 8 bits
+    wherever in the repeat the first one is"""
+    uv = [[_texels(v, scale) for v in f] for f in faces]
+    ext = [max(p[k] for f in uv for p in f) - min(p[k] for f in uv for p in f) + scale[2 + k] for k in (0, 1)]
+    if len(faces) == 1 or len({v for f in faces for v in f}) <= 64 and max(ext) <= 256:
         return [faces]
     k = 0 if ext[0] > ext[1] else 1
     by = sorted(range(len(faces)), key=lambda i: sum(p[k] for p in uv[i]) / len(uv[i]))
@@ -391,7 +397,7 @@ def _split_by_texels(faces: list[list[bytes]], scale: tuple[int, int]) -> list[l
 
 def _coalesce_limbs(raw_limbs, raw_verts, raw_faces, shift: int = 0, moving={}):
     """Coalesce limbs sharing (mat, vis, visdef, flags, pal) up to 64 verts per limb. moving: the materials whose texture
-    moves and their scales.
+    moves and repeats at one scale: (a, d, w, h).
     Vertex UV byte pairs at MVTX+14 are already normalized per-face before coalescing."""
     cell = _cell(raw_verts, shift)
     groups: dict[tuple, list[tuple[int, list[bytes], list[bytes]]]] = {}
@@ -447,8 +453,16 @@ def _coalesce_limbs(raw_limbs, raw_verts, raw_faces, shift: int = 0, moving={}):
             quads = [[vs[i] for i in struct.unpack_from("<4B", f, 4)[:f[0]]] for _pi, vs, fs in groups[key] for f in fs]
             for part in _split_by_texels(quads, moving[l_mat]) if l_mat in moving else _split_by_place(quads, cell):
                 vmap: dict[bytes, int] = {}
+                fl, at = l_fl, l_pad
+                if l_mat in moving:
+                    size = moving[l_mat][2:]
+                    uv = {v: _texels(v, moving[l_mat]) for q in part for v in q}
+                    lo = [min(p[k] for p in uv.values()) for k in (0, 1)]
+                    if all(max(p[k] for p in uv.values()) - lo[k] + size[k] <= 256 for k in (0, 1)):   # (or one face too large: cut at the draw)
+                        part = [[v[:14] + bytes((uv[v][0] - lo[0], uv[v][1] - lo[1])) + v[16:] for v in q] for q in part]
+                        fl, at = l_fl | LF_TEXELS, lo[0] % size[0] | lo[1] % size[1] << 8
                 fs = [struct.pack("<BBH4B", len(q), 0, 0, *([vmap.setdefault(v, len(vmap)) for v in q] + [0])[:4]) for q in part]
-                flush_batch(b_pi, l_mat, l_vis, l_visdef, l_fl, l_pad, list(vmap), fs)
+                flush_batch(b_pi, l_mat, l_vis, l_visdef, fl, at, list(vmap), fs)
             continue
         b_verts: list[bytes] = []
         b_vmap: dict[bytes, int] = {}
@@ -957,6 +971,15 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
                     fade_mats.add(mm)
                 if "a" in ch and mat[0] < len(parsed[mm[0]]["textures"]):
                     uv_mats.add(mm)
+    # those that repeat both ways at one scale, by powers of two: the GPU's texture window does the repeating
+    uv_even: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+    for mm in uv_mats:
+        mat, seen = parsed[mm[0]]["materials"][mm[1]], [b[mm] for an in baked.values() for _nf, b in an if mm in b]
+        tex = parsed[mm[0]]["textures"][mat[0]]
+        scales = {(a, d) for ch in seen if "a" in ch for a, d in zip(ch["a"], ch["d"])} | {(rcm._q12(mat[10]), rcm._q12(mat[11]))}
+        if (mat[1] & 15 == 3 and len(scales) == 1 and mat_texs[mm] == {mat[0]}
+                and all(8 <= tex[k] <= 128 and not tex[k] & (tex[k] - 1) for k in ("w", "h"))):
+            uv_even[mm] = (*scales.pop(), tex["w"], tex["h"])
     # A repeated texture that moves is stored twice in that direction, so a face (at most one repeat wide) never crosses
     # its end and the console cuts nothing: boss 2's water cost 2,000 lines a frame. TEX flags 4 (u) and 8 (v).
     twice: dict[tuple[int, int], int] = {}
@@ -1223,8 +1246,7 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
             m_limbs, m_verts, m_faces = _limbs_along(raw_limbs, raw_verts, raw_faces, along, float(scale))
         else:
             m_limbs, m_verts, m_faces = _coalesce_limbs(raw_limbs, raw_verts, raw_faces, 14 if boss_key in WHOLE_ARENA else shift,
-                                                        {i: struct.unpack_from("<2i", mb, 8) for i, mb in enumerate(m_mats)
-                                                         if struct.unpack_from("<H", mb, 2)[0] & (MF_UVANIM | 15) == MF_UVANIM | 3})
+                                                        {m: s for (mi, m), s in uv_even.items() if mi == mdl_index})
 
         joints += m_joints
         palettes += m_pals
