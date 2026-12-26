@@ -16,6 +16,8 @@ ASSERT(__sru_bossfovl_end <= __sru_overlay_slot + 256K, "bossf overlay exceeds t
 ASSERT(__sru_bossexovl_end <= __sru_overlay_slot + 256K, "bossex overlay exceeds the 256 KiB slot");
 ASSERT(__sru_menusovl_end <= __sru_overlay_slot + 249K, "menus overlay exceeds 249 KiB: the sound bank of the menus takes its tables from the end of the 256 KiB slot (ps1/libc.cpp), without them the menus have no sound");
 ASSERT(__sru_cutsceneovl_end <= __sru_overlay_slot + 256K, "cutscene overlay exceeds the 256 KiB slot");
-/* the slot past CUTSCENE.OVL (whole sectors) holds the 3D scenes' boss work block (BossPs1Work, 30,072 B) */
+/* the slot past CUTSCENE.OVL (whole sectors) holds the 3D scenes' boss work block (BossPs1Work, at most 36 KiB) */
 ASSERT(__sru_specialovl_end + 2K + 32K <= __sru_overlay_slot + 256K, "special overlay leaves no room for the boss work block");
+ASSERT(__sru_specialovl_end + 2K + 36K <= __sru_overlay_slot + 256K, "special overlay leaves no room for the boss work block");
 ASSERT(__sru_cutsceneovl_end + 2K + 32K <= __sru_overlay_slot + 256K, "cutscene overlay leaves no room for the boss work block");
+ASSERT(__sru_cutsceneovl_end + 2K + 36K <= __sru_overlay_slot + 256K, "cutscene overlay leaves no room for the boss work block");

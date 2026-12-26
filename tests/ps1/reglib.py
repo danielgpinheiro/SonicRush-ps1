@@ -149,5 +149,5 @@ def limb_asm(source=None):
              "-o", elf, source or ROOT / "ps1/render/limb_hot.S")
         tool("objcopy", "-O", "binary", "-j", ".text", elf, f"{d}/limb.bin")
         s = {m[2]: m[1] for m in re.finditer(r"([0-9a-f]{8}) T (\w+)", tool("nm", elf))}
-        names = {"TRANSFORM": "srLimbTransform", "DRAW": "srLimbDraw", "FACES": "srLimbFaces", "MIXED": "srLimbDrawMixed", "CODES": "srLimbCodes"}
+        names = {"TRANSFORM": "srLimbTransform", "DRAW": "srLimbDraw", "FACES": "srLimbFaces", "MIXED": "srLimbDrawMixed", "CODES": "srLimbCodes", "RUN": "srLimbRun"}
         return (Path(d) / "limb.bin").read_bytes(), tuple(f"-DLIMB_{k}=0x{s[v]}u" for k, v in names.items())

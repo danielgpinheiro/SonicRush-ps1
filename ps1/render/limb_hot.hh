@@ -23,9 +23,41 @@ struct SrLimbDrawArgs {
     uint32_t codes;       /* +64 (out): the points' codes together (srLimbCodes); 0 = nothing was left out for its size or depth */
 };
 
+/* a material ready to draw */
+struct SrLimbLook {
+    uint16_t page;    /* +0: pageHi >> 16 */
+    uint8_t cull;     /* +2 */
+    uint8_t kind;     /* +3: 0 = not made, or more than srLimbDraw does; 1 = as it is here; 2 = not drawn at all */
+    uint32_t clutHi;  /* +4 */
+    uint32_t tint;    /* +8 */
+};
+
+/* a boss model's limbs one after another (limb_hot.S srLimbRun) */
+struct SrLimbRun {
+    const uint8_t *le;     /* +0: the next limb (in/out), 16 bytes each */
+    const uint8_t *end;    /* +4 */
+    const uint8_t *ball;   /* +8: its ball (in/out), 8 bytes each */
+    const uint32_t *gtePal; /* +12: the matrices, 32 bytes each */
+    uint8_t *reach;        /* +16: a matrix's largest scale, 0 = not asked yet */
+    const uint8_t *vis;    /* +20: the nodes shown, or null for the limbs' own */
+    uint32_t lastPi;       /* +24: the matrix in the GTE (in/out) */
+    const struct SrLimbLook *looks; /* +28: the model's materials */
+    SrLimbDrawArgs *da;    /* +32 */
+    const uint8_t *verts;  /* +36: the model's first point */
+    const uint8_t *faces;  /* +40: the model's first face */
+    uint32_t np;           /* +44 */
+    int32_t camH, ofx, sideX, ofy, sideY;    /* +48 */
+    int32_t planeL, planeR, planeU, planeD;  /* +68 */
+    uint32_t split;        /* +84 (out): the limb before `le` has faces for nearFaces */
+    uint8_t (*matReach)(const uint32_t *);   /* +88 */
+    uint32_t nm;           /* +92 */
+};
+static_assert(sizeof(SrLimbRun) == 96 || sizeof(void *) != 4, "limb_hot.S srLimbRun reads these offsets");
+
 extern "C" {
 void srLimbTransform(SrLimbRec *out, const void *verts, unsigned count);
 void srLimbDraw(SrLimbDrawArgs *args);
+void srLimbRun(SrLimbRun *run);
 void srLimbDrawMixed(SrLimbDrawArgs *args, const uint32_t *gtePal, uint32_t *lastPiPtr);
 void srLimbFaces(SrLimbDrawArgs *args);
 unsigned srLimbCodes(unsigned nv, uint8_t *code); /* after srLimbDraw, when its codes are not 0 */

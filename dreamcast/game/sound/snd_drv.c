@@ -133,6 +133,7 @@ typedef struct Player {
     const uint8_t *seqData; uint32_t seqLen;
     int bankNo;
     int trackIdx[16];
+    int nTrk;                      /* tracks 0 .. nTrk - 1 were opened: an effect has one or two, and all are looked at 192 times a second */
     int volume, extFader, prio, tempo, tempoRatio, tempoCounter;
     int chanMask;
     int16_t vars[16];
@@ -460,7 +461,7 @@ static void player_shutdown(Player *p) {
 
 static void player_step_ticks(Player *p) {
     int playing = 0;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < p->nTrk; i++) {
         Track *t = player_track(p, i);
         if (!t || !t->active) continue;
         if (track_step(t)) track_stop(t); else playing = 1;
@@ -501,9 +502,9 @@ static void seq_main(void) {
     for (int k = 0; k < SND_PLAYER_NUM; k++) {
         Player *p = &players[k];
         if (!p->active) continue;
-        for (int i = 0; i < 16; i++) {
+        for (int i = 0; i < p->nTrk; i++) {
             Track *t = player_track(p, i);
-            if (t && (t->active || t->chanHead >= 0)) track_update_channels(t);
+            if (t && t->chanHead >= 0) track_update_channels(t); /* (it writes nothing but the track's channels) */
         }
     }
 }
@@ -741,12 +742,12 @@ void snd_drv_prepare_seq(int player, const uint8_t *seq, uint32_t seq_len, uint3
     for (int i = 0; i < 16; i++) p->vars[i] = -1;
     int t0 = alloc_track(p);
     if (t0 < 0) return;
-    p->trackIdx[0] = t0;
+    p->trackIdx[0] = t0; p->nTrk = 1;
     uint32_t pc = offset;
     if (pc + 3 <= seq_len && seq[pc] == 0xFE) {
         int mask = rd16(seq + pc + 1);
         pc += 3;
-        for (int i = 1; i < 16; i++) if (mask & (1 << i)) p->trackIdx[i] = alloc_track(p);
+        for (int i = 1; i < 16; i++) if (mask & (1 << i)) { p->trackIdx[i] = alloc_track(p); p->nTrk = i + 1; }
     }
     track_start(&tracks[t0], pc);
     p->active = 1; p->started = 0;

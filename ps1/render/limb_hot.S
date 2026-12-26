@@ -11,6 +11,7 @@
 #define RTPT  cop2 0x0280030
 #define RTPS  cop2 0x0180001
 #define NCLIP cop2 0x01400006
+#define RTV0TR cop2 0x0480012
 
 #define CODE  0x200             /* a point's code in the scratchpad, from its record */
 #define ALL   0x00ef013f        /* (239 << 16 | 319) - sxy: bits 15 / 31 are set right of / below the view */
@@ -775,4 +776,244 @@ srLimbCodes:
     or $v0, $v0, $t4
     addiu $a1, $a1, 1
     bgtz $a0, 1b
+    jr $ra
+
+/* -------------------------------------------------------------------------
+ * void srLimbRun(SrLimbRun *a0)
+ *
+ * The limbs of a boss model that need nothing special, one after another (boss_ps1.cpp boss_ps1_model_draw_ex, which
+ * does every other one itself): hidden or out of the view (its ball), or of a material whose look is kept. Stops at the
+ * first limb that needs more (`le` points at it), or after one with faces for nearFaces (`split`, `le` is past it).
+ * It stands next to srLimbDraw so that the two do not push each other out of the instruction cache at every limb.
+ *
+ *   0: le      4: end     8: ball   12: gtePal  16: reach   20: vis
+ *  24: lastPi 28: looks  32: da     36: verts   40: faces   44: np
+ *  48: camH   52: ofx    56: sideX  60: ofy     64: sideY
+ *  68: planeL 72: planeR 76: planeU 80: planeD  84: split   88: matReach  92: nm
+ * ------------------------------------------------------------------------- */
+    .global srLimbRun
+    .type srLimbRun, @function
+
+srLimbRun:
+    addiu $sp, $sp, -56
+    sw $ra, 52($sp)
+    sw $s0, 24($sp)
+    sw $s1, 28($sp)
+    sw $s2, 32($sp)
+    sw $s3, 36($sp)
+    sw $s4, 40($sp)
+    sw $s5, 44($sp)
+    sw $s6, 48($sp)
+    move $s0, $a0
+    lw $s1, 0($s0)              /* le */
+    lw $s2, 4($s0)              /* end */
+    lw $s3, 8($s0)              /* ball */
+    lw $s4, 24($s0)             /* lastPi */
+    beq $s1, $s2, .Lr_out
+.Lr_limb:
+    lw $t0, 4($s1)              /* points | first face << 16 */
+    lw $t1, 8($s1)              /* faces | material << 16 | visibility node << 24 */
+    andi $t2, $t0, 0xffff
+    beqz $t2, .Lr_next
+    andi $t2, $t1, 0xffff
+    beqz $t2, .Lr_next
+    lw $t3, 20($s0)             /* vis */
+    srl $t2, $t1, 24
+    li $t4, 0xff
+    beq $t2, $t4, .Lr_shown
+    beqz $t3, .Lr_default
+    sltiu $t4, $t2, 64
+    beqz $t4, .Lr_shown
+    addu $t3, $t3, $t2
+    lbu $t3, 0($t3)
+    beqz $t3, .Lr_next
+    b .Lr_shown
+.Lr_default:
+    lbu $t3, 12($s1)
+    beqz $t3, .Lr_next
+.Lr_shown:
+    lbu $t2, 13($s1)            /* flags: points of several matrices, painted */
+    lhu $s5, 0($s1)             /* pi */
+    bnez $t2, .Lr_out
+    lw $t3, 44($s0)
+    lhu $t4, 6($s3)             /* the ball's radius */
+    sltu $t3, $s5, $t3
+    beqz $t3, .Lr_out
+    li $t5, 0xffff
+    beq $t4, $t5, .Lr_out
+    beq $s5, $s4, .Lr_loaded
+    lw $t0, 12($s0)
+    sll $t1, $s5, 5
+    addu $t1, $t1, $t0
+    lw $t2, 0($t1)
+    lw $t3, 4($t1)
+    lw $t4, 8($t1)
+    lw $t5, 12($t1)
+    ctc2 $t2, $0
+    ctc2 $t3, $1
+    ctc2 $t4, $2
+    ctc2 $t5, $3
+    lw $t2, 16($t1)
+    lw $t3, 20($t1)
+    lw $t4, 24($t1)
+    lw $t5, 28($t1)
+    ctc2 $t2, $4
+    ctc2 $t3, $5
+    ctc2 $t4, $6
+    ctc2 $t5, $7
+    move $s4, $s5
+.Lr_loaded:
+    lw $t0, 16($s0)
+    addu $s6, $t0, $s5          /* &reach[pi] */
+    lbu $t1, 0($s6)
+    bnez $t1, .Lr_reach
+    lw $t0, 12($s0)
+    lw $t9, 88($s0)
+    sll $a0, $s5, 5
+    addu $a0, $a0, $t0
+    jalr $t9
+    move $t1, $v0
+    sb $t1, 0($s6)
+.Lr_reach:
+    lwc2 $0, 0($s3)
+    lwc2 $1, 4($s3)             /* (the radius is in its upper half: the GTE takes 16 bits) */
+    lhu $t4, 6($s3)
+    nop
+    RTV0TR
+    lw $t6, 48($s0)             /* H */
+    mult $t4, $t1
+    mflo $t4
+    srl $t4, $t4, 4
+    addiu $t4, $t4, 4           /* r */
+    mfc2 $t0, $25               /* x */
+    mfc2 $t2, $27               /* z */
+    mfc2 $t1, $26               /* y */
+    addu $t3, $t2, $t4
+    bltz $t3, .Lr_next
+    mult $t0, $t6
+    lw $t7, 52($s0)             /* ofx */
+    lw $t8, 68($s0)             /* planeL */
+    mflo $t0                    /* x * H */
+    mult $t2, $t7
+    mflo $t3
+    addu $t3, $t3, $t0
+    mult $t4, $t8
+    lw $t7, 56($s0)             /* sideX */
+    lw $t8, 72($s0)             /* planeR */
+    mflo $t5
+    subu $t5, $zero, $t5
+    slt $t3, $t3, $t5
+    bnez $t3, .Lr_next
+    mult $t2, $t7
+    mflo $t3
+    subu $t3, $t0, $t3
+    mult $t4, $t8
+    mflo $t5
+    slt $t3, $t5, $t3
+    bnez $t3, .Lr_next
+    mult $t1, $t6
+    lw $t7, 60($s0)             /* ofy */
+    lw $t8, 76($s0)             /* planeU */
+    mflo $t1                    /* y * H */
+    mult $t2, $t7
+    mflo $t3
+    addu $t3, $t3, $t1
+    mult $t4, $t8
+    lw $t7, 64($s0)             /* sideY */
+    lw $t8, 80($s0)             /* planeD */
+    mflo $t5
+    subu $t5, $zero, $t5
+    slt $t3, $t3, $t5
+    bnez $t3, .Lr_next
+    mult $t2, $t7
+    mflo $t3
+    subu $t3, $t1, $t3
+    mult $t4, $t8
+    mflo $t5
+    slt $t3, $t5, $t3
+    bnez $t3, .Lr_next
+    /* in the view: its material's look */
+    lbu $t0, 10($s1)
+    lw $t1, 92($s0)             /* nm */
+    lw $a0, 32($s0)             /* da */
+    sltu $t1, $t0, $t1
+    beqz $t1, .Lr_out
+    lw $t1, 28($s0)
+    sll $t3, $t0, 3
+    sll $t0, $t0, 2
+    addu $t0, $t0, $t3
+    addu $t0, $t0, $t1
+    lw $t3, 0($t0)              /* page | cull << 16 | kind << 24 */
+    lw $t5, 4($t0)              /* clutHi */
+    srl $t1, $t3, 24
+    beqz $t1, .Lr_out
+    addiu $t1, $t1, -1
+    bnez $t1, .Lr_next
+    lw $t7, 8($t0)              /* tint */
+    sll $t1, $t3, 16
+    srl $t3, $t3, 16
+    andi $t3, $t3, 0xff
+    sw $t1, 16($a0)
+    sw $t5, 20($a0)
+    sw $t3, 24($a0)
+    sw $t7, 56($a0)
+    /* no point behind the camera, no face larger than half of what the GPU can draw */
+    subu $t2, $t2, $t4          /* z - r */
+    slti $t3, $t2, 16
+    bnez $t3, .Lr_near
+    mult $t4, $t6
+    sll $t2, $t2, 7
+    mflo $t5
+    slt $t3, $t2, $t5
+.Lr_near:
+    sw $t3, 60($a0)
+    move $s6, $t3
+    lhu $t0, 2($s1)             /* first point */
+    lhu $t1, 6($s1)             /* first face */
+    lw $t2, 36($s0)
+    lw $t3, 40($s0)
+    sll $t4, $t0, 3
+    sll $t0, $t0, 2
+    addu $t0, $t0, $t4          /* 12 bytes a point */
+    addu $t0, $t0, $t2
+    sll $t1, $t1, 3
+    addu $t1, $t1, $t3
+    lhu $t2, 4($s1)
+    lhu $t3, 8($s1)
+    sw $t0, 0($a0)
+    sw $t1, 4($a0)
+    sw $t2, 8($a0)
+    sw $t3, 12($a0)
+    jal srLimbDraw
+    addiu $s1, $s1, 16
+    addiu $s3, $s3, 8
+    beqz $s6, .Lr_on
+    lw $a0, 32($s0)
+    lw $t0, 64($a0)
+    andi $t0, $t0, 48
+    bnez $t0, .Lr_split
+.Lr_on:
+    bne $s1, $s2, .Lr_limb
+    b .Lr_out
+.Lr_next:
+    addiu $s1, $s1, 16
+    addiu $s3, $s3, 8
+    bne $s1, $s2, .Lr_limb
+    b .Lr_out
+.Lr_split:
+    li $t0, 1
+    sw $t0, 84($s0)
+.Lr_out:
+    sw $s1, 0($s0)
+    sw $s3, 8($s0)
+    sw $s4, 24($s0)
+    lw $ra, 52($sp)
+    lw $s0, 24($sp)
+    lw $s1, 28($sp)
+    lw $s2, 32($sp)
+    lw $s3, 36($sp)
+    lw $s4, 40($sp)
+    lw $s5, 44($sp)
+    lw $s6, 48($sp)
+    addiu $sp, $sp, 56
     jr $ra

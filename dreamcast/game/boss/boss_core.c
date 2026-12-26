@@ -207,10 +207,15 @@ static int boss_data_load(void) {
 }
 
 const void *boss_data(u32 addr) {
+    static u32 last; /* the chunks do not overlap, and a table is read many times in a row */
     u32 i;
+    if (last < s_nchunks && addr - s_chunks[last].addr < s_chunks[last].size)
+        return s_data + s_chunks[last].off + (addr - s_chunks[last].addr);
     for (i = 0; i < s_nchunks; i++)
-        if (addr >= s_chunks[i].addr && addr < s_chunks[i].addr + s_chunks[i].size)
+        if (addr >= s_chunks[i].addr && addr < s_chunks[i].addr + s_chunks[i].size) {
+            last = i;
             return s_data + s_chunks[i].off + (addr - s_chunks[i].addr);
+        }
     printf("boss: ROM table %08x not in bossdata.bin\n", (unsigned)addr);
     {
         static const u8 zero[64];

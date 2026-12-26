@@ -37,6 +37,7 @@ constexpr unsigned kMaxBossCluts = 138;
 constexpr uint16_t kMfCullBack = 0x100u, kMfCullFront = 0x200u;
 constexpr uint16_t kMfUvAnim = 0x1000u, kMfClearTex = 0x2000u; /* pack_boss.py: MF_UVANIM, MF_CLEARTEX */
 constexpr unsigned kMaxMats = 64;                              /* the largest boss model has 58 */
+constexpr unsigned kMaxLooks = 160;                            /* materials in a pack: the most is 143 */
 constexpr int kBossZScaleBits = 3; /* 8 GTE units per DS pixel -> SZ3=16..44800 maps 2..5600 DS px */
 
 struct Section { char tag[4]; const uint8_t *data; uint32_t size; };
@@ -76,10 +77,17 @@ struct BossPs1Work {
     SrLimbRec rec[64];
     uint8_t modelAlpha[kMaxBossModels];  /* boss_ps1_set_alpha: 0..31, 0xff: the materials' own */
     MatState mat[kMaxMats];
+    SrLimbLook look[kMaxLooks];          /* the looks of the models' materials, for srLimbRun (lookKeep) */
+    uint32_t lookKey[kMaxBossModels][3]; /* what a model's looks were made from */
     uint8_t uvVerts[64 * kVtxBytes];     /* a limb whose uv moves, in one repeat of its texture; or a piece of a face */
     int32_t uvAt[64][2];
 };
 static BossPs1Work *s_w = nullptr;
+static_assert(sizeof(void *) != 4 || sizeof(BossPs1Work) <= 36 * 1024, "ps1/heapcap.ld keeps 36 KiB for it after two overlays");
+/* a light or a palette has changed: every look is made again */
+static void looksDrop() {
+    for (unsigned i = 0; i < kMaxBossModels; i++) s_w->lookKey[i][0] = ~0u;
+}
 
 /* Tiny resident B<N>.PAK state (< 512 B .bss) */
 static Section s_sec[24];
@@ -746,30 +754,30 @@ static inline int32_t modelNear() { return s_camH / 2 + 1; }
 #ifndef SR_LIMB_PAD
 #define SR_LIMB_PAD reinterpret_cast<const uint8_t *>(0x1f800000u) /* srLimbDraw's points: sxy, u16 sz, u16 uv */
 #endif
+/* the sides of the view a point is out of (1 left, 2 right, 4 above, 8 below) from the view's planes, for one with no
+ * place on the screen. The limb's matrix is loaded. */
+__attribute__((noinline, optimize("O2"))) static unsigned planeSides(const uint8_t *v) {
+    write<Register::VXY0, Unsafe>(le32(v));
+    write<Register::VZ0, Safe>(le32(v + 4));
+    Kernels::rtps();
+    const int32_t vx = (int32_t)readRaw<Register::MAC1>() * s_camH, vy = (int32_t)readRaw<Register::MAC2>() * s_camH,
+                  vz = (int32_t)readRaw<Register::MAC3>();
+    unsigned c = 0;
+    if (vx + s_camOfx * vz < 0) c |= 1;
+    if (vx - (320 - s_camOfx) * vz > 0) c |= 2;
+    if (vy + s_camOfy * vz < 0) c |= 4;
+    if (vy - (240 - s_camOfy) * vz > 0) c |= 8;
+    return c;
+}
 /* The faces of a limb that srLimbDraw has just left out: one that passes the camera's plane, one larger than the GPU can
  * draw. The limb's matrix is still loaded. */
 __attribute__((noinline, optimize("O2"))) static int nearFaces(const SrLimbDrawArgs &da, int zScale) {
     /* What each point says about its faces: outside one side of the view (all of a face's points: it cannot be seen), or
      * behind / far enough out that a face may be left out. Most limbs have none of the last two, most faces the first. */
-    enum { kLeft = 1, kRight = 2, kUp = 4, kDown = 8, kSides = 15, kBehind = 16, kWide = 32 };
+    enum { kSides = 15, kBehind = 16, kWide = 32, kAsked = 64 };
     uint8_t code[64];
     const unsigned nv = da.nv > 64 ? 64 : da.nv;
     srLimbCodes(nv, code);
-    if (da.codes & kBehind)
-        for (unsigned i = 0; i < nv; i++) {
-            if (!(code[i] & kBehind)) continue;
-            /* no place on the screen: the view's side planes */
-            const uint8_t *v = da.verts + i * kVtxBytes;
-            write<Register::VXY0, Unsafe>(le32(v));
-            write<Register::VZ0, Safe>(le32(v + 4));
-            Kernels::rtps();
-            const int32_t vx = (int32_t)readRaw<Register::MAC1>() * s_camH, vy = (int32_t)readRaw<Register::MAC2>() * s_camH,
-                          vz = (int32_t)readRaw<Register::MAC3>();
-            if (vx + s_camOfx * vz < 0) code[i] |= kLeft;
-            if (vx - (320 - s_camOfx) * vz > 0) code[i] |= kRight;
-            if (vy + s_camOfy * vz < 0) code[i] |= kUp;
-            if (vy - (240 - s_camOfy) * vz > 0) code[i] |= kDown;
-        }
     s_splitSky = false;
     s_splitZShift = kBossZScaleBits - zScale;
     s_splitCull = da.cullMode;
@@ -778,8 +786,20 @@ __attribute__((noinline, optimize("O2"))) static int nearFaces(const SrLimbDrawA
     const uint8_t *fe = da.faces;
     for (unsigned f = 0; f < da.nf; f++, fe += 8) {
         const unsigned n = fe[0], c0 = code[fe[4]], c1 = code[fe[5]], c2 = code[fe[6]], c3 = n == 4 ? code[fe[7]] : c2;
-        const unsigned any = c0 | c1 | c2 | c3, both = c0 & c1 & c2 & c3;
-        if (!(any & (kBehind | kWide)) || (both & (kSides | kBehind))) continue;
+        const unsigned any = c0 | c1 | c2 | c3;
+        if (!(any & (kBehind | kWide)) || (c0 & c1 & c2 & c3 & (kSides | kBehind))) continue;
+        if (any & kBehind) {
+            /* a point with no place on the screen is asked the planes only when all the others are out of one side */
+            unsigned out = kSides;
+            for (unsigned k = 0; k < n; k++)
+                if (!(code[fe[4 + k]] & kBehind)) out &= code[fe[4 + k]];
+            for (unsigned k = 0; k < n && out; k++) {
+                uint8_t &c = code[fe[4 + k]];
+                if ((c & (kBehind | kAsked)) == kBehind) c |= kAsked | planeSides(da.verts + fe[4 + k] * kVtxBytes);
+                out &= c;
+            }
+            if (out) continue;
+        }
         int x0 = 32767, x1 = -32768, y0 = 32767, y1 = -32768;
         for (unsigned k = 0; k < n; k++) {
             const uint8_t *r = SR_LIMB_PAD + fe[4 + k] * 8u;
@@ -811,29 +831,17 @@ __attribute__((noinline, optimize("O2"))) static uint8_t matReach(const uint32_t
 }
 enum PreTransformed { kPreNone, kPreMixed };
 enum { kFaceNo, kFaceYes, kFaceSplit };
-/* the sides of the view a point of s_rec is out of (1, 2, 4, 8), from the planes where the division is not right. The
- * limb's matrix is loaded. */
-__attribute__((noinline, optimize("O2"))) static void recSides(const uint8_t *verts, unsigned nv, uint8_t *side) {
-    for (unsigned i = 0; i < nv; i++) {
+/* the sides of the view a point of s_rec is out of, from the planes where the division is not right (`side` keeps them,
+ * kNoSide: not asked yet) */
+constexpr unsigned kNoSide = 0xff;
+static unsigned recSide(const uint8_t *verts, uint8_t *side, unsigned i) {
+    if (side[i] == kNoSide) {
         const int32_t sxy = s_rec[i].sxy;
-        int x = (int16_t)sxy, y = sxy >> 16;
-        unsigned c = 0;
-        if (s_rec[i].sz <= s_camH / 2) {
-            const uint8_t *v = verts + i * kVtxBytes;
-            write<Register::VXY0, Unsafe>(le32(v));
-            write<Register::VZ0, Safe>(le32(v + 4));
-            Kernels::rtps();
-            const int32_t vx = (int32_t)readRaw<Register::MAC1>() * s_camH, vy = (int32_t)readRaw<Register::MAC2>() * s_camH,
-                          vz = (int32_t)readRaw<Register::MAC3>();
-            if (vx + s_camOfx * vz < 0) c |= 1;
-            if (vx - (320 - s_camOfx) * vz > 0) c |= 2;
-            if (vy + s_camOfy * vz < 0) c |= 4;
-            if (vy - (240 - s_camOfy) * vz > 0) c |= 8;
-        } else {
-            c = (x < 0 ? 1u : x >= 320 ? 2u : 0u) | (y < 0 ? 4u : y >= 240 ? 8u : 0u);
-        }
-        side[i] = (uint8_t)c;
+        const int x = (int16_t)sxy, y = sxy >> 16;
+        side[i] = (uint8_t)(s_rec[i].sz <= s_camH / 2 ? planeSides(verts + i * kVtxBytes)
+                                                      : (x < 0 ? 1u : x >= 320 ? 2u : 0u) | (y < 0 ? 4u : y >= 240 ? 8u : 0u));
     }
+    return side[i];
 }
 /* what becomes of a face whose points are in s_rec: not seen, drawn as it is, or cut to fit the GPU */
 static inline __attribute__((always_inline)) int faceSeen(const uint8_t *fe, unsigned cullMode, int minSz) {
@@ -887,8 +895,10 @@ static inline void splitAs(bool isSky, int zToBaseShift, unsigned cullMode) {
     s_splitCull = isSky ? 0 : cullMode;
     s_splitNear = isSky ? 16 : modelNear();
 }
-static inline bool outOneSide(const uint8_t *side, const uint8_t *fe) {
-    return (side[fe[4]] & side[fe[5]] & side[fe[6]] & side[fe[0] == 4 ? fe[7] : fe[6]]) != 0;
+__attribute__((noinline, optimize("O2"))) static bool outOneSide(const uint8_t *verts, uint8_t *side, const uint8_t *fe) {
+    unsigned out = 15;
+    for (unsigned k = 0; k < fe[0] && out; k++) out &= recSide(verts, side, fe[4 + k]);
+    return out != 0;
 }
 __attribute__((noinline, optimize("O2"))) static int emitFacesFallback(const uint8_t *verts, const uint8_t *faces, unsigned nv, unsigned nf,
                              uint32_t pageHi, uint32_t clutHi, unsigned cullMode,
@@ -910,8 +920,8 @@ __attribute__((noinline, optimize("O2"))) static int emitFacesFallback(const uin
         const unsigned n = fe[0];
         if (seen == kFaceSplit) {
             if (pre == kPreMixed) continue;
-            if (!sided) { recSides(verts, nv, side); sided = true; }
-            if (outOneSide(side, fe)) continue;
+            if (!sided) { memset(side, kNoSide, sizeof(side)); sided = true; }
+            if (outOneSide(verts, side, fe)) continue;
             splitAs(isSky, zToBaseShift, cullMode);
             drawn += skySplitFace(verts, fe, cmdTri, untextured, pageHi, clutHi);
             continue;
@@ -1002,6 +1012,7 @@ bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint3
     if (!g_ps1GPU || !resBuf || !scratch32k || pakSize < 2048) return false;
     if (!s_w && !bossPakAllocWork()) return false;
     memset(s_w, 0, sizeof(BossPs1Work));
+    looksDrop();
     for (unsigned mi = 0; mi < kMaxBossModels; mi++) {
         s_w->modelTint[mi] = 0x00808080u;
         s_w->modelAlpha[mi] = 0xffu;
@@ -1635,6 +1646,7 @@ void boss_model_set_joint_rot(BossModel *m, int slot, int joint, const MtxFx33 *
  * mean colour under them. NULL: no lights, as at the start of a fight */
 void boss_ps1_set_lights(const u16 *col) {
     if (!s_w) return;
+    if (s_w->lightOn != (col != NULL) || (col && memcmp(s_w->light, col, sizeof(s_w->light)))) looksDrop();
     s_w->lightOn = col != NULL;
     if (col) memcpy(s_w->light, col, sizeof(s_w->light));
 }
@@ -1685,15 +1697,25 @@ void boss_ps1_set_palette(const BossModelRes *res, const char *palName, u16 file
     struct Swap { uint32_t pal; uint16_t model; uint8_t mat, zero; uint16_t file, clut; };
     const Swap *const all = reinterpret_cast<const Swap *>(mpls->data);
     /* first the default CLUT for every material of this palette (handles the normal *_1p.nbfp calls), then the CLUT of
-     * the entries of this file */
+     * the entries of this file (the same ones again, as at every step of some fights: the looks stay) */
+    auto mix = [](const Swap *e, uint32_t clut) { return ((uint32_t)e->model << 24 ^ (uint32_t)e->mat << 16 ^ clut) * 0x9e3779b1u; };
+    uint32_t was = 0, is = 0;
     for (int pass = 0; pass < 2; pass++) {
         for (const Swap *e = all; e < all + mpls->size / 12u; e++) {
             if (e->pal != h || (targetMi >= 0 && (int)e->model != targetMi)) continue;
             if (e->model >= kMaxBossModels || e->mat >= kMaxMatOvr) continue;
-            if (pass == 0) s_w->matClutOvr[e->model][e->mat] = 0xFFFFu;
-            else if (e->file == fileIdx) s_w->matClutOvr[e->model][e->mat] = e->clut;
+            uint16_t &at = s_w->matClutOvr[e->model][e->mat];
+            if (pass == 0) {
+                if (at != 0xFFFFu) was += mix(e, at);
+                at = 0xFFFFu;
+            } else if (e->file == fileIdx) {
+                if (at != 0xFFFFu) is -= mix(e, at);
+                is += mix(e, e->clut);
+                at = e->clut;
+            }
         }
     }
+    if (was != is) looksDrop();
 }
 
 void boss_ps1_visibility(const BossAnmObj *a, const dcm_model_t *mdl, u8 *vis) {
@@ -1973,6 +1995,15 @@ __attribute__((noinline, optimize("O2"))) static int emitMoving(const uint8_t *v
         s_w->uvAt[i][0] = (((int16_t)le16(v + 8) * a) >> 14) + e;
         s_w->uvAt[i][1] = (((int16_t)le16(v + 10) * d) >> 14) + f;
     }
+    /* each point's repeat of the texture and its texel there: most faces have all their points in one */
+    uint32_t tile[64];
+    uint16_t texel[64];
+    for (unsigned i = 0; i < nv; i++) {
+        const int32_t *at = s_w->uvAt[i];
+        const int s = tileOf(at[0] + 1, us), t = tileOf(at[1] + 1, vs);
+        tile[i] = (uint32_t)s << 16 ^ ((uint32_t)t & 0xffffu);
+        texel[i] = (uint16_t)(uvLocal(at[0], us, s) | uvLocal(at[1], vs, t) << 8);
+    }
     /* first the faces inside one repeat of the texture: the limb is transformed once, a face has its own corners' uv */
     static bool over[256];
     bool cut = false, sided = false;
@@ -1986,10 +2017,16 @@ __attribute__((noinline, optimize("O2"))) static int emitMoving(const uint8_t *v
         const int seen = faceSeen(fe, k.cull, k.sky ? 2 : 12);
         if (seen == kFaceNo) continue;
         if (seen == kFaceSplit) {
-            if (!sided) { recSides(verts, nv, side); sided = true; }
-            if (outOneSide(side, fe)) continue;
+            if (!sided) { memset(side, kNoSide, sizeof(side)); sided = true; }
+            if (outOneSide(verts, side, fe)) continue;
         }
-        const unsigned n = fe[0];
+        const unsigned n = fe[0], i3 = fe[n == 4 ? 7 : 6];
+        const uint32_t in = tile[fe[4]];
+        if (seen == kFaceYes && tile[fe[5]] == in && tile[fe[6]] == in && tile[i3] == in) {
+            const uint32_t uv[4] = {texel[fe[4]], texel[fe[5]], texel[fe[6]], texel[i3]};
+            if (faceFT(fe, faceOtz(fe, k.sky, zToBaseShift), cmdTri, k.pageHi, k.clutHi, uv)) drawn += n == 4 ? 2 : 1;
+            continue;
+        }
         int u0 = 0x7fffffff, u1 = -0x7fffffff, v0 = u0, v1 = u1;
         for (unsigned c = 0; c < n; c++) {
             const int u = s_w->uvAt[fe[4 + c]][0], v = s_w->uvAt[fe[4 + c]][1];
@@ -2194,8 +2231,65 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
     uint32_t blend = 0, pageHi = 0, clutHi = 0, effTint = 0, flatBgr = 0;
     bool shown = false, isTrans = false, untex = false;
 
+    /* the ordinary limbs go through srLimbRun, up to the next one that needs something else */
+    SrLimbRun run;
+    const uint8_t *const limb0 = limS->data + mh.fl * 16u;
+    SrLimbLook *const looks = s_w->look + mh.fm;
+    const bool runs = fastAsm && balls && mh.fm + mh.nm <= kMaxLooks && !((uintptr_t)(balls->data) & 3u) && !((uintptr_t)(limS->data) & 3u);
+    if (runs) {
+        /* the looks of the picture before are good while nothing they were made from has changed */
+        const uint32_t key[3] = {tintRgb | (uint32_t)blink << 24, s_w->modelCol[mi],
+                                 (uint32_t)s_w->modelAlpha[mi] | (uint32_t)(g_boss_draw_alpha & 0xffff) << 8};
+        uint32_t *const kept = s_w->lookKey[mi];
+        if (kept[0] != key[0] || kept[1] != key[1] || kept[2] != key[2]) {
+            for (unsigned k = 0; k < mh.nm; k++) looks[k].kind = 0;
+            kept[0] = key[0]; kept[1] = key[1]; kept[2] = key[2];
+        }
+        if (anyMat) /* a material that is animated now has the look of this picture only */
+            for (unsigned k = 0; k < mh.nm && k < kMaxMats; k++)
+                if (s_w->mat[k].what) looks[k].kind = 0;
+        run.end = limb0 + mh.nl * 16u;
+        run.gtePal = &s_gtePal[0][0];
+        run.reach = reach;
+        run.vis = vis;
+        run.looks = looks;
+        run.nm = mh.nm;
+        run.da = &da;
+        run.verts = vtxS->data + mh.fv * kVtxBytes;
+        run.faces = facS->data + mh.ff * 8u;
+        run.np = np;
+        run.camH = s_camH;
+        run.ofx = s_camOfx; run.sideX = sideX; run.ofy = s_camOfy; run.sideY = sideY;
+        run.planeL = planeL; run.planeR = planeR; run.planeU = planeU; run.planeD = planeD;
+        run.matReach = matReach;
+    }
+    /* what srLimbDraw left out of the limb just drawn: a point behind the camera or far out */
+    auto splitNear = [&]() __attribute__((noinline)) {
+        s_paint = false; /* (left by the last limb that was not srLimbRun's) */
+        s_before = 0;
+        cf.used = da.used; cf.prims = da.prims; cf.words = da.words;
+        chainFastEnd(cf);
+        totalDrawn += (int)da.prims + nearFaces(da, zScale);
+        da.prims = 0; da.words = 0;
+        chainFastBegin(cf);
+        da.used = cf.used;
+    };
+
     for (unsigned li = 0; li < mh.nl; li++) {
-        const uint8_t *le = limS->data + (mh.fl + li) * 16u;
+        if (runs) {
+            run.le = limb0 + li * 16u;
+            run.ball = balls->data + (mh.fl + li) * 8u;
+            run.lastPi = lastPi;
+            do {
+                run.split = 0;
+                srLimbRun(&run);
+                if (run.split) splitNear();
+            } while (run.split);
+            lastPi = run.lastPi;
+            li = (unsigned)(run.le - limb0) / 16u;
+            if (li >= mh.nl) break;
+        }
+        const uint8_t *le = limb0 + li * 16u;
         const unsigned pi     = le16(le + 0);
         const unsigned fv     = le16(le + 2);
         const unsigned countV = le16(le + 4);
@@ -2243,7 +2337,11 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
         unsigned alpha = st && (st->what & 1u) ? st->alpha : s_w->modelAlpha[mi] != 0xffu ? s_w->modelAlpha[mi] : lit >> 24 & 31u;
         if (g_boss_draw_alpha < 255) alpha = (alpha * (unsigned)g_boss_draw_alpha + 127u) / 255u;
         shown = alpha != 0;
-        if (!shown) continue;
+        const bool keep = runs && !st && matIdx < mh.nm;
+        if (!shown) {
+            if (keep) looks[matIdx].kind = 2;
+            continue;
+        }
         isTrans = alpha < 24u || (mflags & kMfClearTex);
         blend = alpha < 8u ? 3u << 5 : 0u;
         untex = (texIdx == 0xFFFFu || texIdx >= mh.nt);
@@ -2290,6 +2388,8 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
         const bool cullBack  = (mflags & kMfCullBack) != 0;
         const bool cullFront = (mflags & kMfCullFront) != 0;
         cullMode = (cullBack && !cullFront) ? 1u : ((cullFront && !cullBack) ? 2u : 0u);
+        if (keep && !isTrans && !untex && !(mflags & kMfUvAnim))
+            looks[matIdx] = {(uint16_t)(pageHi >> 16), (uint8_t)cullMode, 1, clutHi, effTint};
         } else if (!shown) continue;
         da.tintRgb = effTint;
         const uint8_t *baseV = vtxS->data + (mh.fv + fv) * kVtxBytes;
@@ -2311,14 +2411,7 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
                 }
                 da.near = near;
                 srLimbDraw(&da);
-                if (da.near && (da.codes & 48u)) { /* a point behind the camera or far out */
-                    cf.used = da.used; cf.prims = da.prims; cf.words = da.words;
-                    chainFastEnd(cf);
-                    totalDrawn += (int)da.prims + nearFaces(da, zScale);
-                    da.prims = 0; da.words = 0;
-                    chainFastBegin(cf);
-                    da.used = cf.used;
-                }
+                if (da.near && (da.codes & 48u)) splitNear();
             } else {
                 da.near = anyNear;
                 srLimbDrawMixed(&da, &s_gtePal[0][0], &lastPi);

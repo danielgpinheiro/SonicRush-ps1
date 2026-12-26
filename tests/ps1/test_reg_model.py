@@ -1001,6 +1001,88 @@ int main() {
 }
 """, pak)
 
+    @reg(121, "limbs drawn one after another by the assembly are not what the drawing code makes of each")
+    def test_REG_121_limb_run(self):
+        # every kind of material and limb mixed, near and far, while the colours, the lights, the blinking, the alpha and
+        # the palette of the model change: drawn with srLimbRun (the model has balls) and without, the same packets
+        rnd = random.Random(5)
+        m = Mesh(9, [(-1, (0, 0, 0)), (0, (6, 4, -3))])
+        kinds = (0, BACK, FRONT, BACK | 0x2000, 4 | BACK, 8, 16)    # (0x2000: see-through; 4, 8, 16 only tell materials apart)
+        m.mats = {0: (0xffffffff, 31 << 24), BACK: (0x80ff40ff, 31 << 24 | 7 << 16 | 0x1234), FRONT: (0xff2080ff, 31 << 24 | 1 << 16),
+                  BACK | 0x2000: (0xffffffff, 31 << 24), 4 | BACK: (0xffffffff, 12 << 24 | 7 << 16), 8: (0xffffffff, 0), 16: (0x4080c0ff, 31 << 24 | 7 << 16)}
+        for i in range(42):
+            c = [rnd.uniform(-w, w) for w in (26, 18, 40)]
+            pal = i // 5 & 1
+            n = rnd.choice((4, 9, 16))
+            verts = [tuple(x + rnd.uniform(-9, 9) for x in c) + (rnd.randrange(2) if i % 11 == 7 else pal,) for _ in range(n)]
+            faces = [rnd.sample(range(n), rnd.choice((3, 4))) for _ in range(8)]
+            m.limb(verts, faces, cull=rnd.choice(kinds), node=i % 6, default=i % 5 != 4)
+            m.tails[i] = [struct.pack("<BBH", rnd.randrange(256), rnd.randrange(256), rnd.randrange(0x8000)) for _ in range(n)]
+        sec = dict(m.sections(()))
+        lim = bytearray(sec["MLIM"])
+        for i in range(42):
+            if i % 7:
+                lim[i * 16 + 13] &= ~2      # one limb in seven is painted
+        h = 2166136261
+        for ch in b"p":
+            h = (h ^ ch) * 16777619 & 0xffffffff
+        swaps = b"".join(struct.pack("<IHBBHH", h, 0, mat, 0, file, 0) for mat, file in ((0, 1), (2, 1), (2, 2)))
+        balls = pack_boss.limb_balls([sec["MDLH"]], [bytes(lim)], [sec["MVTX"]])
+        full = [(t, bytes(lim) if t == "MLIM" else d) for t, d in m.sections([("MLBB", balls), ("MPLS", swaps)])]
+        pak = write_pak(full, lambda d: b"".join(d[i:i + 8] + d[i + 14:i + 18] for i in range(0, len(d), 20)))
+        boss(r"""
+static std::vector<std::vector<uint32_t>> draw(const u8 *vis) {
+    gpuClear();
+    boss_ps1_model_draw_ex(&g_m[0], g_m[0].palette, &g_m[0].mdl_mtx, vis, 0);
+    std::vector<std::vector<uint32_t>> r;
+    for (Packet *p : g_list) { r.push_back(p->w); r.back().push_back((uint32_t)p->z); }
+    return r;
+}
+static double rnd(double a, double b) { return a + (b - a) * (rand() & 0xffff) / 65536.0; }
+int main() {
+    load();
+    size_t shown = 0;
+    const Section *balls = findSec("MLBB");
+    CHECK(balls && findSec("MPLS"), "no balls");
+    for (int i = 0; i < 400; i++) {
+        const double t = rnd(0, 6.283), u = rnd(-1.4, 1.4), c = cos(t), s = sin(t), a = cos(u), b = sin(u);
+        const double R[9] = {c, s, 0, -s * a, c * a, b, s * b, -c * b, a};
+        for (int k = 0; k < 9; k++) g_m[0].rot.m[k] = (int)lrint(R[k] * 4096);
+        for (int k = 0; k < 3; k++) g_m[0].trans[k] = (int)lrint(rnd(-30, 30) * 4096);
+        s_camEye[0] = s_camEye[1] = 0; s_camEye[2] = (int)lrint(rnd(0, i & 1 ? 50 : 160) * 4096);
+        g_m[0].posed = 0;
+        boss_model_pose(&g_m[0], nullptr);
+        /* one thing at a time, and most pictures nothing */
+        static const u16 light[2][3] = {{0x7fff, 0x1234, 0x03e0}, {0x001f, 0x1234, 0x03e0}};
+        switch (i % 40) {
+        case 3: boss_model_set_colors(g_m[0].res, 0x7c10, 0x0421, 0); break;
+        case 7: boss_ps1_set_lights(light[0]); break;
+        case 11: boss_ps1_set_lights(light[1]); break;
+        case 14: boss_model_set_colors(g_m[0].res, 0x7c10, 0x0421, 0x7fff); break;
+        case 17: boss_model_set_colors(g_m[0].res, 0x3def, 0x1084, 0); break;
+        case 20: boss_ps1_set_palette(g_m[0].res, "p", 1); break;
+        case 23: boss_ps1_set_palette(g_m[0].res, "p", 2); break;
+        case 26: boss_ps1_set_lights(nullptr); break;
+        case 29: s_w->modelAlpha[0] = 0; break;
+        case 31: s_w->modelAlpha[0] = 9; break;
+        case 33: s_w->modelAlpha[0] = 0xff; break;
+        case 35: boss_ps1_set_palette(g_m[0].res, "p", 7); break;
+        }
+        u8 vis[64];
+        for (int k = 0; k < 64; k++) vis[k] = (rand() >> 7 & 3) != 0;
+        const u8 *v = i % 3 ? vis : nullptr;
+        const auto with = draw(v);
+        char *tag = const_cast<char *>(&balls->tag[0]);
+        *tag = 'X';
+        const auto without = draw(v);
+        *tag = 'M';
+        CHECK(with == without, "view %d: %zu packets, %zu without the run", i, with.size(), without.size());
+        shown += with.size();
+    }
+    CHECK(shown > 4000, "only %zu packets in all", shown);
+}
+""", pak)
+
     @reg(121, "a pose put off to the second step of a picture is not the one its last step asked for")
     def test_REG_121_pose_put_off(self):
         m = Mesh(9, [(-1, (1, 2, 3)), (0, (10, 0, 0))]).limb([(0, 0, 0, 0), (9, 0, 0, 0), (0, 9, 0, 1)], [(0, 1, 2)])
