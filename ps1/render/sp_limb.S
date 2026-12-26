@@ -51,12 +51,12 @@ spLimbDraw:
     lwc2 $3, 16($s1)
     lwc2 $4, 24($s1)
     lwc2 $5, 28($s1)
-    lhu $t6, 8($s1)
-    lhu $t7, 20($s1)
-    lhu $t8, 32($s1)
-    RTPT
     addiu $s1, $s1, 36
     addiu $s3, $s3, -3
+    RTPT                        /* 23 cycles: the loads from memory below are free */
+    lhu $t6, 8 - 36($s1)
+    lhu $t7, 20 - 36($s1)
+    lhu $t8, 32 - 36($s1)
     sh $t6, 6($s2)
     sh $t7, 14($s2)
     sh $t8, 22($s2)
@@ -77,10 +77,11 @@ spLimbDraw:
 .Lv1:
     lwc2 $0, 0($s1)
     lwc2 $1, 4($s1)
-    lhu $t6, 8($s1)
     addiu $s3, $s3, -1
-    RTPS
     addiu $s1, $s1, 12
+    RTPS
+    lhu $t6, 8 - 12($s1)
+    nop
     sh $t6, 6($s2)
     swc2 $14, 0($s2)
     mfc2 $t3, $19
@@ -352,10 +353,12 @@ spLimbDrawMixed:
     lwc2 $3, 16($s1)
     lwc2 $4, 24($s1)
     lwc2 $5, 28($s1)
-    lhu $t6, 8($s1)
-    lhu $t7, 20($s1)
-    lhu $t8, 32($s1)
-    RTPT
+    addiu $s1, $s1, 36
+    addiu $s3, $s3, -3
+    RTPT                        /* the loads from memory below are free while it works */
+    lhu $t6, 8 - 36($s1)
+    lhu $t7, 20 - 36($s1)
+    lhu $t8, 32 - 36($s1)
     mfc2 $t0, $12
     mfc2 $t1, $13
     mfc2 $t2, $14
@@ -371,9 +374,7 @@ spLimbDrawMixed:
     sw $t2, 16($s2)
     sh $t5, 20($s2)
     sh $t8, 22($s2)
-    addiu $s1, $s1, 36
     addiu $s2, $s2, 24
-    addiu $s3, $s3, -3
     bgtz $s3, .Lsx_loop
     b .Lsx_done
 
