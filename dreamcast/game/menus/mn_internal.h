@@ -212,7 +212,11 @@ typedef struct {
 } MnQuad;
 enum { MNQ_SPRITE, MNQ_BG, MNQ_FLAT, MNQ_3D, MNQ_AFFINE };   /* MNQ_3D: marker of the 3D layer in the order */
 #if defined(SRUSH_PS1) && defined(__mips__)
+#if defined(SRUSH_PS1) && defined(__mips__)
+#define MN_MAX_QUADS 224   /* the fullest screen (the map with everything unlocked) has 80; REG-014 */
+#else
 #define MN_MAX_QUADS 320
+#endif
 #else
 #define MN_MAX_QUADS 768
 #endif
