@@ -433,13 +433,16 @@ static s32 isqrt(s32 v) {
  * frame); *line / *k: the frame to play next */
 typedef struct Join { s32 x, y, r, now, best, d2; int l, i, a; } Join;
 static s32 time_apart(s32 dt) { return (dt > 1200 ? 1200 : dt) / 4; }
-/* no point of line l from a0 to a1 inside the box costs less */
-VSC_HOT static s32 join_floor(const Cpu *c, const Join *j, int l, int a0, int a1, s32 x0, s32 x1, s32 y0, s32 y1) {
+/* a packed line in one search: its points, the frames to the goal from its frame 0, the search's time on its clock */
+typedef struct JoinLine { s32 cnt, rem, v; } JoinLine;
+/* no point of the line from a0 to a1 inside the box is nearer than this and costs less (-1: none is within reach) */
+static inline __attribute__((always_inline)) s32 join_floor(const Join *j, const JoinLine *n, int a0, int a1, s32 x0, s32 x1, s32 y0, s32 y1) {
     s32 dx = x0 > j->x ? x0 - j->x : x1 < j->x ? j->x - x1 : 0, dy = y0 > j->y ? y0 - j->y : y1 < j->y ? j->y - y1 : 0;
-    s32 v = j->now - l_t0(c, l), dt;
-    int cnt = l_count(c, l), i0 = a0 + 1 < cnt ? a0 + 1 : cnt - 1, i1 = a1 + 1 < cnt ? a1 + 1 : cnt - 1;
+    s32 v = n->v, dt;
+    int i0 = a0 + 1 < n->cnt ? a0 + 1 : n->cnt - 1, i1 = a1 + 1 < n->cnt ? a1 + 1 : n->cnt - 1;
+    if (dx != 0 && dy != 0 && dx * dx + dy * dy > j->r * j->r) return -1;   /* (both are at most r here) */
     dt = v < i0 ? i0 - v : v > i1 ? v - i1 : 0;
-    return left(c, l, i1) + (dx > dy ? dx : dy) / 4 + time_apart(dt);
+    return n->rem - i1 + (dx > dy ? dx : dy) / 4 + time_apart(dt);
 }
 /* (the points come in any order: of equal costs the first line's earliest point is the one) */
 VSC_HOT static void join_point(const Cpu *c, Join *j, int l, int a, s32 px, s32 py) {
@@ -460,24 +463,52 @@ VSC_HOT static void join_point(const Cpu *c, Join *j, int l, int a, s32 px, s32 
         j->best = cost; j->l = l; j->i = i; j->a = a; j->d2 = d;
     }
 }
-/* one block of a packed line */
+/* one block of a packed line (its points as join_point takes them, what is the same for a line or a search kept) */
 VSC_HOT static void join_block(const Cpu *c, Join *j, int l, int b) {
     const VsrpLine *n = &c->pl[l];
     const u32 *kn = &c->kn[n->k0 + (u32)(b * VSRP_KB)];
-    int sg, a, last = n->nk - 1 - b * VSRP_KB, end = last < VSRP_KB ? last : VSRP_KB, at = c->kb[n->kb + b].at;
-    s32 x = j->x, y = j->y, r = j->r;
-    if (last == 0) join_point(c, j, l, at, kn_x(c, kn[0]), kn_y(c, kn[0]));
-    for (sg = 0; sg < end; sg++, kn++) {
-        int dt = s_dt[kn[0] >> 27], e = at + dt;
-        s32 xa = kn_x(c, kn[0]), ya = kn_y(c, kn[0]), xb = kn_x(c, kn[1]), yb = kn_y(c, kn[1]);
-        s32 x0 = xa < xb ? xa : xb, x1 = xa < xb ? xb : xa, y0 = ya < yb ? ya : yb, y1 = ya < yb ? yb : ya;
-        if (x0 <= x + r && x1 >= x - r && y0 <= y + r && y1 >= y - r &&
-            join_floor(c, j, l, at, e, x0, x1, y0, y1) <= j->best) {
-            s32 sx = ((xb - xa) * 4096) / dt, sy = ((yb - ya) * 4096) / dt, ox = 0, oy = 0;
-            for (a = at; a < e; a++, ox += sx, oy += sy) join_point(c, j, l, a, xa + (ox >> 12), ya + (oy >> 12));
-            if (sg + 1 == last) join_point(c, j, l, e, xb, yb);
-        }
+    const s32 x = j->x, y = j->y, r = j->r, rr = r * r, xl = x - r, xr = x + r, yl = y - r, yr = y + r;
+    const JoinLine ln = { n->count, (s32)n->count + n->rest, j->now - (s32)n->t0 };
+    int sg, last = n->nk - 1 - b * VSRP_KB, end = last < VSRP_KB ? last : VSRP_KB, at = c->kb[n->kb + b].at;
+    s32 xb = kn_x(c, kn[0]), yb = kn_y(c, kn[0]);
+    if (last == 0) join_point(c, j, l, at, xb, yb);
+    for (sg = 0; sg < end; sg++) {
+        int dt = s_dt[*kn++ >> 27], e = at + dt, a = at;
+        s32 xa = xb, ya = yb, x0, x1, y0, y1, least;
+        xb = kn_x(c, kn[0]); yb = kn_y(c, kn[0]);
+        x0 = xa; x1 = xb; y0 = ya; y1 = yb;
+        if (x0 > x1) { x0 = xb; x1 = xa; }
+        if (y0 > y1) { y0 = yb; y1 = ya; }
         at = e;
+        if (x0 > xr || x1 < xl || y0 > yr || y1 < yl) continue;
+        least = join_floor(j, &ln, a, e, x0, x1, y0, y1);
+        if (least < 0 || least > j->best) continue;
+        if (sg + 1 == last) join_point(c, j, l, e, xb, yb);
+        {
+            const s32 sx = ((xb - xa) * 4096) / dt, sy = ((yb - ya) * 4096) / dt;
+            s32 ox = sx * dt, oy = sy * dt;
+            int first = a;
+            /* from the last point back: it has the least time left, so the others are mostly passed over */
+            for (a = e - 1; a >= first; a--) {
+                s32 dx, dy, d, cost, t;
+                int i;
+                ox -= sx; oy -= sy;
+                dx = xa + (ox >> 12) - x; dy = ya + (oy >> 12) - y;
+                if ((u32)(dx + r) > (u32)(2 * r) || (u32)(dy + r) > (u32)(2 * r)) continue;
+                d = dx * dx + dy * dy;
+                if (d > rr) continue;
+                i = a + 1 < ln.cnt ? a + 1 : ln.cnt - 1;
+                t = ln.v - i;
+                cost = ln.rem - i + time_apart(t < 0 ? -t : t);
+                if (dx < 0) dx = -dx;
+                if (dy < 0) dy = -dy;
+                if (cost + (dx > dy ? dx : dy) / 4 > j->best) continue;
+                cost += isqrt(d) / 4;
+                if (cost < j->best || (cost == j->best && (l < j->l || (l == j->l && a < j->a)))) {
+                    j->best = cost; j->l = l; j->i = i; j->a = a; j->d2 = d;
+                }
+            }
+        }
     }
 }
 VSC_HOT static int join(const Cpu *c, s32 x, s32 y, s32 r, int not_line, int *line, int *k, s32 *dist2) {
@@ -496,11 +527,14 @@ VSC_HOT static int join(const Cpu *c, s32 x, s32 y, s32 r, int not_line, int *li
         } else {
             const VsrpLine *n = &c->pl[l];
             const VsrpKBlock *kb = &c->kb[n->kb];
+            const JoinLine ln = { n->count, (s32)n->count + n->rest, j.now - (s32)n->t0 };
+            const s32 xl = x - r, xr = x + r, yl = y - r, yr = y + r;
             int b, q, nkb = (n->nk + VSRP_KB - 1) / VSRP_KB;
             for (b = 0; b < nkb; b++, kb++) {
                 s32 least;
-                if (kb->x0 > x + r || kb->x1 < x - r || kb->y0 > y + r || kb->y1 < y - r) continue;
-                least = join_floor(c, &j, l, kb->at, b + 1 < nkb ? kb[1].at : (int)n->count, kb->x0, kb->x1, kb->y0, kb->y1);
+                if (kb->x0 > xr || kb->x1 < xl || kb->y0 > yr || kb->y1 < yl) continue;
+                least = join_floor(&j, &ln, kb->at, b + 1 < nkb ? kb[1].at : (int)n->count, kb->x0, kb->x1, kb->y0, kb->y1);
+                if (least < 0) continue;
                 if (nb == JOIN_BLOCKS) {   /* full: the dearest is looked at now */
                     if (least >= blk[nb - 1].least) { join_block(c, &j, l, b); continue; }
                     nb--;
