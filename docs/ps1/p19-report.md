@@ -231,3 +231,5 @@ Under 205 KiB: 24 of the 28 acts and every race. The memory in use does not grow
 - **Battle Play's character select: 44 -> 60 pictures a second**, 353 -> 253 lines, with light figures of about 40 % of the
   triangles there only (REG-164). MN3D.PAK 313 -> 293 KB: the four heads of each figure share their points.
 - The longer runs found a slow leak in zone 7's boss, fixed (REG-175).
+- Full suite on `7d5f43ec`: 259 passed, 0 failed, 1 known failure (REG-171), 0 NOT RUN, 716 s. The changed and new tests fail with
+  their bugs back (`prove.py`, 12 re-breaks). Not tried on a console.
