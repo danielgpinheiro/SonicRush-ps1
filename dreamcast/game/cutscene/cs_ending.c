@@ -252,7 +252,6 @@ struct Ending {
     int bg0_hide_task, bg_show_task;
     int done_staffroll;
 };
-static Ending s_ed;
 static int s_ed_on;
 
 /* StaffRoll */
@@ -291,7 +290,14 @@ struct StaffRoll {
     CsTex staff_tex[3];
     s32 staff_row[3];
 };
-static StaffRoll s_sr;
+/* the staff roll starts where the ending is over and Ending_Kill has freed its pictures: one place for both (REG-014) */
+static union {
+    Ending ed;
+    StaffRoll sr;
+} s_work;
+#define s_ed s_work.ed
+#define s_sr s_work.sr
+static int s_work_sr;     /* whose it is */
 static int s_sr_on;
 
 /* PostStaffRoll */
@@ -663,6 +669,7 @@ void Ending_Create(void) {
     Ending *w = &s_ed;
     const u8 *t;
     Ending_Kill();
+    s_work_sr = 0;
     memset(w, 0, sizeof(*w));
     w->chara = g_cs_story.character == 0 ? 0 : 1;
     if (w->chara == 0) {
@@ -1558,16 +1565,6 @@ static void StaffRoll_State_Skip(StaffRoll *p) {
 static void StaffRoll_LoadAssets(StaffRoll *p) {
     const char *bgs = (const char *)cs_sec("sr_bgs", NULL), *spr = (const char *)cs_sec("sr_spr", NULL);
     int i, j;
-    /* the ending that leads here has ended (Ending_State_GoToStaffRoll): its pictures go before these load, not at
-     * the next Ending_RunFrame */
-    if (!s_ed_on) {
-        for (i = 0; i < 19; i++)
-            layer_free(&s_ed.bg[i]);
-        for (i = 0; i < 2; i++) {
-            cs_res_free(s_ed.hdr[i]);
-            s_ed.hdr[i] = NULL;
-        }
-    }
     /* gStaffRollBgFileList / gStaffRollExtraBgFileList, loaded verbatim (the EUR
      * table names ed_staff03_eng for every language) */
     for (i = 0; i < 15 && bgs; i++) {
@@ -1622,7 +1619,8 @@ static void StaffRoll_InitSprites(StaffRoll *w) {
 void StaffRoll_Create(s32 mode) {
     StaffRoll *w = &s_sr;
     int i;
-    Ending_Kill();
+    Ending_Kill();   /* the ending that leads here has ended (Ending_State_GoToStaffRoll): its pictures go before these load */
+    s_work_sr = 1;
     memset(w, 0, sizeof(*w));
     w->mode = mode;
     switch (mode) {
@@ -1863,18 +1861,21 @@ static void PostStaffRoll_Main(void) {
 /* ================================================================ common */
 void Ending_Kill(void) {
     int i;
-    for (i = 0; i < 19; i++)
-        layer_free(&s_ed.bg[i]);
-    for (i = 0; i < 2; i++) {
-        cs_res_free(s_ed.hdr[i]);
-        s_ed.hdr[i] = NULL;
-    }
-    for (i = 0; i < 15; i++)
-        layer_free(&s_sr.bg[i]);
-    for (i = 0; i < 3; i++) {
-        cs_res_free(s_sr.res[i]);
-        s_sr.res[i] = NULL;
-        cs_tex_free(&s_sr.staff_tex[i]);
+    if (!s_work_sr) {
+        for (i = 0; i < 19; i++)
+            layer_free(&s_ed.bg[i]);
+        for (i = 0; i < 2; i++) {
+            cs_res_free(s_ed.hdr[i]);
+            s_ed.hdr[i] = NULL;
+        }
+    } else {
+        for (i = 0; i < 15; i++)
+            layer_free(&s_sr.bg[i]);
+        for (i = 0; i < 3; i++) {
+            cs_res_free(s_sr.res[i]);
+            s_sr.res[i] = NULL;
+            cs_tex_free(&s_sr.staff_tex[i]);
+        }
     }
     s_ed_on = s_sr_on = s_psr_on = s_xe_on = 0;
 }
@@ -1888,7 +1889,7 @@ void Ending_RunFrame(void) {
         StaffRoll_Main();
     if (s_psr_on)
         PostStaffRoll_Main();
-    if (!s_ed_on) {
+    if (!s_ed_on && !s_work_sr) {
         int i;
         for (i = 0; i < 19; i++)
             if (s_ed.bg[i].ok)
