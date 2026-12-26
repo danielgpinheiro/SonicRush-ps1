@@ -4,6 +4,7 @@
 #include "srbuild.h"
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <psyqo/gpu.hh>
 #include "debug_overlay.h"
@@ -350,6 +351,25 @@ static int s_uiBgCur = -1;
 void ps1UiBgForget(void) { s_uiBgCur = -1; sr::stageLendUiPage(false); }
 bool g_ps1UiBgBoss = false; /* core.cpp: the stage is a 3D boss stage (art goes to (960,256)) */
 
+static uint8_t s_uiBgSlot; /* the picture's second CLUT slot, the first is two further */
+/* `n` sectors of the picture have come: 16 rows each; row 255 carries the CLUTs, not texels */
+__attribute__((optimize("Os"))) static bool uiBgSink(void *, uint8_t *data, uint32_t sec, uint32_t n) {
+    sr::chainWait(); /* the GPU may still be drawing the previous frame (double-buffered chain) */
+    const bool last = sec + n == 16;
+    const uint32_t rows = n * 16 - (last ? 1 : 0);
+    sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(data),
+                           {.pos = {{.x = (int16_t)s_uiPageX, .y = (int16_t)(s_uiPageY + sec * 16)}},
+                            .size = {{.w = 64, .h = (int16_t)rows}}});
+    for (unsigned k = 0; last && k < 2; k++) {
+        const unsigned slot = s_uiBgSlot + (k ? 0u : 2u);
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(data + rows * 128u + 32 * k),
+                               {.pos = {{.x = (int16_t)((slot % kClutsPerRow) * 16u),
+                                         .y = (int16_t)(kClutBaseY + slot / kClutsPerRow)}},
+                                .size = {{.w = 16, .h = 1}}});
+    }
+    return true;
+}
+
 /* Load one background into the UI page + its CLUT slots (116..119); false if the disc has no UIBG.BIN. */
 __attribute__((optimize("Os"))) static bool uiBgLoad(int idx, const char *id) {
     if (idx == s_uiBgCur) return true;
@@ -359,25 +379,18 @@ __attribute__((optimize("Os"))) static bool uiBgLoad(int idx, const char *id) {
     s_uiPageY = g_ps1UiBgBoss ? 256 : 0;
     if (!g_ps1UiBgBoss) sr::stageLendUiPage(true);
     const bool cldm = id[0] == 'c';
-    const unsigned slot0 = cldm ? 118u : 119u, slot1 = cldm ? 116u : 117u;
     const uint32_t first = lba + (uint32_t)idx * 16u;
-    for (unsigned sec = 0; sec < 16; sec++) {
-        if (!sr_cdReadBlocking(first + sec, 1, g_srSector2k)) return false;
-        sr::chainWait(); /* the GPU may still be drawing the previous frame (double-buffered chain) */
-        const uint16_t rows = sec == 15 ? 15 : 16; /* row 255 carries the CLUTs, not texels */
-        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(g_srSector2k),
-                               {.pos = {{.x = (int16_t)s_uiPageX, .y = (int16_t)(s_uiPageY + sec * 16)}},
-                                .size = {{.w = 64, .h = (int16_t)rows}}});
-        if (sec == 15) {
-            const uint8_t *cl = g_srSector2k + 15 * 128;
-            const unsigned sl[2] = {slot0, slot1};
-            for (unsigned k = 0; k < 2; k++)
-                sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(cl + 32 * k),
-                                       {.pos = {{.x = (int16_t)((sl[k] % kClutsPerRow) * 16u),
-                                                 .y = (int16_t)(kClutBaseY + sl[k] / kClutsPerRow)}},
-                                        .size = {{.w = 16, .h = 1}}});
-        }
+    s_uiBgSlot = cldm ? 116 : 117;
+    /* in one read, through 4 KiB of the heap: a read of one sector costs 8 vblanks, one of 16 costs 14 (REG-173) */
+    void *const ring = malloc(2 * 2048);
+    bool ok = ring && sr_cdStream(first, 16, ring, 2, uiBgSink, nullptr);
+    free(ring);
+    if (!ring) {
+        ok = true;
+        for (unsigned sec = 0; ok && sec < 16; sec++)
+            ok = sr_cdReadBlocking(first + sec, 1, g_srSector2k) && uiBgSink(nullptr, g_srSector2k, sec, 1);
     }
+    if (!ok) return false;
     SR_DBG(sr_dbgVramMark((int)s_uiPageX, (int)s_uiPageY, 64, 256));
     s_uiBgCur = idx;
     return true;

@@ -328,6 +328,14 @@ def music_map(streams):
     return ("\n".join(out) + "\n").encode()
 
 
+def load_order(key: str) -> tuple:
+    """The members as they lie on the disc: what every scene reads, the sprites, the pictures, the talks; the parts of one
+    thing together. In the order of the hashes the drive jumped 6,000 to 20,000 sectors before every file (REG-173)."""
+    kind = key.split("/")[1] if key.startswith("cutscene/") and key.count("/") > 1 else key.split("/")[0]
+    small = {"cutscene": 0, "music": 0, "cssp": 1, "pldm": 2, "bg": 3, "sound": 4}.get(kind, 5)
+    return (small, key.endswith(".btk"), key.rsplit("/", 1)[0], not key.endswith("frames.bin"), not key.endswith("palettes.bin"), key)
+
+
 def main():
     a = sys.argv[1:]
     if len(a) < 4 or a[1] != "--dir":
@@ -368,16 +376,16 @@ def main():
             raise SystemExit(f"pack_vfs: hash collision {key} / {seen[h]}")
         seen[h] = key
         toc.append((h, key, p))
-    toc.sort()
     head = 12 + 12 * len(toc)
     pos = (head + 2047) // 2048
     body = bytearray()
     entries = []
-    for h, key, p in toc:
+    for h, key, p in sorted(toc, key=lambda t: load_order(t[1])):
         data = p if isinstance(p, bytes) else convert(key, p.read_bytes())
         entries.append((h, pos + len(body) // 2048, len(data)))
         body += data
         body += b"\0" * ((-len(body)) % 2048)
+    entries.sort()      # the table stays sorted by hash
     hdr = bytearray(b"SRVF" + struct.pack("<II", len(toc), 0))
     for h, sec, sz in entries:
         hdr += struct.pack("<III", h, sec, sz)

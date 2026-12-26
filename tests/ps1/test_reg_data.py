@@ -674,6 +674,22 @@ class Contents(unittest.TestCase):
                          "the +8 dB of the noise channel is gone")
 
 
+class SceneFiles(unittest.TestCase):
+    @reg(173, "the parts of one cutscene sprite lie all over the pack: the drive jumps before every one")
+    def test_REG_173_parts_together(self):
+        b = release("iso/CS.PAK").read_bytes()
+        n = struct.unpack_from("<I", b, 4)[0]
+        at = {h: (sec, size) for h, sec, size in (struct.unpack_from("<III", b, 12 + 12 * i) for i in range(n))}
+        self.assertEqual(list(at), sorted(at), "the console looks a file up by halving: the table must be sorted")
+        names = [x for x in text("build/dreamcast/cutscene/sprites.txt").split("\n") if x and x[0] != "#"]
+        self.assertGreater(len(names), 10)
+        for name in names:
+            parts = [at[h] for h in (pack_menus.fnv1a_lower(f"cssp/{name}/{x}") for x in ("frames.bin", "palettes.bin", "atlas0.pt4", "atlas0.pt8")) if h in at]
+            self.assertGreaterEqual(len(parts), 2, name)
+            for (a, size), (c, _s) in zip(parts, parts[1:]):
+                self.assertEqual(c, a + (size + 2047) // 2048, f"{name}: a jump inside the sprite")
+
+
 class MenuFiles(unittest.TestCase):
     def files(self):
         b = release("iso/MNDATA.PAK").read_bytes()

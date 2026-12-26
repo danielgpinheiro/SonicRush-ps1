@@ -36,7 +36,7 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | Build, disc and test tools | 8 | 7 | 1 | 0 | 0 |
 | **All** | **166** | 137 | 22 | 6 | 1 |
 
-How they are covered: 158 by a proven test (the open speed entries too: their tests hold the measured speed), 4 by an unproven one,
+How they are covered: 159 by a proven test (the open speed entries too: their tests hold the measured speed), 4 by an unproven one,
 2 only by hand (`docs/ps1/regression-manual.md`), 2 not at all (the reason is in the entry).
 
 ## Entries
@@ -247,6 +247,7 @@ How they are covered: 158 by a proven test (the open speed entries too: their te
 | REG-163 | Character select and zone map at 47 to 58 pictures a second (Blaze, Extra) | Every sprite was looked at for each of 32 lists; the figure's loops kept their counters in memory | `mn_core.c` `mn_sorted`, `ps1/render/pm1.cpp` `pm1MenuDrawOrtho`: 60. With REG-165 also: the navigator's face is unpacked in three steps (`mn_navi.c`) and sent when the GPU is idle (`uploadLateBg`) | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L4: `test_REG_163_speed`; proven |
 | REG-164 | Battle Play's character select at about 42 pictures a second (30 before 2026-12-25) | Two figures of 2,700 points each | — (P19: lighter figures for this screen) | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | open | high | L4: `test_REG_164_two_figures` (known failure) |
 | REG-171 | The Special Stages fall under 60 pictures a second while they are played (59.0–59.9 on average, 50–58 in the worst second, 5–80 late pictures in 80 s) | Pictures of up to 384 lines where 263 fit; the steps of the game rise to 136 lines. Not seen before: the speed sweep and REG-014's test never pressed Start, so they measured the page of the controls | — (P19) | P19 (2026-12-26), after seven stages showed the same numbers to the digit | DS | open | high | L4: `test_REG_171_special_stages_played` (known failure) |
+| REG-173 | Loads wait for the drive's arm: an act 776 vblanks for the disc where 353 would read it, 25 to 48 before each small file of a cutscene | The title card's picture was read in 16 reads (8 vblanks each); its file, the overlays and the scenes lay behind the 190,000 sectors of music; CS.PAK was in the order of its hashes | One read for the picture, through 4 KiB (`ps1_spr.cpp` `uiBgLoad`); what every start reads first, the scenes' files together, the music last (`mkdisc.sh`); the parts of one thing together (`pack_vfs.py` `load_order`). Leaf Storm 1: 776 to 509 | P19 (2026-12-26), a list of all reads | DS | fixed | high | L1, L2, L4: `test_REG_173_music_last`, `test_REG_173_parts_together`, `test_REG_173_card_picture`; proven |
 
 ### Build, disc and test tools
 

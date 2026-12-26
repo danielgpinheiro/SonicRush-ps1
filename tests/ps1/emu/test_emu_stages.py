@@ -264,6 +264,11 @@ class Stages(Case):
         for s, r in self.each(ACTS, act):
             emu.baseline(self, name(*s), {"block_misses": r.word("g_srBlockMisses")}, {"block_misses": ("+", 12)})
 
+    @reg(173, "the title card's picture is read sector by sector")
+    def test_REG_173_card_picture(self):
+        r = self.ran(act(0, 0, 0))
+        self.assertLessEqual(r.word("g_srCdReads"), 36, "reads until the act runs (31 with one read for the picture, 46 with 16)")
+
     @reg(91, "an act or a boss loads more slowly than the baseline")
     def test_REG_091_load_times(self):
         for s, r in self.each(ACTS, act):

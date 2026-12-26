@@ -576,6 +576,28 @@ XML
 # a folder without a date gets the clock of the build (REG-131)
 sed -i '' "s/<dir name=\"DATA\">/<dir name=\"DATA\" date=\"$DATE\">/" "$OUT/disc.xml"
 
+# The order of the files is their place on the disc, and a seek across the music (190,000 sectors) costs 40 vblanks: what
+# every start reads comes first, what the cutscenes read is together, the music (type "mixed", played but never loaded) last (REG-173)
+python3 - "$OUT/disc.xml" <<'PY'
+import re, sys
+p = sys.argv[1]
+xml = open(p).read()
+m = re.search(r'(<dir name="DATA"[^>]*>\n?)(.*?)(</dir>)', xml, re.S)
+if m:
+    lines = [x for x in m[2].split("\n") if x.strip()]
+    first = ("VERSION.TXT", "LOADICON.BIN", "SRDEBUG.TXT", "UIBG.BIN")
+    scenes = ("CUTSCENE.OVL", "SYS_A", "CS3D.BIN", "CS.PAK")    # (CS.PAK is 60 MB: what a scene reads is at its start)
+
+    def rank(x):
+        name = re.search('name="([^"]+)"', x)[1]
+        if name in first:
+            return 0
+        if 'type="mixed"' in x:
+            return 9
+        return next((2 + i for i, f in enumerate(scenes) if name.startswith(f)), 1)
+    open(p, "w").write(xml[:m.start(2)] + "\n".join(sorted(lines, key=rank)) + "\n" + xml[m.start(3):])
+PY
+
 MK=../mkpsxiso-2.30-Darwin/bin/mkpsxiso
 "$MK" -y "$OUT/disc.xml" >"$OUT/mkpsxiso.log" 2>&1 || {
     echo "mkdisc.sh: mkpsxiso failed:" >&2; cat "$OUT/mkpsxiso.log" >&2; exit 1; }

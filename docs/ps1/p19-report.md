@@ -158,7 +158,8 @@ Other scenes:
 | `e01cf7a3` | fix: zonefx.c builds with the host compiler again and the debug program keeps its 1 KiB margin (REG-010): no O2 for one function |
 | `97ed479e` | perf: routines that run in turn sit next to each other (ps1/hot.ld), so they stop throwing each other out of the instruction cache |
 | `6b075f4a` | perf: the sound driver finds the tracks that play from their channels and advances a voice by a kept step (same registers, 1.28 million frames compared) |
-| next commit | the menus' figures: a point straight into the GTE. Menus 57.5 -> 58.4 fps, late pictures 220 -> 149, 216.6 -> 209.2 lines; 152 pictures compared, equal but for the build number |
+| `f1ac759a` | the menus' figures: a point straight into the GTE. Menus 57.5 -> 58.4 fps, late pictures 220 -> 149, 216.6 -> 209.2 lines; 152 pictures compared, equal but for the build number |
+| next commit | loads: the title card's picture in one read, the music last on the disc, the cutscene files in reading order (REG-173). Leaf Storm 1 waits 776 -> 509 vblanks for the disc, Mirage Road 1 841 -> 587; an act starts 4 s earlier; peak memory + 4 KiB |
 
 `df51ad64` was committed with the fast suite failing (REG-010; the camera and vs host suites did not compile). `e01cf7a3`
 fixes it: do not stop at `df51ad64` when bisecting.

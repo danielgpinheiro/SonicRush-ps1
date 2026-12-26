@@ -303,6 +303,12 @@ class Disc(unittest.TestCase):
             self.assertGreaterEqual(kinds[ext], least, f"only {kinds[ext]} {ext} files")
         self.assertNotIn("SRDEBUG.TXT", self.names)
 
+    @reg(173, "a load crosses the music on the disc, 40 vblanks each way")
+    def test_REG_173_music_last(self):
+        data = {f[0].split("/")[-1]: f[2] for f in self.files if not f[1] and "DATA/" in f[0]}
+        music = min(lba for n, lba in data.items() if n.endswith(".XA"))
+        self.assertEqual([n for n, lba in data.items() if lba > music and not n.endswith(".XA")], [], "read by loads, behind the music")
+
     @reg(131, "two builds of one source give different discs")
     def test_REG_131_file_dates(self):
         self.assertEqual({f[4] for f in self.files if not f[1]}, {bytes([126, 11, 30, 0, 0, 0, 36])})
