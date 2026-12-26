@@ -243,6 +243,7 @@ void obj_player_install_hooks(void) {
     H.gimmick_reset = hook_gimmick_reset;
     g_dcp_col.obj_ctx = NULL;
     g_dcp_col.obj_probe = hook_obj_probe;
+    g_dcp_col.obj_reach = colmap_reach;
 }
 
 /* Player_InitState (collision box part) for a newly registered player */

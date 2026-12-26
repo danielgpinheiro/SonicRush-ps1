@@ -135,6 +135,8 @@ void obj_handle_collider(DcPlayer *h, void *owner, int kind, ObjBox *b, int has_
 
 /* ----------------------------------------------------- obj_colmap.c */
 void colmap_register(ObjColMap *e);                                     /* ObjCollisionMap_Register */
+int colmap_reach(s32 x0, s32 x1, s32 y);                                /* 0: no solid object in reach of a probe from x0 to x1 */
+void colmap_still(int on);                                              /* 1: no object moves until 0 (or the next commit) */
 void colmap_commit(void);                                               /* ObjCollisionMap_CommitFrame */
 void colmap_reset(void);
 s32 colmap_probe_for_obj(DcPlayer *a, s32 x, s32 y, u32 flags, u32 dir, u8 *angle, u8 *attr); /* ObjCollisionMap_ProbeForObj */

@@ -1398,6 +1398,7 @@ void objects_frame_begin(void) {
         if (!g_obj.no_grind_check)
             Player_CheckStartGrind(p);
     }
+    colmap_still(1);
 }
 
 /* everything that runs after the player task */
@@ -1407,6 +1408,7 @@ void objects_update(DcPlayer *p) {
     (void)p;
     if (!g_obj.hdr)
         return;
+    colmap_still(0);
     for (i = 0; i < g_obj.n_players; i++) {
         DcPlayer *pl = g_obj.players[i].p;
         obj_player_collide(&g_obj.players[i]); /* Player_Collide (player task, id 0x100) */

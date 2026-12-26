@@ -13,10 +13,46 @@ static ObjColMap *s_cur[OBJ_COLMAP_MAX];  /* data_022c4e64 */
 static u8 s_next_n;                       /* data_022c4de0 */
 static u8 s_cur_n;                        /* data_022c4ddc */
 
+/* While the players' own steps run (objects_frame_begin .. objects_update) no object moves: the probes then look at the
+ * few objects near this place only, not at every solid object in the stage's view */
+#define NEAR_PX 48
+static u8 s_still, s_near_n;              /* s_near_n: 0xff = not made yet */
+static u8 s_near[OBJ_COLMAP_MAX];
+static s32 s_near_x, s_near_y;
+void colmap_still(int on) {
+    s_still = on != 0;
+    s_near_n = 0xff;
+}
+static void near_make(s32 x, s32 y) {
+    int i, n = 0;
+    s_near_x = x;
+    s_near_y = y;
+    for (i = 0; i < s_cur_n; i++) {
+        const ObjColMap *e = s_cur[i];
+        s32 w8, h8, dx, dy;
+        if (e == NULL || e->obj == NULL)
+            continue;
+        w8 = e->w * 8;
+        h8 = e->h * 8;
+        dx = x - (e->obj->h.x >> 8);
+        dy = y - (e->obj->h.y >> 8);
+        /* the map begins at ox or, mirrored, at -(ox + w8); one that turns with its object is always looked at */
+        if (!(e->flags & 1)) {
+            const s32 l = (e->obj->h.disp_flags & 1) ? -(e->ox + w8) : e->ox, t = (e->obj->h.disp_flags & 2) ? -(e->oy + h8) : e->oy;
+            const s32 m = 0x18 + NEAR_PX;
+            if (dx < l - m || dx > l + w8 + m || dy < t - m || dy > t + h8 + m)
+                continue;
+        }
+        s_near[n++] = (u8)i;
+    }
+    s_near_n = (u8)n;
+}
+
 void colmap_reset(void) {
     memset(s_next, 0, sizeof(s_next));
     memset(s_cur, 0, sizeof(s_cur));
     s_next_n = s_cur_n = 0;
+    colmap_still(0);
 }
 
 void colmap_register(ObjColMap *e) {
@@ -41,6 +77,7 @@ void colmap_commit(void) {
         s_next[i] = NULL;
     s_cur_n = n;
     s_next_n = 0;
+    colmap_still(0);
 }
 
 void colmap_forget(ObjColMap *e) {
@@ -255,13 +292,41 @@ static void rotate_into(const Obj *o, s32 *x, s32 *y) {
 }
 
 /* ObjCollisionMap_ProbeForObj: probe for actor a (the player) */
+int colmap_reach(s32 x0, s32 x1, s32 y) {
+    int k, n = s_cur_n;
+    if (n == 0)
+        return 0;
+    if (s_still) {
+        if (s_near_n == 0xff || (u32)(x0 - s_near_x + NEAR_PX) > 2 * NEAR_PX || (u32)(x1 - s_near_x + NEAR_PX) > 2 * NEAR_PX ||
+            (u32)(y - s_near_y + NEAR_PX) > 2 * NEAR_PX)
+            near_make((x0 + x1) >> 1, y);
+        n = s_near_n;
+        if (x1 - x0 >= NEAR_PX)
+            return 1;
+    }
+    for (k = 0; k < n; k++) {
+        const ObjColMap *e = s_cur[s_still ? s_near[k] : k];
+        s32 dx, dy, l, t;
+        if (e == NULL || e->obj == NULL)
+            continue;
+        if (e->flags & 1)
+            return 1;
+        l = (e->obj->h.disp_flags & 1) ? (s16)-(e->ox + e->w * 8) : e->ox;
+        t = (e->obj->h.disp_flags & 2) ? (s16)-(e->oy + e->h * 8) : e->oy;
+        dx = (e->obj->h.x >> 8) + l;
+        dy = (e->obj->h.y >> 8) + t;
+        if (x1 >= dx - 0x18 && x0 <= dx + e->w * 8 + 0x18 && y >= dy - 0x18 && y <= dy + e->h * 8 + 0x18)
+            return 1;
+    }
+    return 0;
+}
+
 s32 colmap_probe_for_obj(DcPlayer *a, s32 x, s32 y, u32 p3, u32 dir, u8 *out, u8 *p6) {
     const ObjColMap *e;
     ObjColMap *em;
     u32 f;
     s32 nf = 0, best = 0x18, d, sx = x, sy = y;
-    s16 ox = 0, oy = 0;
-    u8 i;
+    u8 i, k, n;
     dcp_bool flag = DCP_FALSE;
     if (s_cur_n == 0)
         return best;
@@ -274,19 +339,35 @@ s32 colmap_probe_for_obj(DcPlayer *a, s32 x, s32 y, u32 p3, u32 dir, u8 *out, u8
     case 2: if (dir == 3 && (f == 0 || a->move_y < 0)) flag = DCP_TRUE; break;
     case 3: if (dir == 0 && (f == 0 || a->move_x > 0)) flag = DCP_TRUE; break;
     }
-    for (i = 0; i < s_cur_n; i++) {
+    n = s_cur_n;
+    if (s_still) {
+        if (s_near_n == 0xff || (u32)(sx - s_near_x + NEAR_PX) > 2 * NEAR_PX || (u32)(sy - s_near_y + NEAR_PX) > 2 * NEAR_PX)
+            near_make(sx, sy);
+        n = s_near_n;
+    }
+    for (k = 0; k < n; k++) {
+        const Obj *o;
+        s32 w8, h8, l, t;
+        i = s_still ? s_near[k] : k;
         em = s_cur[i];
         e = em;
-        if (e == NULL || e->obj == NULL || &e->obj->h == a || e->w == 0 || e->h == 0)
+        if (e == NULL || (o = e->obj) == NULL)
             continue;
         x = sx;
         y = sy;
-        get_offset(e, &ox, &oy);
-        if ((e->flags & 1) && e->obj->h.angle != 0)
+        if ((e->flags & 1) && o->h.angle != 0)
             rotate_into(e->obj, &x, &y);
-        if (x < (e->obj->h.x >> 8) - 0x18 + ox || x > ox + ((e->obj->h.x >> 8) + e->w * 8 + 0x18))
+        /* in reach (0x18 px around the map)? First, each value read once: nearly every object is far away, and this runs
+         * for every probe of the player with every object */
+        w8 = e->w * 8;
+        l = (o->h.disp_flags & 1) ? (s16)-(e->ox + w8) : e->ox;
+        if ((u32)(x - (o->h.x >> 8) - l + 0x18) > (u32)(w8 + 0x30))
             continue;
-        if (y < (e->obj->h.y >> 8) - 0x18 + oy || y > oy + ((e->obj->h.y >> 8) + e->h * 8 + 0x18))
+        h8 = e->h * 8;
+        t = (o->h.disp_flags & 2) ? (s16)-(e->oy + h8) : e->oy;
+        if ((u32)(y - (o->h.y >> 8) - t + 0x18) > (u32)(h8 + 0x30))
+            continue;
+        if (&o->h == a || w8 == 0 || h8 == 0)
             continue;
         d = probe_entry_long(e, x, y, p3, (u8)dir, out, p6);
         if (best <= d)

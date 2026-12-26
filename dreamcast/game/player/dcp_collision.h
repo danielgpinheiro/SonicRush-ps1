@@ -47,6 +47,7 @@ typedef s32 (*DcpObjProbeFn)(void *ctx, DcPlayer *p, s32 x, s32 y, u32 flags, u3
 typedef struct DcpCollision {
     const rlvl_map_t *map;   /* required: bound stage (rlvl_bind) */
     void *obj_ctx;
+    int (*obj_reach)(s32 x0, s32 x1, s32 y); /* optional: 0 = obj_probe finds nothing from (x0, y) to (x1, y) */
     DcpObjProbeFn obj_probe; /* optional (NULL = no solid objects -> 0x18) */
 } DcpCollision;
 

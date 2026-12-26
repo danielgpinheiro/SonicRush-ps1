@@ -523,9 +523,14 @@ void dcp_collide_vertical(DcPlayer *p) {
     dcp_apply_attr(p, attr);
 
     if ((p->move_flags & 0x200000) && !(p->move_flags & 0x200)) {
-        /* scan the solid objects between the two feet */
+        /* scan the solid objects between the two feet: a probe a pixel. Most often no object is near: each would give 0x18
+         * and leave its angle alone, so the first stands for all */
+        const s32 lo = dx1 > dx2 ? dx2 : dx1, hi = dx1 > dx2 ? dx1 : dx2;
+        const int none = g_dcp_col.obj_reach != NULL && !g_dcp_col.obj_reach(x + lo, x + hi, y + dy1);
         if (dx1 > dx2) {
             n = (u32)(dx1 - dx2 - 1);
+            if (none && (s32)n > 2)
+                n = 2;
             if ((s32)n > 1) {
                 for (i = 1; i < n; i = (i + 1) & 0xff) {
                     t = (s8)dcp_probe_obj(p, x + dx2 + (s32)i, y + dy1, layer, dir, &angt, NULL);
@@ -537,6 +542,8 @@ void dcp_collide_vertical(DcPlayer *p) {
             }
         } else {
             n = (u32)(dx2 - dx1 - 1);
+            if (none && (s32)n > 2)
+                n = 2;
             if ((s32)n > 1) {
                 for (i = 1; i < n; i = (i + 1) & 0xff) {
                     t = (s8)dcp_probe_obj(p, x + dx1 + (s32)i, y + dy1, layer, dir, &angt, NULL);
