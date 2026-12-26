@@ -28,6 +28,7 @@
 #include <string.h>
 
 #define FRAME_SAMPLES_X2 341 /* 170.5 output samples per frame */
+#define FRAME_SAMPLES (FRAME_SAMPLES_X2 / 2) /* a frame has this many or one more */
 #define AMPL_MIN (-92544)
 
 static const SndBank *s_bank;       /* the bank of the player being stepped (instrument / wave lookup) */
@@ -109,7 +110,7 @@ typedef struct {
 typedef struct {
     int active; int type; int wave; int duty;
     uint64_t pos; int vol, shift, pan, timer;
-    uint64_t step; int stepTimer; /* step = 512 * 2^32 / stepTimer */
+    uint64_t step, stepFrame; int stepTimer; /* step = 512 * 2^32 / stepTimer; stepFrame = FRAME_SAMPLES steps */
     const SndBank *bank;
 } HwChan;
 static ExChan ch[SND_CH_NUM]; static HwChan hw[SND_CH_NUM];
@@ -500,13 +501,11 @@ static void seq_main(void) {
         s_bank = s_bank_main;
         p->tempoCounter += (p->tempo * p->tempoRatio) >> 8;
     }
-    for (int k = 0; k < SND_PLAYER_NUM; k++) {
-        Player *p = &players[k];
-        if (!p->active) continue;
-        for (int i = 0; i < p->nTrk; i++) {
-            Track *t = player_track(p, i);
-            if (t && t->chanHead >= 0) track_update_channels(t); /* (it writes nothing but the track's channels) */
-        }
+    /* the tracks that hold a channel, found from the channels: each once, at the head of its list. (Their order does not
+     * matter: track_update_channels writes nothing but the track's own channels.) */
+    for (int c = 0; c < SND_CH_NUM; c++) {
+        Track *t = ch[c].track;
+        if (t && t->chanHead == c && t->player->active) track_update_channels(t);
     }
 }
 
@@ -596,21 +595,21 @@ static void hw_advance(void) {
         HwChan *h = &hw[i];
         if (h->active != 1) continue;
         const SrbWave *w = &h->bank->waves[h->wave];
-        if (h->stepTimer != h->timer) { h->stepTimer = h->timer; h->step = ((uint64_t)512 << 32) / (uint64_t)h->timer; }
-        uint64_t step = h->step;
-        if (h->type != 0) { h->pos += step * (uint64_t)n; continue; } /* PSG / noise: endless */
-        uint64_t last = (h->pos + step * (uint64_t)(n - 1)) >> 32;
+        if (h->stepTimer != h->timer) { h->stepTimer = h->timer; h->step = ((uint64_t)512 << 32) / (uint64_t)h->timer; h->stepFrame = h->step * FRAME_SAMPLES; }
+        const uint64_t adv = n == FRAME_SAMPLES ? h->stepFrame : h->stepFrame + h->step; /* n steps */
+        if (h->type != 0) { h->pos += adv; continue; } /* PSG / noise: endless */
+        uint64_t last = (h->pos + adv - h->step) >> 32;
         if (last >= w->samples) {
             if (w->loop && w->samples > w->loop_start) {
                 uint64_t ll = w->samples - w->loop_start, ip;
-                h->pos += step * (uint64_t)n;
+                h->pos += adv;
                 ip = h->pos >> 32;
                 if (ip >= w->samples) { ip = w->loop_start + (ip - w->loop_start) % ll; h->pos = (ip << 32) | (h->pos & 0xFFFFFFFFu); }
             } else {
                 h->active = 0;
             }
         } else {
-            h->pos += step * (uint64_t)n;
+            h->pos += adv;
         }
     }
 }
