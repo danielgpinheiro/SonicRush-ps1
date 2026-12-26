@@ -691,6 +691,30 @@ class SceneFiles(unittest.TestCase):
 
 
 class MenuFiles(unittest.TestCase):
+    def joint_sizes(self, m, k):
+        """{joint matrix: size of the box round its points that are drawn}, and the triangles, of model k of MN3D.PAK"""
+        h = struct.unpack_from(pack_player.MODEL_FMT, m["MDLH"], k * 64)
+        at, faces = {}, 0
+        for i in range(h[14], h[14] + h[7]):
+            pi, fv, _nv, ff, nf, _mat, _vis, _d, flags, _p = struct.unpack_from(pack_player.LIMB_FMT, m["MLIM"], i * 16)
+            for f in range(h[16] + ff, h[16] + ff + nf):
+                kind, *c = struct.unpack_from("<B3x4B", m["MFAC"], f * 8)
+                faces += kind - 2
+                for v in c[:kind]:
+                    x, y, z, own = struct.unpack_from("<3hB", m["MVTX"], (h[15] + fv + v) * 12)
+                    at.setdefault(own if flags & 1 else pi, []).append((x, y, z))
+        return {j: math.dist(*[[f(p[a] for p in ps) for a in range(3)] for f in (min, max)]) for j, ps in at.items()}, faces
+
+    @reg(164, "the light figures of Battle Play's character select lose an arm, a hand or a foot")
+    def test_REG_164_light_figures(self):
+        m = pack("MN3D")
+        for k, who in enumerate(("Sonic", "Blaze")):
+            (full, n), (light, few) = self.joint_sizes(m, k), self.joint_sizes(m, k + 2)
+            seen = max(full.values()) / 7       # smaller: the strips at the shoulders, some pixels of a figure 50 pixels tall
+            small = {j: round(light.get(j, 0) / s, 2) for j, s in full.items() if s > seen and light.get(j, 0) < .5 * s}
+            self.assertFalse(small, f"{who}: the part of these joints is gone or much smaller (joint: share of its size)")
+            self.assertLess(few, .6 * n, f"{who}: triangles of the light figure")
+
     def files(self):
         b = release("iso/MNDATA.PAK").read_bytes()
         n = struct.unpack_from("<4sHHII", b)[2]

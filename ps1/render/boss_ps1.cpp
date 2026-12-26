@@ -1499,45 +1499,42 @@ void boss_Model_Init(BossModel *s, u32 a) {
     s->blendSpeed = 0x1000;
 }
 
+/* A model's matrices: a block of the arena, whose own size is in the word before it. A small model may get a large block, so
+ * the size of the model that gives it back is not the block's (REG-175). */
+static inline u32 palRoom(const dcm_mtx_t *p) { return reinterpret_cast<const u32 *>(p)[-1]; }
+static void palGive(dcm_mtx_t *p) {
+    if (p && s_w && s_w->palFreeN < 48u) s_w->palFree[s_w->palFreeN++] = {p, (uint16_t)palRoom(p)};
+}
+static dcm_mtx_t *palTake(u32 np) {
+    uint32_t best = 48u;
+    for (uint32_t i = 0; s_w && i < s_w->palFreeN; i++)
+        if (s_w->palFree[i].cap >= np && (best == 48u || s_w->palFree[i].cap < s_w->palFree[best].cap)) best = i;
+    if (best < 48u) {
+        dcm_mtx_t *p = s_w->palFree[best].ptr;
+        s_w->palFree[best] = s_w->palFree[--s_w->palFreeN];
+        memset(p, 0, np * sizeof(dcm_mtx_t));
+        return p;
+    }
+    u32 *m = static_cast<u32 *>(sr::bossPs1ArenaAlloc(4u + np * (u32)sizeof(dcm_mtx_t)));
+    if (!m) return nullptr;
+    m[0] = np;
+    return reinterpret_cast<dcm_mtx_t *>(m + 1);
+}
+
 void boss_Model_SetResource(BossModel *s, const BossModelRes *res) {
-    const BossModelRes *prev = s->res;
-    const u32 prevNp = (prev && prev->loaded && prev->mdl.hdr && prev->mdl.hdr->num_palette)
-                           ? prev->mdl.hdr->num_palette : 0u;
     s->res = res;
     if (res != NULL && res->loaded && res->mdl.hdr != NULL) {
         const u32 np = res->mdl.hdr->num_palette ? res->mdl.hdr->num_palette : 1u;
-        if (s->palette && prevNp > 0 && prevNp < np) {
-            /* Switching to a model with MORE palette slots (e.g. Boss 7 blz_spin -> blz): recycle old buffer! */
-            if (s_w && s_w->palFreeN < 48u) {
-                s_w->palFree[s_w->palFreeN].ptr = s->palette;
-                s_w->palFree[s_w->palFreeN].cap = (uint16_t)prevNp;
-                s_w->palFreeN++;
-            }
+        if (s->palette && palRoom(s->palette) < np) { /* a model with more of them (Boss 7: blz_spin -> blz) */
+            palGive(s->palette);
             s->palette = NULL;
         }
-        if (!s->palette) {
-            if (s_w) {
-                for (uint32_t i = 0; i < s_w->palFreeN; i++) {
-                    if (s_w->palFree[i].cap >= np) {
-                        s->palette = s_w->palFree[i].ptr;
-                        s_w->palFree[i] = s_w->palFree[--s_w->palFreeN];
-                        memset(s->palette, 0, np * sizeof(dcm_mtx_t));
-                        return;
-                    }
-                }
-            }
-            s->palette = static_cast<dcm_mtx_t *>(sr::bossPs1ArenaAlloc(np * (u32)sizeof(dcm_mtx_t)));
-        }
+        if (!s->palette) s->palette = palTake(np);
     }
 }
 
 void boss_model_release(BossModel *m) {
-    if (m->palette && m->res && m->res->loaded && m->res->mdl.hdr && s_w && s_w->palFreeN < 48u) {
-        const u32 np = m->res->mdl.hdr->num_palette ? m->res->mdl.hdr->num_palette : 1u;
-        s_w->palFree[s_w->palFreeN].ptr = m->palette;
-        s_w->palFree[s_w->palFreeN].cap = (uint16_t)np;
-        s_w->palFreeN++;
-    }
+    palGive(m->palette);
     m->palette = NULL;
     m->res = NULL;
     m->posed = 0;

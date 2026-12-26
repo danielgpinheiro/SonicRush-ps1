@@ -20,7 +20,7 @@ only waits over 60, so it began to count restarts as play. It now leaves out wai
 | Bosses p99 <= 470 lines | not met: 490 to 574; only `extra` (445) |
 | Battle Play 30 pictures in every second | not met: 27.1 to 30.0; only `pads52` and `pads71` hold every second |
 | Special Stages 60 fps | nearly: stages 2, 3 and 4 hold 60.0; the others 59.4 to 59.8, worst seconds 49 to 57 (REG-171) |
-| Menus 60 fps | nearly: 59.1; Battle Play's character select stays at 44 (REG-164) |
+| Menus 60 fps | nearly: 59.1; Battle Play's character select 44, then 60 with lighter figures (2026-12-26, after this phase: REG-164) |
 | 3D cutscenes 30 fps | met on average: 31.6 to 38.2; `transform` has seconds of 27.5 |
 | GPU rest at most 1 line, no dropped primitives | met in every row |
 | Shorter loads | met: Leaf Storm 1 waits 776 -> 509 vertical blanks for the disc, Mirage Road 1 841 -> 587; an act starts about 4 s earlier |
@@ -188,8 +188,9 @@ Under 205 KiB: 24 of the 28 acts and every race. The memory in use does not grow
 
 ## Checks
 
+- After the phase the user agreed to change the seven tests below and to store new numbers: see "After the phase".
 - Full suite on `48281847`: 249 passed, 7 failed, 2 known failures (REG-164, REG-171), 0 NOT RUN. No test and no baseline was
-  changed; they need the user's decision. The cause of all seven: loads are about 4 s shorter, and the tests press buttons or look at
+  changed in the phase. The cause of all seven: loads are about 4 s shorter, and the tests press buttons or look at
   pictures at fixed times counted from power-on.
   - REG-046, REG-054 (`z23/blz`), REG-161, REG-166: what they look for is right but comes before they look. Seen in pictures:
     the infinite boost flashes until about frame 1860, the test looks from 1900; the navigator's face is drawn from frame 2120 to 2360, the test looks from 2500; the pause menu is right, the button that hides
@@ -218,4 +219,15 @@ Under 205 KiB: 24 of the 28 acts and every race. The memory in use does not grow
 
 - Battle Play and the bosses' slowest pictures: two simulations or two game steps in each picture (130 to 225 lines), then
   drawing. More speed there means less to draw, which changes the picture.
-- Battle Play's character select: lighter figures (5,400 points now).
+
+## After the phase (2026-12-26, the user's yes to three questions)
+
+- **Tests count from the start of the act.** `emu.act_start` finds the frame where an act or a boss starts, in a short run; the
+  buttons, the length of the run and the pictures looked at count from there, and the runs start with nine lives (`lives=9`, debug disc
+  only), so the route does not end in the menus. REG-046 looks from the item, REG-054 from the fight, REG-166 for the panel
+  itself; REG-161 holds L2 + R2 for long enough. New numbers stored for REG-014, REG-091, REG-119 (reason in `baseline.json`): nearly all
+  are stricter than before. Worse: 3 to 4 KiB of memory in some acts and bosses, and the pictures of `z41/blz`,
+  `z52/blz`, `z61/son` (a restart more in the same time).
+- **Battle Play's character select: 44 -> 60 pictures a second**, 353 -> 253 lines, with light figures of about 40 % of the
+  triangles there only (REG-164). MN3D.PAK 313 -> 293 KB: the four heads of each figure share their points.
+- The longer runs found a slow leak in zone 7's boss, fixed (REG-175).

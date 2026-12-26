@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "ps1"))
 import pack_player as pp  # noqa: E402
+from rushconv.light import lighten
 
 
 def fnv1a_lower(s: str) -> int:
@@ -433,6 +434,19 @@ def vtx12n(data: bytes) -> bytes:
     return bytes(out)
 
 
+def place(pool: list[bytes], block: list[bytes]) -> int:
+    """where `block` is in `pool`; it is added when it is not there yet (the heads with other eyes are the same points)"""
+    n = len(block)
+    for i in range(len(pool) - n + 1):
+        if pool[i] == block[0] and pool[i:i + n] == block:
+            return i
+    pool.extend(block)
+    return len(pool) - n
+
+
+LIGHT = {"son": .48, "blz": .44}     # how many of the triangles drawn the light figures keep
+
+
 def build_mn3d(out_path: Path) -> None:
     mp = ROOT / "build/ps1/packs/MODELS.PAK"
     M = pp.read_pak(mp)
@@ -445,7 +459,8 @@ def build_mn3d(out_path: Path) -> None:
     cmap: dict[bytes, int] = {}
     headers, joints, palettes, materials, texes, limbs, vertices, faces = ([] for _ in range(8))
 
-    # Model 0 = Sonic, Model 1 = Blaze
+    # Model 0 = Sonic, 1 = Blaze, 2 and 3 = the light ones for two figures at a time (REG-164)
+    light = []
     for name in ("son", "blz"):
         k = by_name[name]
         h = list(struct.unpack_from(pp.MODEL_FMT, mh, k * 64))
@@ -476,6 +491,7 @@ def build_mn3d(out_path: Path) -> None:
         # Recompute packed UVs for the new atlas placement and coalesce limbs like pack_player.py
         groups: dict[tuple, list[tuple[int, list[bytes], list[bytes]]]] = {}
         group_order: list[tuple] = []
+        whole = []
         for lb in raw_limbs:
             l_pi, l_fv, l_nv, l_ff, l_nf, l_mat, l_vis, l_visdef, l_fl, l_pad = struct.unpack_from(pp.LIMB_FMT, lb, 0)
             if l_nv == 0 or l_nf == 0:
@@ -496,6 +512,8 @@ def build_mn3d(out_path: Path) -> None:
                   for vi in range(l_fv, min(l_fv + l_nv, nvtx))]
             fs = [raw_faces[fi] for fi in range(l_ff, min(l_ff + l_nf, nface))]
             mixed = (l_fl & 1) != 0
+            whole.append(((l_mat, l_vis, l_visdef, l_pad), l_pi, mixed, [bytes(v) for v in raw_verts[l_fv:l_fv + l_nv]],
+                          [tuple(f[4:4 + f[0]]) for f in fs]))
             key = (l_mat, l_vis, l_visdef, l_fl, -1 if mixed else l_pi, l_pad)
             if key not in groups:
                 groups[key] = []
@@ -518,10 +536,8 @@ def build_mn3d(out_path: Path) -> None:
                                                   remap[a], remap[b], remap[c],
                                                   remap[d] if kind == 4 else 0))
                 b_faces = remapped_f
-            new_fv = len(m_verts)
-            new_ff = len(m_faces)
-            m_verts.extend(b_verts)
-            m_faces.extend(b_faces)
+            new_fv = place(m_verts, b_verts)
+            new_ff = place(m_faces, b_faces)
             m_limbs.append(struct.pack(pp.LIMB_FMT, b_pi, new_fv, len(b_verts), new_ff, len(b_faces),
                                        b_mat, b_vis, b_visdef, b_fl, b_pad))
 
@@ -560,6 +576,19 @@ def build_mn3d(out_path: Path) -> None:
         h[7], h[8], h[9] = len(m_limbs), len(m_verts), len(m_faces)
         h[10:17] = firsts
         headers.append(struct.pack(pp.MODEL_FMT, *h))
+
+        m_limbs, m_verts, m_faces = [], [], []
+        for (l_mat, l_vis, l_visdef, l_pad), pi, mixed, vs, fs in lighten(joints[firsts[0]:], palettes[firsts[1]:], h[2], whole, LIGHT[name]):
+            flush_batch(pi, l_mat, l_vis, l_visdef, int(mixed), l_pad, [v[:8] + normal8(v[8:14]) + bytes(3) + v[14:16] + bytes(4) for v in vs],
+                        [struct.pack("<BBH4B", len(f), 0, 0, *f, *(0,) * (4 - len(f))) for f in fs])
+        light.append((h, m_limbs, m_verts, m_faces))
+
+    for h, m_limbs, m_verts, m_faces in light:
+        h = h[:7] + [len(m_limbs), len(m_verts), len(m_faces)] + h[10:14] + [len(limbs), len(vertices), len(faces)]
+        headers.append(struct.pack(pp.MODEL_FMT, *h))
+        limbs += m_limbs
+        vertices += m_verts
+        faces += m_faces
 
     mdir = ROOT / "build/dreamcast/models"
     # Set 0: son.dca (only menu indices 0, 2, 55, 57)

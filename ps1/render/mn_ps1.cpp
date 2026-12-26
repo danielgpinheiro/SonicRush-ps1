@@ -842,11 +842,14 @@ void draw3DLayer(int engine, const MnRegion *rg, int otNear, int otFar) {
     const int32_t vpY = (rg->dy - MN_NUM_MUL(rg->sy0, rg->scale)) >> 1;
     const int32_t vpW = (128 * rg->scale); /* (256 * scale) / 2 */
     const int32_t vpH = (96 * rg->scale);  /* (192 * scale) / 2 */
+    /* a figure in each player's column (Battle Play's character select): the light models, 50 pixels tall there (REG-164) */
+    bool two = false;
+    for (int i = 0; i < s_3dCount; i++) two |= s_3dInst[i].engine != engine;
     for (int i = 0; i < s_3dCount; i++) {
         const MnModelDesc &in = s_3dInst[i];
         if (in.engine != engine) continue;
         sr::Pm1MenuDesc d{};
-        d.mdl = in.mdl;
+        d.mdl = in.mdl + (two ? 2 : 0);
         d.set = in.set;
         d.jidx = in.jidx;
         d.vidx = in.vidx;

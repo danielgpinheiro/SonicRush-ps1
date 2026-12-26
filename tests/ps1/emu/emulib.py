@@ -290,6 +290,17 @@ def scenario(name, debug, frames, inputs="", watch="", card="", every=0, audio=F
     return r
 
 
+@functools.lru_cache(None)
+def act_start(debug):
+    """the frame where the act or boss of these SRDEBUG keys starts to run, from a short run without buttons. The tests count
+    their buttons, their length and their pictures from it, so that a shorter or longer load does not move them"""
+    r = scenario("start_" + re.sub(r"\W+", "_", debug), debug, 1500)
+    f, v = next(((f, v) for f, v in r.at("g_srCoreTick") if v), (0, 0))
+    if not v:
+        raise RuntimeError(f"{debug}: no act runs in the first 1,500 frames")
+    return f - v        # (a tick for each frame)
+
+
 def pcsx_redux(name, debug, frames, watch):
     """The same disc on PCSX-Redux (no window): {global: [values, every 60 frames]}, for bugs seen only there"""
     img, at = disc()

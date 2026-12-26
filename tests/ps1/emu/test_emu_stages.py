@@ -19,19 +19,23 @@ def special_route():
                         for i in range(75)))
 
 
-def route(frames):
-    s = "1200:Right:1 "
-    s += "".join(tap(f, "Cross", 12) for f in range(1300, frames, 90))
-    return s + "".join(tap(f, "Square", 100) for f in range(1330, frames, 300))
+def route(frames, start=1260):
+    """`start`: the frame where the act starts (emu.act_start)"""
+    s = f"{start - 60}:Right:1 "
+    s += "".join(tap(f, "Cross", 12) for f in range(start + 40, frames, 90))
+    return s + "".join(tap(f, "Square", 100) for f in range(start + 70, frames, 300))
 
 
 def act(z, a, c):
-    return scenario(f"act_{z}{a}{c}", f"story={z},{a},{c} card=0", 4000, route(4000))
+    keys = f"story={z},{a},{c} card=0 lives=9"       # (the route falls more often than three times in some acts)
+    t = emu.act_start(keys)
+    return scenario(f"act_{z}{a}{c}", keys, t + 2680, route(t + 2680, t))
 
 
 def boss(z, a, c):
-    n = 11000 if z == 6 else 7000
-    return scenario(f"boss_{z}{c}", f"story={z},2,{c} card=0 autopress=40", n, watch="s_bossStarted", every=20 if z < 6 else 0)
+    keys = f"story={z},2,{c} card=0 autopress=40 lives=9"
+    n = emu.act_start(keys) + (9740 if z == 6 else 5740)
+    return scenario(f"boss_{z}{c}", keys, n, watch="s_bossStarted", every=20 if z < 6 else 0)
 
 
 def name(z, a, c):
@@ -178,10 +182,12 @@ class Stages(Case):
     @reg(54, "the navigator's face is never drawn")
     def test_REG_054_navigator_in_a_fight(self):
         for z, c, back in ((7, 0, lambda r, g, b: b > 150 and r < 90), (1, 1, lambda r, g, b: r > 170 and 90 < b and g < 170)):
-            r = self.ran(scenario(f"navi_{z}{c}", f"progress=9 story={z},2,{c} card=0 autopress=40", 2900, every=20))
+            keys = f"progress=9 story={z},2,{c} card=0 autopress=40"
+            r = self.ran(scenario(f"navi_{z}{c}", keys, emu.act_start(keys) + 1640, watch="s_bossStarted", every=20))
+            fight = next(f for f, v in r.at("s_bossStarted") if v)
             # its box, under the debug numbers: the blue or pink wall, and a face (yellow, white) in front of it
             best = max((min(emu.share(p, (200, 68, 300, 118), back) * 5, emu.share(p, (200, 68, 300, 118), lambda r, g, b: r > 200 and g > 130)), f)
-                       for f, p in r.shots(2500))
+                       for f, p in r.shots(fight))
             self.assertGreater(best[0], .25, f"{name(z, 2, c)}: no face in its box")
 
     @reg(114, "boss 7 and the final boss without their talks")
@@ -247,6 +253,14 @@ class Stages(Case):
                 free = 2048 - max(p["peak"] for p in r.perf)
                 emu.baseline(self, name(*s), {"free_kib": free}, {"free_kib": ("-", 8)})
                 self.assertGreaterEqual(free, 48, "under the floor of 48 KiB")
+
+    @reg(175, "a boss's memory grows during the whole fight")
+    def test_REG_175_boss_memory(self):
+        for s, r in self.each(BOSSES, boss):
+            start = next(f for f, v in r.at("s_bossStarted") if v)
+            # what the overlays' and the packs' memory hold, once a second (a load after a lost life borrows some for a moment)
+            used = [sum(struct.unpack_from("<8I", b)[1::4]) for f, b in r.samples["g_srArena"] if f > start + 1200]
+            self.assertLess(min(used[-5:]) - min(used[:5]), 6144, "bytes more at the end than after the fight's first 20 seconds")
 
     @reg(119, "slower than the baseline")
     def test_REG_119_120_121_speed(self):

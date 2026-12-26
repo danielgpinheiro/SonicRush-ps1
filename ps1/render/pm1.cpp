@@ -1885,37 +1885,52 @@ __attribute__((section(".text.menusovl"))) void pm1MenuDrawOrtho(const Pm1MenuDe
     uint32_t lp[64][2]; /* the light in each matrix's own space, for the GTE's light matrix: +127 .. -127 of a normal give the
                          * diffuse part of the shade in IR1 */
 
+    /* the screen's scale and the light go into the view once, not into each joint's matrix */
+    int32_t mvs[12], at[3], lw[3] = {0, 0, 0};
+    for (int r = 0; r < 3; r++) {
+        mvs[r * 3 + 0] = (int32_t)(((int64_t)mv[r * 3 + 0] * kx) >> 12);
+        mvs[r * 3 + 1] = (int32_t)((-(int64_t)mv[r * 3 + 1] * ky) >> 12);
+        mvs[r * 3 + 2] = (int32_t)((-(int64_t)mv[r * 3 + 2] * kz) >> 8);
+    }
+    mvs[9] = mvs[10] = mvs[11] = 0;
+    at[0] = d.vpX + (int32_t)(((int64_t)((mv[9] >> 4) - d.l) * kx) >> 12);
+    at[1] = d.vpY + (int32_t)(((int64_t)(d.t - (mv[10] >> 4)) * ky) >> 12);
+    at[2] = (int32_t)(((int64_t)(-(mv[11] >> 4) - d.n) * kz) >> 8);
+    if (lit) { /* the scale is the same on the three axes */
+        const int32_t x = mv[0] >> 4, y = mv[1] >> 4, z = mv[2] >> 4;
+        const int32_t len = (int32_t)isqrt32((uint32_t)(x * x + y * y + z * z));
+        const int32_t k = len ? (difQ << 18) / (len * 127) : 0;
+        for (int r = 0; r < 3; r++)
+            lw[r] = -(int32_t)((((int64_t)mv[r * 3 + 0] * d.lvec[0] + (int64_t)mv[r * 3 + 1] * d.lvec[1] +
+                                 (int64_t)mv[r * 3 + 2] * d.lvec[2]) >> 12) * k >> 10);
+    }
+
     for (unsigned pi = 0; pi < np; pi++) {
         const uint8_t *pe = pal->data + (s_h.fp + pi) * 8u;
         const unsigned kind = pe[0], joint = *(const uint16_t *)(pe + 2);
         int32_t dst[12];
-        int32_t tmp[12];
         if (kind == 0 && joint < nj) {
             const int32_t *w = s_world[joint];
-            sr::mtx43Mul(tmp, w, w + 9, mv);
-            for (int k = 0; k < 12; k++) tmp[k] >>= 4;
-            for (int k = 9; k < 12; k++) tmp[k] += mv[k] >> 4;
+            sr::mtx43Mul(dst, w, w + 9, mvs);
+            for (int k = 0; k < 9; k++) dst[k] >>= 4;
+            for (int k = 0; k < 3; k++) dst[9 + k] = (dst[9 + k] >> 4) + at[k];
+            if (lit) {
+                int32_t v[3];
+                for (int r = 0; r < 3; r++) v[r] = (w[r * 3 + 0] * lw[0] + w[r * 3 + 1] * lw[1] + w[r * 3 + 2] * lw[2]) >> 12;
+                const int32_t n2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2]; /* 1 for a joint without a scale of its own */
+                if ((uint32_t)(n2 - 0xfe0000) > 0x40000u) {
+                    const int32_t n = (int32_t)isqrt32((uint32_t)n2);
+                    for (int r = 0; n && r < 3; r++) v[r] = (v[r] << 12) / n;
+                }
+                lp[pi][0] = (uint32_t)(uint16_t)v[0] | (uint32_t)v[1] << 16;
+                lp[pi][1] = (uint32_t)(uint16_t)v[2];
+            }
         } else {
-            for (int k = 0; k < 12; k++) tmp[k] = mv[k] >> 4;
+            for (int k = 0; k < 9; k++) dst[k] = mvs[k] >> 4;
+            for (int k = 0; k < 3; k++) dst[9 + k] = at[k];
+            lp[pi][0] = (uint32_t)(uint16_t)lw[0] | (uint32_t)lw[1] << 16;
+            lp[pi][1] = (uint32_t)(uint16_t)lw[2];
         }
-        if (lit) { /* the scale is the same on the three axes */
-            const int32_t len = (int32_t)isqrt32((uint32_t)(tmp[0] * tmp[0] + tmp[1] * tmp[1] + tmp[2] * tmp[2]));
-            const int32_t k = len ? (difQ << 18) / (len * 127) : 0;
-            int32_t v[3];
-            for (int r = 0; r < 3; r++)
-                v[r] = -((((tmp[r * 3 + 0] * d.lvec[0] + tmp[r * 3 + 1] * d.lvec[1] + tmp[r * 3 + 2] * d.lvec[2]) >> 8) * k) >> 10);
-            lp[pi][0] = (uint32_t)(uint16_t)v[0] | (uint32_t)v[1] << 16;
-            lp[pi][1] = (uint32_t)(uint16_t)v[2];
-        }
-        /* Fold screen X/Y (Q8) and OT depth (Q8, scaled by 1<<8 for precision before vertex >>vShift) into dst. */
-        for (int r = 0; r < 3; r++) {
-            dst[r * 3 + 0] = (int32_t)(((int64_t)tmp[r * 3 + 0] * kx) >> 12);
-            dst[r * 3 + 1] = (int32_t)((-(int64_t)tmp[r * 3 + 1] * ky) >> 12);
-            dst[r * 3 + 2] = (int32_t)((-(int64_t)tmp[r * 3 + 2] * kz) >> 8);
-        }
-        dst[9]  = d.vpX + (int32_t)(((int64_t)(tmp[9] - d.l) * kx) >> 12);
-        dst[10] = d.vpY + (int32_t)(((int64_t)(d.t - tmp[10]) * ky) >> 12);
-        dst[11] = (int32_t)(((int64_t)(-tmp[11] - d.n) * kz) >> 8);
         /* for MVMVA: x, y and the depth step come out in Q8 */
         uint32_t *g = s_gtePal[pi];
         int16_t rm[10];

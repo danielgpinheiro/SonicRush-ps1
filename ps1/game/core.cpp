@@ -292,6 +292,7 @@ extern "C" void *ps1_event_state_room(u32 bytes) {
 static bool startSpecialInternal(int stage);
 static int s_spProfAt = 1500;
 static int32_t s_dbgTalkAt = 0;     /* SRDEBUG talkat=N: the fight's talk (Zone 7, Final Zone) at stage frame N */
+static uint8_t s_dbgLives = 0;       /* SRDEBUG lives=N (1..9): a stage starts with so many lives, a test's route does not end in the menus */
 static uint16_t s_dbgProgress = 0;  /* SRDEBUG progress=N: the story progress the stage sees (the navigator speaks from 4) */
 static int s_dbgSpecial[3] = {-1, 0, 0};  /* SRDEBUG special=stage 0..6,quota,player: a Special Stage at boot */
 static int s_dbgCutscene[3] = {-1, 0, 0}; /* SRDEBUG cutscene=kind,id,character: run once before the menus */
@@ -1370,6 +1371,9 @@ static bool startStageInternal(const char *forcePak, int forceChara, int forceMo
             g_ui_game.save_lives[0] = gSaveData.unkE ? gSaveData.unkE : 3;
             g_ui_game.save_lives[1] = gSaveData.unk66 ? gSaveData.unk66 : 3;
             if (s_restartLives >= 0) g_ui_game.save_lives[s_chara ? 1 : 0] = (u8)s_restartLives;
+#if SR_DEBUG_OVERLAY
+            if (s_dbgLives) g_ui_game.save_lives[0] = g_ui_game.save_lives[1] = s_dbgLives;
+#endif
             g_ui_game.save_progress[0] = s_hasMenusDisc ? gSaveData.unkC : 0xffff;
             g_ui_game.save_progress[1] = s_hasMenusDisc ? gSaveData.unk64 : 0xffff;
 #if SR_DEBUG_OVERLAY
@@ -1613,6 +1617,7 @@ __attribute__((section(".testovl.start"), noinline)) static void readDebugTxt() 
         }
 #if SR_DEBUG_OVERLAY
         if (strncmp(c, "lang=", 5) == 0) s_menuLang = c[5] - '0';  /* 0..5: jpn eng fra deu ita spa */
+        if (strncmp(c, "lives=", 6) == 0) s_dbgLives = (uint8_t)(c[6] - '0');
         if (strncmp(c, "talkat=", 7) == 0)
             for (s_dbgTalkAt = 0, c += 7; *c >= '0' && *c <= '9'; c++) s_dbgTalkAt = s_dbgTalkAt * 10 + (*c - '0');
         if (strncmp(c, "progress=", 9) == 0) {

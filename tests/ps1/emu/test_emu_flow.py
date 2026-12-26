@@ -34,7 +34,8 @@ def YELLOW(r, g, b):
 def map_menus():
     """character select (Sonic, Blaze, Extra, Blaze), Blaze's map, its pause menu, the act select of zone 1, back to the map.
     The logo and the title go by in a known time: the pictures and the sound are looked at by frame"""
-    keys = tap(1500, "L2") + tap(1500, "R2") + tap(1850, "Start") + tap(2550, "Cross") + tap(3100, "Right") + tap(3400, "Right")
+    # (the counters go when the menus see L2 + R2: held long, for no button is read during a load)
+    keys = tap(1500, "L2", 250) + tap(1500, "R2", 250) + tap(1850, "Start") + tap(2550, "Cross") + tap(3100, "Right") + tap(3400, "Right")
     keys += tap(3700, "Left") + tap(4000, "Cross") + tap(5000, "Start") + tap(5300, "Circle") + tap(5500, "Cross") + tap(6900, "Circle")
     return scenario("map_menus", "card=0 unlock=1", 7600, keys, every=20, audio=True)
 
@@ -143,9 +144,10 @@ class Story(Case):
     def test_REG_166_extra_boss_vs(self):
         p = dict(self.extra_fight().shots())
         red = lambda r, g, b: r > 190 and g < 60 and b < 60
-        # Eggman's half of the panel, left of his portrait, and the "VS" beside it
-        self.assertGreater(share(p[2520], (84, 76, 150, 93), red), 0.8, "no VS panel")
-        self.assertGreater(share(p[2520], (146, 62, 172, 83), lambda r, g, b: r > 180 and g > 100 and b < 60), 0.15, "no VS letters")
+        letters = lambda r, g, b: r > 180 and g > 100 and b < 60
+        # Eggman's half of the panel, left of his portrait, and the "VS" beside it, in one picture before the fight's third second
+        seen = [f for f in p if f < 2820 and share(p[f], (84, 76, 150, 93), red) > 0.8 and share(p[f], (146, 62, 172, 83), letters) > 0.15]
+        self.assertTrue(seen, "no VS panel with its letters")
         self.assertLess(share(p[2820], (84, 76, 150, 93), red), 0.1, "the VS panel stays")
 
     @reg(115, "extra boss: pause freezes the game")
@@ -292,7 +294,8 @@ class Pictures(Case):
     def test_REG_046_colours(self):
         for k, what, least in ((5, "invincibility", 60), (10, "infinite boost", 250)):
             with self.subTest(what):
-                a, b = dict(self.item(0).shots(1900)), dict(self.item(k).shots(1900))
+                got = emu.act_start("story=0,0,0 card=0") + 200      # the item comes at tick 200; its colours go on and off
+                a, b = dict(self.item(0).shots(got + 20)), dict(self.item(k).shots(got + 20))
                 n = max(differ(a[f], b[f], self.PLAYER) for f in a)
                 self.assertGreater(n, least, "changed pixels round the player")
 
@@ -532,7 +535,7 @@ class Menus(Case):
         slow = [(p["t"], p["fps"]) for p in r.perf if p["t"] > 32 and p["fps"] < 55]
         self.assertEqual(slow, [], "(second, pictures a second)")
 
-    @known_failure(164, "Battle Play's character select, with two figures, below 60 pictures a second")
+    @reg(164, "Battle Play's character select, with two figures, below 60 pictures a second")
     def test_REG_164_two_figures(self):
         keys = tap(1500, "L2") + tap(1500, "R2") + tap(1850, "Start") + tap(2250, "Down") + tap(2550, "Cross") + tap(2950, "Cross")
         r = self.ran(scenario("battle_select", "card=0", 4300, keys, every=100))

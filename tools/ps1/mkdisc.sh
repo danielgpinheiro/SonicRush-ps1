@@ -130,7 +130,7 @@ playz*) IS_CORE=1; IS_PLAY=1; STG_ID=$(echo "$KIND" | sed 's/^play//; s/dbg$//')
 esac
 
 if [ "$IS_MENU" = 1 ]; then
-    [ build/ps1/packs/MNDATA.PAK -nt tools/ps1/pack_menus.py ] && [ -f build/ps1/packs/MN3D.PAK ] && [ -f build/ps1/audio/srb/SYS.SRB ] || \
+    [ build/ps1/packs/MNDATA.PAK -nt tools/ps1/pack_menus.py ] && [ -f build/ps1/packs/MN3D.PAK ] && [ build/ps1/packs/MN3D.PAK -nt tools/ps1/rushconv/light.py ] && [ -f build/ps1/audio/srb/SYS.SRB ] || \
         python3 -I tools/ps1/pack_menus.py >/dev/null
     [ -f "$BIN_OUT/Overlay.menusovl" ] || { echo "mkdisc.sh: Overlay.menusovl missing" >&2; exit 1; }
     [ -f "$BIN_OUT/Overlay.zonesovl" ] || { echo "mkdisc.sh: Overlay.zonesovl missing" >&2; exit 1; }
