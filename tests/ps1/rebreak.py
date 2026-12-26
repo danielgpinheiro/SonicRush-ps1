@@ -164,7 +164,7 @@ BREAKS = [
     E("REG_147_scroll", "the texture stands still", (BOSS, "e = st->e;", "")),
     E("REG_147_scroll", "a face over the edge is not cut", (BOSS, "if (over[i]) { cut = true; continue; }", "over[i] = false;")),
     E("REG_121_moving_repeats", "the window repeats twice the texture", (BOSS, "0xe2000000u | (-w & 255u) >> 3", "0xe2000000u | (-w * 2u & 255u) >> 3")),
-    E("REG_121_moving_repeats", "the limb's place in the repeat is not asked", (BOSS, "(le16(le + 14) + look.shift)", "(look.shift + 0u)")),
+    E("REG_121_moving_repeats", "the limb's place in the repeat is not asked", (BOSS, "(le16(le + 14) + move.shift)", "(move.shift + 0u)")),
     E("REG_121_limb_run", "the assembly forgets how far a texture has moved", (LIMB, "    sw $t1, 72($a0)\n", "")),
     E("REG_121_moving_repeats", "a face over the edge is not cut", (BOSS, "if (over[i]) { cut = true; continue; }", "over[i] = false;")),
     E("REG_121_moving_repeats", "the window is not taken back", (LIMB, "#define SPENT lui $v0, 0xe200", "#define SPENT move $v0, $ra")),
