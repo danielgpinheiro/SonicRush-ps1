@@ -88,11 +88,12 @@ endif
 else
 OVERLAYSECTION := .testovl
 endif
-EXTRA_DEPS += $(OVERLAYSCRIPT) $(EXTRA_LDSCRIPT) srbuild.h
+EXTRA_DEPS += $(OVERLAYSCRIPT) $(EXTRA_LDSCRIPT) $(ROOT)/ps1/hot.ld srbuild.h
 
 CPPFLAGS += -I$(ROOT)/ps1 -I. -I$(ROOT)/../psxzam/include
 # the P03 brief's wraps: the BIOS memcpy is 160 clk/byte (ps1/libc.cpp)
 LDFLAGS += -Wl,--wrap=memcpy -Wl,--wrap=memset -Wl,--defsym,RAM_SIZE=2M
+LDFLAGS += -Wl,--section-ordering-file=$(ROOT)/ps1/hot.ld
 
 # libc.cpp's loops must not be rewritten into memcpy/memset calls (they would call the wrappers again)
 libc.o: CXXFLAGS += -fno-tree-loop-distribute-patterns
