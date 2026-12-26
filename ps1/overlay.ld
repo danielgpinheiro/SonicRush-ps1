@@ -205,6 +205,10 @@ SECTIONS {
         }
         .specialovl {
             __sru_specialovl_start = .;
+            /* What runs together for each ring and object lies together: 3 KiB a loop, inside the 4 KiB instruction cache.
+             * In the files' order these pushed one another out for every object. */
+            *(.text.SpecialStageObjList_Draw .text.sp_mult_run .text.sp_view_on_screen .text.sp_draw_billboard .text._ZN*newCmd*)
+            *(.text.SpecialStageObjList_Update .text.SpecialStage_UpdateObject* .text.SpecialStage_TestCollision .text.SpecialStage_CheckGimmickCollisions)
             *sp_ps1.o(.text* .rodata* .data* .sdata*)
             *sp3d_ps1.o(.text* .rodata* .data* .sdata*)
             *sp_limb.o(.text*)
