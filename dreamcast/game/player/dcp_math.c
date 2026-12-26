@@ -18,6 +18,7 @@ void dcp_set_trig(const s16 *sincos8192, const s16 *atan129) {
 }
 
 /* SIN_IDX(a) = data_0206e470[((a & 0xffff) >> 4) * 2] */
+const s16 *dcp_sincos(void) { return s_sincos; }
 s16 dcp_sin(u16 a16) { return s_sincos[(a16 >> 4) * 2]; }
 s16 dcp_cos(u16 a16) { return s_sincos[(a16 >> 4) * 2 + 1]; }
 

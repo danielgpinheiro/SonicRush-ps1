@@ -215,7 +215,9 @@ static void bg_zone2_scroll(const ZScreen *p) {
     }
 }
 /* ZoneBg_Zone2_BuildLineScroll */
-static void bg_zone2_lines(void) {
+__attribute__((optimize("O2"))) static void bg_zone2_lines(void) {
+    const s16 *const trig = dcp_sincos();
+    ZfxLine *const lines = s_lines;
     u16 i, x, y, ang, spd;
     s16 t;
     s32 c;
@@ -228,9 +230,12 @@ static void bg_zone2_lines(void) {
     /* the band just above the water line: the zeroed wave (angle 0) */
     x = (u16)(s_bx >> 8);
     y = (u16)(s_by >> 8);
-    for (; i < s_n1; i++) {
-        s_lines[i].x = (u16)(x + (u16)(((0x500 - 0) * SIN(0)) >> 20));
-        s_lines[i].y = (u16)(y + ((COS(0) << 5) >> 16));
+    {
+        const u16 x0 = (u16)(x + (u16)(((0x500 - 0) * SIN(0)) >> 20)), y0 = (u16)(y + ((COS(0) << 5) >> 16));
+        for (; i < s_n1; i++) {
+            lines[i].x = x0;
+            lines[i].y = y0;
+        }
     }
     /* ZoneBg_Zone2_InitWave(&wave, 0, frame): angle frame << 9, speed 0x2000 */
     c = (s32)s_t;
@@ -241,15 +246,15 @@ static void bg_zone2_lines(void) {
         ang -= spd;
         if (t % 8 == 0)
             spd -= spd / 10;
-        s_lines[i].x = (u16)(x + (u16)(((0x500 - t) * SIN(ang)) >> 20));
+        lines[i].x = (u16)(x + (u16)(((0x500 - t) * trig[(ang >> 4) * 2]) >> 20));
         if (t >= 32) {   /* its angle has gone round once */
-            s_lines[i].y = s_lines[i - 32].y;
+            lines[i].y = lines[i - 32].y;
             t++;
             continue;
         }
         /* (wave.unk4 << ((wave.unk4 << 9) + 10)): an ARM register shift uses the low byte,
          * which is 10 */
-        s_lines[i].y = (u16)(y + ((COS((u16)((t << 11) - (c << 10))) << 5) >> 16));
+        lines[i].y = (u16)(y + ((COS((u16)((t << 11) - (c << 10))) << 5) >> 16));
         t++;
     }
 }
@@ -405,20 +410,42 @@ static int fx_kind_of(int z, int a) {
     return (z >= 0 && z < 9 && a >= 0 && a < 3) ? t[z][a] : 0;
 }
 
-/* ZoneBg_Update (+ the line-scroll tasks ZoneBg_Zone<n>_TaskMain) */
+/* the line-scroll tasks ZoneBg_Zone<n>_TaskMain: the rows from the positions and the frame counter alone */
+static void zone_bg_lines(void) {
+    switch (s_bg_kind) {
+    case BG_Z2: bg_zone2_lines(); break;
+    case BG_Z3: bg_zone3_lines(); break;
+    case BG_Z5:
+    case BG_Z7: bg_zone57_lines(); break;
+    default: lines_flat(); break;   /* BG_NONE: the Init position (0, 0) */
+    }
+}
+#ifdef SRUSH_PS1
+/* The rows of a step that is not drawn are never looked at (a race takes two steps a picture): they are made when
+ * zonefx_lines() asks for them. What they are made of is kept for each view (ZfxView). */
+static u8 s_lines_due[2];
+static u32 s_lines_t[2];   /* the frame counter at that update: the second view's can come before the first one's step */
+#endif
+/* ZoneBg_Update */
 static void zone_bg_update(void) {
     ZScreen p;
     screen_of(&p);
     switch (s_bg_kind) {
-    case BG_Z1: bg_parallax(&p, 14); lines_flat(); break;
-    case BG_Z4: bg_parallax(&p, 18); lines_flat(); break;
-    case BG_Z6: bg_zone6(&p); lines_flat(); break;
-    case BG_Z2: if (!s_view_only) s_t++; bg_zone2_scroll(&p); bg_zone2_lines(); break;
-    case BG_Z3: if (!s_view_only) s_t++; bg_zone3_scroll(&p); bg_zone3_lines(); break;
-    case BG_Z5: bg_zone57_scroll(&p, 5, 0xb0, 0x50); bg_zone57_lines(); break;
-    case BG_Z7: bg_zone57_scroll(&p, 6, 0xb8, 0x48); bg_zone57_lines(); break;
-    default: lines_flat(); break;   /* the Init position (0, 0) */
+    case BG_Z1: bg_parallax(&p, 14); break;
+    case BG_Z4: bg_parallax(&p, 18); break;
+    case BG_Z6: bg_zone6(&p); break;
+    case BG_Z2: if (!s_view_only) s_t++; bg_zone2_scroll(&p); break;
+    case BG_Z3: if (!s_view_only) s_t++; bg_zone3_scroll(&p); break;
+    case BG_Z5: bg_zone57_scroll(&p, 5, 0xb0, 0x50); break;
+    case BG_Z7: bg_zone57_scroll(&p, 6, 0xb8, 0x48); break;
+    default: break;
     }
+#ifdef SRUSH_PS1
+    s_lines_due[s_view_only] = 1;
+    s_lines_t[s_view_only] = s_t;
+#else
+    zone_bg_lines();
+#endif
     s_prev_x = p.x;
     s_have_prev = 1;
 }
@@ -735,7 +762,18 @@ void zonefx_set_view_only(int on) { s_view_only = on != 0; }
 #if defined(SRUSH_PS1)
 int zonefx_sky_rows(void) { return s_bg_kind == BG_Z2 || s_bg_kind == BG_Z5 || s_bg_kind == BG_Z7 ? s_n0 : 0; }
 #endif
-const ZfxLine *zonefx_lines(void) { return s_lines; }
+const ZfxLine *zonefx_lines(void) {
+#ifdef SRUSH_PS1
+    if (s_lines_due[s_view_only]) {
+        const u32 now = s_t;
+        s_lines_due[s_view_only] = 0;
+        s_t = s_lines_t[s_view_only];
+        zone_bg_lines();
+        s_t = now;
+    }
+#endif
+    return s_lines;
+}
 int zonefx_water_row(void) {
     return s_fx_kind == 2 ? (s_water_row < 0 ? 0 : s_water_row > 192 ? 192 : s_water_row) : 192;
 }

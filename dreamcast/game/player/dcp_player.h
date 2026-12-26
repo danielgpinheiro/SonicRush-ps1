@@ -310,6 +310,7 @@ const DcpPhysics *dcp_physics(u8 chara);
 
 /* ------------------------------------------------------ math (dcp_math.c) */
 s16 dcp_sin(u16 a16);   /* data_0206e470[(a>>4)*2] */
+const s16 *dcp_sincos(void);   /* that table, for loops: sin and cos in turn */
 s16 dcp_cos(u16 a16);
 u16 dcp_atan2(s32 y, s32 x); /* FX_Atan2 (returns 16-bit angle) */
 s32 dcp_spd_down(s32 v, s32 dec);          /* ObjSpd_DownSet */
