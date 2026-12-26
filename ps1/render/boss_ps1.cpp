@@ -88,7 +88,7 @@ static unsigned s_npage = 0, s_nclut = 0;
 static uint32_t s_whiteClutHi = 0, s_redClutHi = 0;
 static bool s_pakReady = false;
 
-/* Extra Boss streamed tail files (ZEXD/VSSN/VSBZ) cached LBA/size if present */
+/* Extra Boss streamed tail files (ZEXD/ZEXT/VSSH) cached LBA/size if present */
 static uint32_t s_pakLba = 0;
 struct TailFile { char tag[4]; uint32_t off, sz; };
 static TailFile s_tails[6];
@@ -1027,7 +1027,7 @@ bool bossPakLoadFromCd(uint32_t pakLba, uint32_t pakSize, uint8_t *resBuf, uint3
         const uint32_t off = le32(e + 4), sz = le32(e + 8);
         if (memcmp(e, "MTPG", 4) == 0) { mtpgOff = off; mtpgSz = sz; }
         else if (memcmp(e, "MTPL", 4) == 0) { mtplOff = off; mtplSz = sz; }
-        else if (memcmp(e, "ZEXD", 4) == 0 || memcmp(e, "VSSN", 4) == 0 || memcmp(e, "VSBZ", 4) == 0) {
+        else if (memcmp(e, "ZEXD", 4) == 0 || memcmp(e, "ZEXT", 4) == 0 || memcmp(e, "VSSH", 4) == 0) {
             if (s_ntails < 6) {
                 memcpy(s_tails[s_ntails].tag, e, 4);
                 s_tails[s_ntails].off = off;
@@ -1273,19 +1273,22 @@ const uint8_t *bossPakFindResidentSec(const char *tag, uint32_t *outSz) {
     if (outSz) *outSz = s->size;
     return s->data;
 }
-bool bossPakReadTailSec(const char *tag, uint8_t *dst, uint32_t cap, uint32_t *outSz) {
+bool bossPakTailAt(const char *tag, uint32_t *lba, uint32_t *sz) {
     for (unsigned i = 0; i < s_ntails; i++) {
-        if (memcmp(s_tails[i].tag, tag, 4) == 0) {
-            const uint32_t sz = s_tails[i].sz;
-            const uint32_t aligned = (sz + 2047u) & ~2047u;
-            if (aligned > cap) return false;
-            if (!sr_cdReadBlocking(s_pakLba + (s_tails[i].off >> 11), aligned >> 11, dst))
-                return false;
-            if (outSz) *outSz = sz;
-            return true;
-        }
+        if (memcmp(s_tails[i].tag, tag, 4) != 0) continue;
+        *lba = s_pakLba + (s_tails[i].off >> 11);
+        *sz = s_tails[i].sz;
+        return true;
     }
     return false;
+}
+bool bossPakReadTailSec(const char *tag, uint8_t *dst, uint32_t cap, uint32_t *outSz) {
+    uint32_t lba, sz;
+    if (!bossPakTailAt(tag, &lba, &sz)) return false;
+    const uint32_t aligned = (sz + 2047u) & ~2047u;
+    if (aligned > cap || !sr_cdReadBlocking(lba, aligned >> 11, dst)) return false;
+    if (outSz) *outSz = sz;
+    return true;
 }
 void bossCamSetExplicit(const int32_t eye[3], const int32_t at[3], const int32_t up[3],
                         int32_t fovy, int offaxis, const int32_t fr[4], int32_t nearFx) {

@@ -115,11 +115,34 @@ class Story(Case):
         r3 = self.ran(scenario("pdemo1", "cutscene=3,1,0 card=0 autopress=60", 4000))
         self.assertLessEqual(int(r3.find(r"SRUSH cutscene: 3/1 .* load (\d+) vblanks")[0].group(1)), 100)
 
+    def extra_fight(self):
+        press = "".join(tap(f, "Cross") for f in range(900, 2100, 40))
+        return self.ran(scenario("extra_pause", "story=8,2,0 card=0", 4600, press + tap(3000, "Start") + tap(3600, "Start"),
+                                 watch="s_exPauseOpen", every=60))
+
+    @reg(166, "extra boss: dark bands instead of the sky")
+    def test_REG_166_extra_boss_sky(self):
+        p = dict(self.extra_fight().shots())
+        for f in (2820, 4200):          # the middle of the sky is bright in all its palettes; its colours are many
+            box = (60, 60, 200, 200)
+            bright = share(p[f], box, lambda r, g, b: r > 180)
+            self.assertGreater(bright, 0.5, f"picture {f}: no sky behind the fight")
+            seen = p[f].crop(box).tobytes()
+            self.assertGreater(len({seen[i:i + 3] for i in range(0, len(seen), 3)}), 60, f"picture {f}: a sky of flat bands")
+        self.assertGreater(differ(p[2820], p[2940], (0, 60, 200, 240)), 10000, "the sky does not move")
+
+    @reg(166, "extra boss: no VS panel at the start of the round")
+    def test_REG_166_extra_boss_vs(self):
+        p = dict(self.extra_fight().shots())
+        red = lambda r, g, b: r > 190 and g < 60 and b < 60
+        # Eggman's half of the panel, left of his portrait, and the "VS" beside it
+        self.assertGreater(share(p[2520], (84, 76, 150, 93), red), 0.8, "no VS panel")
+        self.assertGreater(share(p[2520], (146, 62, 172, 83), lambda r, g, b: r > 180 and g > 100 and b < 60), 0.15, "no VS letters")
+        self.assertLess(share(p[2820], (84, 76, 150, 93), red), 0.1, "the VS panel stays")
+
     @reg(115, "extra boss: pause freezes the game")
     def test_REG_115_extra_boss_pause(self):
-        press = "".join(tap(f, "Cross") for f in range(900, 2100, 40))
-        r = self.ran(scenario("extra_pause", "story=8,2,0 card=0", 4600, press + tap(3000, "Start") + tap(3600, "Start"),
-                              watch="s_exPauseOpen", every=60))
+        r = self.extra_fight()
         self.assertTrue(r.has("Extra Boss .* ready"))
         is_open = lambda a, b: {v & 1 for f, v in r.at("s_exPauseOpen") if a < f < b}
         self.assertEqual((is_open(2400, 2990), is_open(3080, 3590), is_open(3700, 4600)), ({0}, {1}, {0}), "the pause menu is open")

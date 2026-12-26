@@ -6,6 +6,7 @@
 #include "gpu_chain.hh"
 #include "render/boss_ps1.hh"
 #include "render/ps1_spr.hh"
+#include "platform/cdread.hh"
 
 extern "C" {
 #include "boss/boss_extra_int.h"
@@ -97,6 +98,191 @@ static const char *sprIdForRes(const ExSprRes *r) {
     return nullptr;
 }
 
+static inline uint32_t xy(int x, int y);
+
+/* ---- the sky (zex.bbg) and the VS panel: tools/ps1/pack_boss.py extra_sky / extra_vs, both at the size they are shown.
+ * VRAM: the sky's rows 0..255 (320 texels, 8 bits) from (704,256), its rows 256..319 from (864,256) in two halves of
+ * 160 texels, one above the other; under them (864,384) the VS sheet of the character who plays; the two palettes in
+ * rows 496 and 497, the stage's own in an act. */
+constexpr int kSkyW = 320, kSkyH = 320;
+constexpr uint32_t kSkyClut = (496u << 6) << 16, kVsClut = (497u << 6) << 16;
+constexpr uint32_t kPage704 = 0xE1000000u | 11u | 16u | 128u, kPage832 = 0xE1000000u | 13u | 16u | 128u; /* 8 bits */
+constexpr int kVsU = 64, kVsV = 128, kVsX = 80, kVsY = 42, kVsW = 160, kVsH = 70;
+
+struct VsSpr { uint8_t u, v, w, h; int8_t x, y; uint8_t pad[2]; };
+struct VsSheet {          /* VSSH, one a character */
+    VsSpr spr[3];         /* "VS", the player's name, the enemy's */
+    uint8_t pad[8];
+    uint16_t clut[256];
+    uint8_t px[160 * 128];
+};
+static_assert(sizeof(VsSheet) == 32 + 512 + 20480, "tools/ps1/pack_boss.py extra_vs");
+static VsSheet *s_vs = nullptr;
+static int s_vsShown = -1;   /* whose sheet is in VRAM */
+
+static bool skyLoad() {
+    uint32_t lba, sz;
+    uint8_t *buf = sr::chainBorrow(40960);
+    if (!buf || !sr::bossPakTailAt("ZEXT", &lba, &sz) || sz != 102400) return false;
+    for (int i = 0; i < 3; i++) {
+        if (!sr_cdReadBlocking(lba + (uint32_t)i * 20u, i < 2 ? 20 : 10, buf)) return false;
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(buf),
+                          {.pos = {{.x = (int16_t)(i < 2 ? 704 : 864), .y = (int16_t)(i == 1 ? 384 : 256)}},
+                           .size = {{.w = (int16_t)(i < 2 ? 160 : 80), .h = 128}}});
+    }
+    return true;
+}
+
+/* 1:1 pieces of one texture page, packed into packets of up to 255 words */
+struct Run {
+    uint32_t w[253];
+    unsigned n;
+    uint32_t page;
+    int z;
+    void flush() {
+        uint32_t *p = n > 1 ? sr::chainPrim(n, z) : nullptr;
+        if (p) memcpy(p, w, n * 4);
+        n = 1;
+    }
+    void add(int x, int y, int u, int v, int cx, int cy, uint32_t clut) {
+        if (n + 4 > sizeof(w) / 4) flush();
+        w[0] = page;
+        w[n] = 0x65000000u;
+        w[n + 1] = xy(x, y);
+        w[n + 2] = clut | (uint32_t)v << 8 | (uint32_t)u;
+        w[n + 3] = xy(cx, cy);
+        n += 4;
+    }
+    /* `len` texels from u, their first at screen x of a picture that comes again after 320 */
+    void wrapped(int x, int y, int u, int v, int len, int h) {
+        for (; x < 320; x += kSkyW) {
+            const int a = x < 0 ? -x : 0, b = x + len > 320 ? 320 - x : len;
+            if (b > a) add(x + a, y, u + a, v, b - a, h, kSkyClut);
+        }
+    }
+};
+static Run s_run[2];
+
+/* BG1: every line moves by itself (the DS's HDMA wave), the whole by vofs; behind everything */
+__attribute__((noinline)) static void drawSky(int z) {
+    ExBgWork *b = data_ov001_0231f54c;
+    /* shown from ExtraBoss_StartBattle on (DISPCNT 0x1300): the title card has its own */
+    if (!gExtraBossWork || !b || !s_zexBuf || gExtraBossWork->unk8->fn == ExtraBoss_Main) return;
+    if (b->pal_dirty) {     /* 12 times a second, in the list: the picture before keeps its colours */
+        uint32_t *p = sr::chainPrim(3 + 96, z + 1);
+        if (p) {
+            p[0] = 0xA0000000u;
+            p[1] = 496u << 16;
+            p[2] = 1u << 16 | 192u;
+            uint16_t *c = reinterpret_cast<uint16_t *>(p + 3);
+            for (int i = 0; i < 192; i++) {
+                const uint16_t v = b->pal[i & 15 ? i : 0];
+                c[i] = v ? v : 0x8000u;     /* 0 is clear on the PS1 */
+            }
+            b->pal_dirty = 0;
+        }
+    }
+    const s16 *hofs = b->unk5AC[b->unkB2C];
+    s_run[0].page = kPage704; s_run[1].page = kPage832;
+    s_run[0].n = s_run[1].n = 1;
+    s_run[0].z = s_run[1].z = z;
+    const int top = ((b->vofs & 255) * 5) >> 2;
+    int y0 = 0, o0 = 0, r0 = 0;
+    for (int y = 0; y <= 240; y++) {
+        int o = -1, r = 0;
+        if (y < 240) {
+            const int l = y * 4 / 5, f = y * 4 % 5;
+            o = (hofs[l] * (5 - f) + hofs[l < 191 ? l + 1 : l] * f) >> 2;     /* x 5/4 */
+            o %= kSkyW;
+            if (o < 0) o += kSkyW;
+            r = y + top;
+            if (r >= kSkyH) r -= kSkyH;
+            if (y && o == o0 && r && r != 256) continue;
+        }
+        if (y) {
+            const int h = y - y0;
+            if (r0 < 256) {
+                s_run[0].wrapped(-o0, y0, 0, r0, 256, h);
+                s_run[1].wrapped(256 - o0, y0, 0, r0, 64, h);
+            } else {
+                s_run[1].wrapped(-o0, y0, 64, r0 - 256, 160, h);
+                s_run[1].wrapped(160 - o0, y0, 64, r0 - 192, 160, h);
+            }
+        }
+        y0 = y; o0 = o; r0 = r;
+    }
+    s_run[0].flush();
+    s_run[1].flush();
+}
+
+/* The VS panel, the DS's sub screen of the round's start (boss_extra_draw.c ex_dc_cutin): it opens, the portraits slide
+ * in, the names and "VS" come, 60 frames later it fades in 16. */
+constexpr int vsRow(int dsRow) { return ((dsRow - 40) * 5 + 4) >> 3; }     /* DS rows 40..152 -> 0..70 */
+
+__attribute__((noinline)) static void drawVs(int z) {
+    const ExSubWork *s = data_ov001_0231f5a8;
+    if (!s || !s->drawn || !s_vs || !g_ex_vs_sprites.loaded) return;
+    const int alpha = s->cutin_t < 60 ? 255 : 255 - (s->cutin_t - 60) * 16;
+    if (alpha <= 0) return;
+    /* the nearest the GPU has: whole, half (B/2 + F/2), a quarter (B + F/4) */
+    const uint32_t semi = alpha >= 0xd8 ? 0u : 0x02000000u, abr = alpha < 0x60 ? 3u << 5 : 0u;
+    const VsSheet &sh = s_vs[s->bg & 1];
+    if (s_vsShown != (s->bg & 1)) {
+        s_vsShown = s->bg & 1;
+        sr::gpuUploadVram(reinterpret_cast<const uint16_t *>(sh.px),
+                          {.pos = {{.x = 864, .y = 384}}, .size = {{.w = 80, .h = 128}}});
+        sr::gpuUploadVram(sh.clut, {.pos = {{.x = 0, .y = 497}}, .size = {{.w = 256, .h = 1}}});
+    }
+    int y0 = 0, y1 = kVsH;
+    if (s->win[12] & 1) {      /* window 0: the band that opens */
+        if (vsRow(s->win[5]) > y0) y0 = vsRow(s->win[5]);
+        if (vsRow(s->win[4]) < y1) y1 = vsRow(s->win[4]);
+    }
+    if (y1 > y0) {
+        /* colour 0 of the portraits: half black */
+        if (!abr) sr::ps1SprTileFlat(z, kVsX, kVsY + y0, kVsW, y1 - y0, 0, true, 0);
+        Run &r = s_run[0];
+        r.page = kPage832 | abr;
+        r.z = z - 1;
+        r.n = 1;
+        const auto band = [&](int top, int rows, int x, int u, int v, int w) {
+            const int a = top < y0 ? y0 - top : 0, b = top + rows > y1 ? y1 - top : rows;
+            if (b > a && w > 0) {
+                r.add(kVsX + x, kVsY + top + a, kVsU + u, kVsV + v + a, w, b - a, kVsClut);
+                r.w[r.n - 4] |= semi;
+            }
+        };
+        const auto slide = [](int d) { return d < 0 ? 0 : d > 128 ? 80 : (d * 5) >> 3; };
+        const s16 *h = s->unk2D8[s->unk5DE & 1];
+        const int up = slide((h[0x3a] & 0x1ff) - 0x80), down = slide(h[0x5c] & 0x1ff);
+        band(0, 11, 0, 0, 0, kVsW);
+        band(11, 20, 0, up, 30, kVsW - up);
+        band(11, 20, kVsW - up, 0, 70, up);
+        band(31, 1, 0, 0, 11, kVsW);
+        band(32, 20, 0, down, 50, kVsW - down);
+        band(32, 20, kVsW - down, 80, 70, down);
+        band(52, 18, 0, 0, 12, kVsW);
+        r.flush();
+    }
+    for (int i = 0; i < 3; i++) {
+        const uint32_t flag = i ? 1u : 2u;
+        if (!(s->unk0 & flag) && !s->unk4[i ? 2 : 4]) continue;
+        const ExSprite &o = s->unk98[i == 0 ? 4 : (s->bg & 1) + (i == 2 ? 2 : 0)];
+        const VsSpr &q = sh.spr[i];
+        const int sx = i ? 0x1000 : s->text_scale, sy = i ? ((s->unk0 & 1) ? 0x1000 : s->name_scale) : s->text_scale;
+        const int x = kVsX + ((o.x * 5 + 4) >> 3) + ((q.x * sx) >> 12), y = kVsY + vsRow(o.y) + ((q.y * sy) >> 12);
+        const int w = (q.w * sx) >> 12, h = (q.h * sy) >> 12;
+        uint32_t *p = w > 0 && h > 0 ? sr::chainPrim(9, z - 2) : nullptr;
+        if (!p) continue;
+        const uint32_t u0 = kVsU + q.u, v0 = kVsV + q.v, u1 = u0 + q.w, v1 = v0 + q.h;
+        p[0] = 0x2D000000u | semi;
+        p[1] = xy(x, y);         p[2] = kVsClut | v0 << 8 | u0;
+        p[3] = xy(x + w, y);     p[4] = ((kPage832 & 0x9Fu) | abr) << 16 | v0 << 8 | u1;
+        p[5] = xy(x, y + h);     p[6] = v1 << 8 | u0;
+        p[7] = xy(x + w, y + h); p[8] = v1 << 8 | u1;
+    }
+}
+
 static inline uint32_t xy(int x, int y) {
     return ((uint32_t)(uint16_t)(int16_t)y << 16) | (uint32_t)(uint16_t)(int16_t)x;
 }
@@ -166,9 +352,9 @@ const void *ex_ps1_file_lookup(const char *rel, u32 *n) {
     }
     if (strcmp(rel, "zex.bin") == 0) {
         if (!s_zexBuf) {
-            /* ZEXD is ~72 KiB; load once into PackArena (merged Pack+Pool has 220 KiB spare!) */
-            uint8_t *buf = static_cast<uint8_t *>(sr::bossPs1ArenaAlloc(76u * 1024u));
-            if (buf && sr::bossPakReadTailSec("ZEXD", buf, 76u * 1024u, &s_zexSz)) {
+            /* the header and the palettes; the picture goes to VRAM (skyLoad) */
+            uint8_t *buf = static_cast<uint8_t *>(sr::bossPs1ArenaAlloc(10u * 1024u));
+            if (buf && sr::bossPakReadTailSec("ZEXD", buf, 10u * 1024u, &s_zexSz) && skyLoad()) {
                 s_zexBuf = buf;
             }
         }
@@ -374,8 +560,13 @@ void ex_sprite_draw(const ExSprite *s) { queueSpr(s, 0x1000, 0x1000); }
 void ex_sprite_draw_rs(const ExSprite *s, s32 sx, s32 sy, u16 rot) { (void)rot; queueSpr(s, sx, sy); }
 void ex_hud_sprite(const ExSprite *s) { ex_sprite_draw(s); }
 void ex_camera(int slot, dcm_camera_t *out) { (void)slot; if (out) memset(out, 0, sizeof(*out)); }
-void ex_vsbg_load(void) {}
-void ex_vsbg_free(void) {}
+void ex_vsbg_load(void) {
+    constexpr uint32_t kBytes = (2u * sizeof(VsSheet) + 2047u) & ~2047u;
+    s_vsShown = -1;
+    if (!s_vs) s_vs = static_cast<VsSheet *>(sr::bossPs1ArenaAlloc(kBytes));
+    if (s_vs && !sr::bossPakReadTailSec("VSSH", reinterpret_cast<uint8_t *>(s_vs), kBytes, nullptr)) s_vs = nullptr;
+}
+void ex_vsbg_free(void) { s_vs = nullptr; }     /* the arena goes with the stage */
 void ex_draw_shutdown(void) {
     ex_draw_reset();
     memset(s_cb, 0, sizeof(s_cb));
@@ -387,21 +578,8 @@ void ex_draw_shutdown(void) {
 void ex_draw_frame(int list) {
     if (list != 0) return;
 
-    /* 1. Smooth cosmic nebula backdrop gradient + scrolling starfield (matching zex.bbg space dimension) */
-    static constexpr uint32_t kBgBands[8] = {
-        0x1C0810u, 0x280E18u, 0x3A1424u, 0x4E1C32u,
-        0x481A2Eu, 0x361222u, 0x240C16u, 0x18060Eu
-    };
-    for (int b = 0; b < 8; b++)
-        sr::ps1SprTileFlat(1000, 0, b * 30, 320, 30, kBgBands[b], false);
-    static uint32_t s_starTick = 0;
-    s_starTick++;
-    for (int s = 0; s < 18; s++) {
-        const int sx = (int)((32000u + (uint32_t)s * 53u - s_starTick * (uint32_t)(1 + (s & 3))) % 320u);
-        const int sy = (s * 41 + 17) % 240;
-        const uint32_t col = (s & 1) ? 0xFFE0C0u : 0xC0D0FFu;
-        sr::ps1SprTileFlat(998, sx, sy, (s & 3) == 0 ? 2 : 1, 1, col, false);
-    }
+    /* 1. The sky */
+    drawSky(1000);
 
     /* 2. Queued 3D models (Super Sonic / Burning Blaze, Egg Salamander body/hands/weapons, meteors, beams) */
     for (int i = 0; i < s_nitems; i++) {
@@ -466,7 +644,10 @@ void ex_draw_frame(int list) {
                              15, (q.flags & 0x80u) != 0, false, 0x808080u);
     }
 
-    /* 5. Master brightness fade overlay (white/black flash) */
+    /* 5. The VS panel, over the HUD and under the pause menu */
+    drawVs(14);
+
+    /* 6. Master brightness fade overlay (white/black flash) */
     sr::ps1SprMasterBright(1, g_ex.bright_main);
 }
 

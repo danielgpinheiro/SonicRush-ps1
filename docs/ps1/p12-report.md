@@ -7,7 +7,7 @@
 ## 1. Per-Boss Asset Packs & Compact Boss Sprite Pack
 
 ### Per-Boss RPAKs (`tools/ps1/pack_boss.py`)
-Each boss packs its 3D `.dcm` models (quad-first limbs, baked 4bpp atlas UVs at `MVTX+14`), quantized Q14/Q11 `DANI` joint animations, `.dcv` visibility tracks, trimmed per-stage `BDAT` (`bossdata.bin` / `bossex.bin`), optional `B7BC` (`boss7bac.bin`) or Extra Boss streamed tails (`ZEXD`, `VSSN`, `VSBZ`), and streamed VRAM tails (`MTPG` 4bpp 256×256 pages + `MTPL` 16-color BGR555 CLUTs with `STP = 0x8000` on translucent materials).
+Each boss packs its 3D `.dcm` models (quad-first limbs, baked 4bpp atlas UVs at `MVTX+14`), quantized Q14/Q11 `DANI` joint animations, `.dcv` visibility tracks, trimmed per-stage `BDAT` (`bossdata.bin` / `bossex.bin`), optional `B7BC` (`boss7bac.bin`) or Extra Boss streamed tails (`ZEXD`, `ZEXT`, `VSSH`), and streamed VRAM tails (`MTPG` 4bpp 256×256 pages + `MTPL` 16-color BGR555 CLUTs with `STP = 0x8000` on translucent materials).
 
 | Boss | Stage | Pack | Models | DCA | DCV | Resident RAM | VRAM Pages (cap 12) | CLUTs (cap 138) | Overlay (`0x801C0000`) |
 |---|---|---|---|---|---|---|---|---|---|

@@ -300,6 +300,8 @@ BREAKS = [
     E("REG_165_places", "the second pass is not cut where the texel is whole", ("ps1/render/ovl2d.hh", "cut[4] = {p, p, e, e}, off = 99999;", "cut[4] = {p, p, e, e}, off = 0;"), ("ps1/render/ovl2d.hh", "        off = 99999;\n        u = u0 + e * r - o16;", "        off = 0;\n        u = u0 + e * r - o16;")),
     E("REG_165_no_lines", "big pictures drawn once", ("ps1/render/ovl2d.hh", ">= 2048 && area.x1 > area.x0;", ">= 2048 && area.x1 > area.x0 && false;"), tier="emu"),
     E("REG_165_staff_roll_speed", "the staff roll's text drawn twice", ("ps1/render/cs_ps1.cpp", "once ? 0 : 32767", "once ? 32767 : 32767"), tier="emu"),
+    E("REG_166_extra_boss_sky", "the sky is not drawn", ("ps1/render/bossex_ps1.cpp", "    drawSky(1000);\n", ""), tier="emu"),
+    E("REG_166_extra_boss_vs", "the panel is not drawn", ("ps1/render/bossex_ps1.cpp", "    drawVs(14);\n", ""), tier="emu"),
     E("REG_144_overlay_parts", "the linker merges the strings", ("ps1/build.mk", "$(ZONES_OVL_OBJS): CPPFLAGS += -fno-merge-constants\n", ""), tier="build", build=["playmenu", "playmenudbg"]),
     E("REG_145_objects", "the places in the texture are not written", data=(PACKS + "Z3GMK.PAK", every(b"MVTX", 12, 8, bytes(2)))),
 ]

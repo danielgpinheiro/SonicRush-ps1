@@ -21,9 +21,9 @@ Sections emitted (all resident geometry/anim/data FIRST; VRAM MTPG/MTPL at TAIL 
     VISB  raw DCA1 kind-2 visibility blobs
     BDAT  bossdata.bin (or bossex.bin for bex)
     B7BC  boss7bac.bin (z73 only)
-    ZEXD  zex.bin (bex only)
-    VSSN  vs_son.bin (bex only)
-    VSBZ  vs_blz.bin (bex only)
+    ZEXD  zex.bin without its picture: the sky's 22 palettes (bex only)
+    ZEXT  the sky's picture at the PS1's size, as VRAM rows (bex only, extra_sky)
+    VSSH  the two VS panels at the size they are shown (bex only, extra_vs)
     MTPG  [TAIL] 32 KiB per 4bpp 256x256 texture page (streamed to VRAM, reclaimed)
     MTPL  [TAIL] 32 B per 16-color BGR555 CLUT (streamed to VRAM, reclaimed)
 """
@@ -1261,9 +1261,10 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
     # Streamed tail sections (uploaded to VRAM / loaded transiently, never held permanently in RAM)
     if boss_key == "bex":
         exdir = ROOT / "build/dreamcast/boss/extra"
-        sections.append(("ZEXD", (exdir / "zex.bin").read_bytes()))
-        sections.append(("VSSN", (exdir / "vs_son.bin").read_bytes()))
-        sections.append(("VSBZ", (exdir / "vs_blz.bin").read_bytes()))
+        zexd, zext = extra_sky((exdir / "zex.bin").read_bytes())
+        sections.append(("ZEXD", zexd))
+        sections.append(("ZEXT", zext))
+        sections.append(("VSSH", extra_vs(exdir)))
     sections.append(("MTPG", b"".join(bytes(p) for p in pages)))
     sections.append(("MTPL", b"".join(bytes(c) for c in cluts)))
 
@@ -1271,11 +1272,135 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(pak)
 
-    res_bytes = sum(len(d) for tag, d in sections if tag not in ("MTPG", "MTPL", "ZEXD", "VSSN", "VSBZ"))
+    res_bytes = sum(len(d) for tag, d in sections if tag not in ("MTPG", "MTPL", "ZEXD", "ZEXT", "VSSH"))
     print(f"pack_boss({boss_key:3s} -> {out_path.name:7s}): {len(headers):2d} mdls, {len(dcas):2d} dca, {len(dcvs)} dcv | "
           f"res={res_bytes/1024:6.1f} KiB (ANMB={len(anmb)/1024:5.1f}K) | "
           f"VRAM={len(pages):2d}/{MAX_BOSS_PAGES} pages, {len(cluts):2d}/{MAX_BOSS_CLUTS} CLUTs | "
           f"total={len(pak)/1024:6.1f} KiB")
+
+
+def extra_sky(zex: bytes) -> tuple[bytes, bytes]:
+    """The Extra boss's sky (zex.bin: 256 x 256, 22 palettes of 192 colours) at 5/4, both ways, wrapped: 320 x 320.
+    Every new texel is the palette entry nearest to the smooth colour in all 22 palettes at once, so the game's palette
+    animation stays as it is. -> (header and palettes, w = h = 0; the picture: rows 0..255, then rows 256..319 as two
+    halves of 160 texels, one above the other)."""
+    import numpy as np
+    w, h, npal = struct.unpack_from("<HHH", zex, 4)
+    head = 12 + 512 + 384 * npal
+    base = np.frombuffer(zex, "<u2", 192, 12)
+    pals = np.vstack([base, np.frombuffer(zex, "<u2", 192 * npal, 12 + 512).reshape(npal, 192)])
+    px = np.frombuffer(zex, "u1", w * h, head).reshape(h, w)
+    px = np.where(px & 15, px, 0)      # colour 0 of every bank: the backdrop
+    vec = np.stack([pals >> s & 31 for s in (0, 5, 10)], 2).astype(np.float64).transpose(1, 0, 2).reshape(192, -1)
+    img = vec[px]
+    for ax in (0, 1):
+        n = img.shape[ax]
+        at = (np.arange(n * 5 // 4) + 0.5) * 0.8 - 0.5
+        i = np.floor(at).astype(int)
+        f = (at - i).reshape([-1 if a == ax else 1 for a in range(3)])
+        img = np.take(img, i % n, ax) * (1 - f) + np.take(img, (i + 1) % n, ax) * f
+    used = np.unique(px)
+    u, flat = vec[used], img.reshape(-1, vec.shape[1])
+    near = np.concatenate([((u ** 2).sum(1)[None] - 2 * t @ u.T).argmin(1) for t in np.array_split(flat, 32)])
+    out = used[near].astype("u1").reshape(320, 320)
+    return (struct.pack("<4sHHHH", zex[:4], 0, 0, npal, 0) + zex[12:head],
+            out[:256].tobytes() + out[256:, :160].tobytes() + out[256:, 160:].tobytes())
+
+
+# the VS panel: the DS sub screen's rows 40..151 at 5/8 (the Dreamcast's 1.25 on 640 x 480) = 160 x 70
+VS_K, VS_Y0 = 0.625, 40
+VS_W, VS_H = 160, 128            # its sheet, in texels
+VS_SPR = ("vs", "name", "enemy")
+
+
+def extra_vs(exdir: Path) -> bytes:
+    """Per character: u8 u, v, w, h, s8 x, y (from the sprite's place), 2 spare, for each of VS_SPR; pad to 32; the
+    256-colour palette; the sheet. The panel's rows, averaged from the DS's (never across two bands that slide apart):
+      v 0..29   rows 0..10, 31, 52..69: they stand still
+      v 30..49  rows 11..30, columns 0..159 of 240 (the upper portrait slides 80 to the left)   rest at v 70, u 0
+      v 50..69  rows 32..51, columns 0..159 of 240 (the lower one, 80 to the right)             rest at v 70, u 80"""
+    import numpy as np
+    from PIL import Image
+
+    def shrink(rgba, x0, y0, w, h):
+        """w x h pixels of 1.6 x 1.6 source pixels from (x0, y0): the mean of what is not clear"""
+        def cover(n, a, size):
+            m = np.zeros((n, size))
+            for i in range(n):
+                lo, hi = a + i / VS_K, a + (i + 1) / VS_K
+                for k in range(max(0, math.floor(lo)), min(size, math.ceil(hi))):
+                    m[i, k] = min(hi, k + 1) - max(lo, k)
+            return m
+        pre = rgba.copy()
+        pre[..., :3] *= pre[..., 3:]
+        got = np.einsum("yj,jic,xi->yxc", cover(h, y0, rgba.shape[0]), pre, cover(w, x0, rgba.shape[1])) * VS_K ** 2
+        a = got[..., 3:]
+        return np.concatenate([got[..., :3] / np.maximum(a, 1e-6), a >= 0.5], 2)
+
+    def rgb(c):
+        return [c & 31, c >> 5 & 31, c >> 10 & 31]
+
+    d = exdir / "sprites/ex_vs"
+    fr = (d / "frames.bin").read_bytes()
+    npages, nimg, nanim = struct.unpack_from("<HHH", fr, 6)
+    pw, ph = struct.unpack_from("<HH", fr, 16)
+    images = [struct.unpack_from("<8h", fr, 16 + 4 * npages + 16 * i) for i in range(nimg)]
+    anims = 16 + 4 * npages + 16 * nimg
+    first = [struct.unpack_from("<H", fr, anims + 12 * i)[0] for i in range(nanim)]
+    shown = [struct.unpack_from("<H", fr, anims + 12 * nanim + 4 * f)[0] for f in first]
+    atlas = np.array([[(c >> 10) & 31, (c >> 5) & 31, c & 31, c >> 15]
+                      for c in struct.unpack(f"<{pw * ph}H", (d / "atlas0.argb1555").read_bytes())],
+                     float).reshape(ph, pw, 4)
+
+    def sprite(ids, x, y):
+        """the sprites `ids` at (x, y) of the DS screen, shrunk where they stand -> picture, offset from the place"""
+        scr = np.zeros((192, 256, 4))
+        for i in ids:
+            _, ix, iy, iw, ih, ox, oy, _ = images[shown[i]]
+            part = atlas[iy:iy + ih, ix:ix + iw]
+            at = scr[y - oy:y - oy + ih, x - ox:x - ox + iw]
+            at[part[..., 3] > 0] = part[part[..., 3] > 0]
+        small = shrink(scr, 0, VS_Y0, 160, 70)
+        ys, xs = np.nonzero(small[..., 3])
+        small = small[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+        return small, int(xs.min()) - round(x * VS_K), int(ys.min()) - round((y - VS_Y0) * VS_K)
+
+    blob = b""
+    for ch, name in enumerate(("vs_son.bin", "vs_blz.bin")):
+        b = (exdir / name).read_bytes()
+        w, h = struct.unpack_from("<HH", b, 4)
+        pal = struct.unpack_from("<256H", b, 12)
+        pic = np.array([rgb(pal[i]) + [1 if i & 15 else 0] for i in b[524:524 + w * h]], float).reshape(h, w, 4)
+        sheet = np.zeros((VS_H, VS_W, 4))
+        v = 0
+        for y0, y1, r0, r1 in ((0, 11, 40, 58), (31, 32, 90, 92), (52, 70, 124, 152)):
+            part = np.where((np.arange(h)[:, None, None] >= r0) & (np.arange(h)[:, None, None] < r1), pic, 0)
+            got = shrink(part, 128, VS_Y0 + y0 / VS_K, 160, y1 - y0)
+            sheet[v:v + y1 - y0] = got
+            v += y1 - y0
+        for y0, r0, r1, x0, at in ((11, 58, 90, 128, 30), (32, 92, 124, 0, 50)):
+            band = shrink(pic[r0:r1], x0, 0, 240, 20)     # 32 rows are exactly 20
+            sheet[at:at + 20] = band[:, :160]
+            u = 0 if at == 30 else 80
+            sheet[70:90, u:u + 80] = band[:, 160:]
+        recs, u = b"", 0
+        for ids, x, y in ((range(4, 8), 128, 91), ((ch,), 8, 47), ((2 + ch,), 160, 136)):
+            small, ox, oy = sprite(ids, x, y)
+            sh, sw = small.shape[:2]
+            if u + sw > VS_W or 90 + sh > VS_H:
+                raise SystemExit("pack_boss: the VS panel's sprites do not fit its sheet")
+            sheet[90:90 + sh, u:u + sw] = small
+            recs += struct.pack("<4B2b2x", u, 90, sw, sh, ox, oy)
+            u += sw
+        im = Image.fromarray(np.clip(np.round(sheet[..., :3] * 255 / 31), 0, 255).astype("u1"))
+        q = im.quantize(255, kmeans=4, dither=Image.Dither.NONE)
+        idx = np.where(sheet[..., 3] > 0, np.array(q) + 1, 0).astype("u1")
+        qp = (q.getpalette() + [0] * 765)[:765]
+        # bit 15: these colours blend when the panel fades (an opaque primitive ignores it)
+        clut = [0] + [0x8000 | (qp[3 * i] * 31 + 127) // 255 | (qp[3 * i + 1] * 31 + 127) // 255 << 5
+                      | (qp[3 * i + 2] * 31 + 127) // 255 << 10 for i in range(255)]
+        blob += recs.ljust(32, b"\0") + struct.pack("<256H", *clut) + idx.tobytes()
+    return blob
 
 
 def main() -> None:

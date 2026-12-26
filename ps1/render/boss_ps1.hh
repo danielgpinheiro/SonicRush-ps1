@@ -44,6 +44,7 @@ void bossPakResetKeepWork();   /* bossPakReset without dropping the arena work b
 
 /* Helpers shared with Extra Boss (.bossexovl). */
 const uint8_t *bossPakFindResidentSec(const char *tag, uint32_t *outSz);
+bool bossPakTailAt(const char *tag, uint32_t *lba, uint32_t *sz);   /* where such a section is on the disc */
 bool bossPakReadTailSec(const char *tag, uint8_t *dst, uint32_t cap, uint32_t *outSz);
 void bossCamSetExplicit(const int32_t eye[3], const int32_t at[3], const int32_t up[3],
                         int32_t fovy, int offaxis, const int32_t fr[4], int32_t nearFx);
