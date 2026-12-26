@@ -263,7 +263,7 @@ BREAKS = [
     E("REG_110_right_pack", "an act without a mapping loads Leaf Storm", (CORE, "if ((zone >= 0 && zone <= 6 && act >= 0", "if ((zone >= 0 && zone <= 5 && act >= 0"), tier="emu", only="z71/son"),
     E("REG_112_zone_one", "the menus drop the next stage", ("ps1/render/mn_ps1.cpp", "        s_exitReq = menus_stage_exit(", "        (void)menus_stage_exit("), tier="emu"),
     E("REG_115_extra", "the pause menu is not started", (CORE, "                    ui_extra_pause_open();\n                    s_exPauseOpen = true;", ""), tier="emu"),
-    E("REG_121_limb_balls", "a limb's ball is half as large as the limb", (BOSS, "r = (int32_t)(((uint32_t)(uint16_t)ball[3] * reach[pi]) >> 4) + 4;", "r = (int32_t)(((uint32_t)(uint16_t)ball[3] * reach[pi]) >> 5) + 4;")),
+    E("REG_121_limb_balls", "a limb's ball is half as large as the limb", (LIMB, "    srl $t4, $t4, 4\n    addiu $t4, $t4, 4           /* r */", "    srl $t4, $t4, 5\n    addiu $t4, $t4, 4           /* r */")),
     E("REG_121_limb_run", "faces near the camera take the painted corners of a limb drawn before", (BOSS, "        s_paint = false; /* (left by the last limb that was not srLimbRun's) */\n        s_before = 0;\n", "")),
     E("REG_121_pose_put_off", "the drawing does not make the pose that was put off", (BOSS, "    boss_ps1_pose_now(m);\n\n", "")),
     E("REG_167_rival_blinks", "a hidden rival is drawn", ("dreamcast/game/boss/boss7.c", "if (!m->posed) /* hidden", "if (0) /* hidden")),
