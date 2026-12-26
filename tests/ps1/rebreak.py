@@ -220,6 +220,7 @@ BREAKS = [
     E("REG_125_release_holds", "the object engine is not linked", data=("build/ps1/playmenu/srush.elf", lambda b: b.replace(b"\0objects_update\0", b"\0objects_updatX\0"))),
     E("REG_127_old_results", "the old run's files stay", ("tests/ps1/emu/emulib.py", "    shutil.rmtree(folder, ignore_errors=True)\n    folder.mkdir(parents=True)", "    folder.mkdir(parents=True, exist_ok=True)")),
     E("REG_154_cut", "the whole line is dropped", ("tests/ps1/emu/emulib.py", 'l, maxsplit=1) if l.startswith("[PERF]") else [l])]', 'l, maxsplit=1) if False else [l])]')),
+    E("REG_170_one_program", "the folder is not taken", ("tests/ps1/emu/emulib.py", "    own_folder()\n    if not os.environ.get(\"REGRESS_NO_BUILD\"):\n        env", "    if not os.environ.get(\"REGRESS_NO_BUILD\"):\n        env")),
     E("REG_127_no_emulator", "a missing emulator is ignored", ("tests/ps1/emu/emulib.py", "    if not HOST.exists():\n        not_run(", "    if not HOST.exists():\n        print(")),
     E("REG_127_known", "an open bug that passes is not reported", ("tests/ps1/reglib.py", "            raise AssertionError(f\"REG-{n:03d} passes now", "            return; raise AssertionError(f\"REG-{n:03d} passes now")),
     # ---- the linked program and the disc (each one builds the release disc)

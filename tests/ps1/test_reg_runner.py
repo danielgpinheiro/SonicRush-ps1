@@ -1,6 +1,7 @@
 """Level 1: the test tools themselves. A check that could not run, or that finds old results, must never pass (REG-127)."""
 import contextlib
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -69,6 +70,32 @@ class Runner(unittest.TestCase):
                 mock.patch.dict("os.environ", REGRESS_STRICT="", REGRESS_WAIT="0"):
             with self.assertRaisesRegex(unittest.SkipTest, "NOT RUN: DuckStation"):
                 emulib.scenario.__wrapped__("two", "", 60)
+
+    @reg(170, "a second program changes the disc under the first one's runs: the numbers of one scene under the names of others")
+    def test_REG_170_one_program_at_a_time(self):
+        debug, out = self.out / "debug", self.out / "out"
+        debug.mkdir()
+        out.mkdir()
+        (debug / "game.bin").write_bytes(b"\0" * 24 + emulib.MARK + b"#" * 2000)
+        (debug / "game.cue").write_text("new")
+        (out / "game.bin").write_bytes(b"the first program's disc")
+        code = "import fcntl, sys; f = open(sys.argv[1], 'w'); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); sys.stdin.read()"
+        first = subprocess.Popen([sys.executable, "-c", code, out / "in_use"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(first.communicate)
+        self.assertEqual(first.stdout.readline(), "held\n")
+        clear = lambda: (emulib.own_folder.cache_clear(), emulib.disc.cache_clear())
+        old = emulib.own_folder.cache_info().currsize and emulib.own_folder()
+        self.assertFalse(old, "this process runs scenarios already")
+        self.addCleanup(clear)
+        with mock.patch.object(emulib, "OUT", out), mock.patch.object(emulib, "DEBUG", debug), mock.patch.object(emulib, "tools", lambda: None), \
+                mock.patch.dict("os.environ", REGRESS_STRICT="", REGRESS_WAIT="0", REGRESS_NO_BUILD="1"):
+            with self.assertRaisesRegex(unittest.SkipTest, "NOT RUN: another program uses"):
+                emulib.disc()
+            self.assertEqual((out / "game.bin").read_bytes(), b"the first program's disc")
+            first.communicate()                             # it ends: the folder is free
+            self.assertEqual(emulib.disc()[1], 24)
+            self.assertEqual((out / "game.cue").read_text(), "new")
+            emulib.own_folder().close()
 
     def finish(self, *states, strict=False):
         with contextlib.redirect_stdout(io.StringIO()) as o:

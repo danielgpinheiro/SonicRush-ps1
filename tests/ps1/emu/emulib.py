@@ -9,6 +9,7 @@ The disc is built once with a padded SRDEBUG.TXT; each scenario runs on a copy-o
 replaced. A run is used by several tests, and is made only once."""
 import array
 import contextlib
+import fcntl
 import functools
 import json
 import os
@@ -77,9 +78,28 @@ def tools():
 
 
 @functools.lru_cache(None)
+def own_folder():
+    """One program at a time uses OUT, until it ends: every run writes its keys into the one disc there, so a second program
+    would change the disc under the first (REG-170). Taken before that disc is made. Returns the open lock file."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    f = open(OUT / "in_use", "w")
+    end = time.monotonic() + float(os.environ.get("REGRESS_WAIT", "1200"))
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                f.close()
+                not_run(f"another program uses {OUT}")
+            time.sleep(1)
+
+
+@functools.lru_cache(None)
 def disc():
     """(path of the scenario disc, offset of the SRDEBUG.TXT sector's data)"""
     tools()
+    own_folder()
     if not os.environ.get("REGRESS_NO_BUILD"):
         env = dict(os.environ, SRDEBUG=MARK.decode() + "#" * (PAD - len(MARK)))
         r = subprocess.run(["tools/ps1/mkdisc.sh", "playmenudbg"], cwd=ROOT, env=env, capture_output=True, text=True)
@@ -109,6 +129,7 @@ def disc():
 @functools.lru_cache(None)
 def release_disc():
     tools()
+    own_folder()
     if not os.environ.get("REGRESS_NO_BUILD"):
         r = subprocess.run(["tools/ps1/mkdisc.sh", "playmenu"], cwd=ROOT, capture_output=True, text=True)
         if r.returncode:
