@@ -375,8 +375,23 @@ def _split_by_place(faces: list[list[bytes]], cell: float) -> list[list[list[byt
             + _split_by_place([f for i, f in enumerate(faces) if i not in low], cell))
 
 
-def _coalesce_limbs(raw_limbs, raw_verts, raw_faces, shift: int = 0, moving=()):
-    """Coalesce limbs sharing (mat, vis, visdef, flags, pal) up to 64 verts per limb.
+def _split_by_texels(faces: list[list[bytes]], scale: tuple[int, int]) -> list[list[list[bytes]]]:
+    """faces whose texture moves and repeats, in groups of at most 64 vertices and 192 texels each way: with the repeat the
+    first one starts in, that is what a corner's 8 bits can say (moveWindow in ps1/render/boss_ps1.cpp)"""
+    uv = [[struct.unpack_from("<2h", v, 14) for v in f] for f in faces]
+    ext = [(max(p[k] for f in uv for p in f) - min(p[k] for f in uv for p in f)) * abs(scale[k]) / 16384 for k in (0, 1)]
+    if len(faces) == 1 or len({v for f in faces for v in f}) <= 64 and max(ext) <= 190:
+        return [faces]
+    k = 0 if ext[0] > ext[1] else 1
+    by = sorted(range(len(faces)), key=lambda i: sum(p[k] for p in uv[i]) / len(uv[i]))
+    low = set(by[:len(by) // 2])
+    return (_split_by_texels([f for i, f in enumerate(faces) if i in low], scale)
+            + _split_by_texels([f for i, f in enumerate(faces) if i not in low], scale))
+
+
+def _coalesce_limbs(raw_limbs, raw_verts, raw_faces, shift: int = 0, moving={}):
+    """Coalesce limbs sharing (mat, vis, visdef, flags, pal) up to 64 verts per limb. moving: the materials whose texture
+    moves and their scales.
     Vertex UV byte pairs at MVTX+14 are already normalized per-face before coalescing."""
     cell = _cell(raw_verts, shift)
     groups: dict[tuple, list[tuple[int, list[bytes], list[bytes]]]] = {}
@@ -428,9 +443,9 @@ def _coalesce_limbs(raw_limbs, raw_verts, raw_faces, shift: int = 0, moving=()):
     for key in group_order:
         l_mat, l_vis, l_visdef, l_fl, pi_key, l_pad = key
         b_pi = 0 if pi_key < 0 else pi_key
-        if cell and pi_key >= 0 and not l_fl & LF_COLOUR and l_mat not in moving:
+        if pi_key >= 0 and not l_fl & LF_COLOUR and (cell or l_mat in moving):
             quads = [[vs[i] for i in struct.unpack_from("<4B", f, 4)[:f[0]]] for _pi, vs, fs in groups[key] for f in fs]
-            for part in _split_by_place(quads, cell):
+            for part in _split_by_texels(quads, moving[l_mat]) if l_mat in moving else _split_by_place(quads, cell):
                 vmap: dict[bytes, int] = {}
                 fs = [struct.pack("<BBH4B", len(q), 0, 0, *([vmap.setdefault(v, len(vmap)) for v in q] + [0])[:4]) for q in part]
                 flush_batch(b_pi, l_mat, l_vis, l_visdef, l_fl, l_pad, list(vmap), fs)
@@ -1208,7 +1223,8 @@ def build_boss_pak(boss_key: str, out_path: Path, stride: int = 2, files: list[s
             m_limbs, m_verts, m_faces = _limbs_along(raw_limbs, raw_verts, raw_faces, along, float(scale))
         else:
             m_limbs, m_verts, m_faces = _coalesce_limbs(raw_limbs, raw_verts, raw_faces, 14 if boss_key in WHOLE_ARENA else shift,
-                                                        {i for i, mb in enumerate(m_mats) if struct.unpack_from("<H", mb, 2)[0] & MF_UVANIM})
+                                                        {i: struct.unpack_from("<2i", mb, 8) for i, mb in enumerate(m_mats)
+                                                         if struct.unpack_from("<H", mb, 2)[0] & (MF_UVANIM | 15) == MF_UVANIM | 3})
 
         joints += m_joints
         palettes += m_pals

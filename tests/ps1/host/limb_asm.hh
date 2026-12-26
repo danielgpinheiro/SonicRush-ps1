@@ -144,6 +144,7 @@ static void limbCall(uint32_t entry, SrLimbDrawArgs *a, const uint32_t *pal, uin
     const uint32_t w[17] = {V, F, a->nv, a->nf, a->pageHi, a->clutHi, a->cullMode, M, O + (uint32_t)((a->ot - g_ot) * 4), 0,
                             a->cap, 0, 0, a->zShift, a->tintRgb, a->near, 0};
     for (int k = 0; k < 17; k++) wr<uint32_t>(A + k * 4, w[k]);
+    wr<uint32_t>(A + 68, a->window);
     run(entry, A, P, L);
     if (last) *last = rd<uint32_t>(L);
     limbPackets(a);
@@ -156,6 +157,7 @@ void srLimbTransform(SrLimbRec *out, const void *verts, unsigned n) {
     memcpy(out, mips::ram + 0x30000, n * 8);
 }
 void srLimbDraw(SrLimbDrawArgs *a) { limbCall(LIMB_DRAW, a, nullptr, nullptr); }
+void srLimbDrawWin(SrLimbDrawArgs *a) { limbCall(LIMB_WIN, a, nullptr, nullptr); }
 void srLimbDrawMixed(SrLimbDrawArgs *a, const uint32_t *pal, uint32_t *last) { limbCall(LIMB_MIXED, a, pal, last); }
 unsigned srLimbCodes(unsigned nv, uint8_t *code) {
     mips::run(LIMB_CODES, nv, 0x80020000, 0);

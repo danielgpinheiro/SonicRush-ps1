@@ -895,6 +895,37 @@ int main() {
 }
 """, pak)
 
+    @reg(121, "P19: the texture window that repeats a moving texture shows other texels, or is left on for the next face")
+    def test_REG_121_moving_repeats(self):
+        # a face over `span` repeats of a texture of 64 at (64, 128) of its page, moving 24 texels a frame. Up to 255 texels go
+        # as one packet with the GPU's texture window; more are cut at the repeats
+        for span, packets in ((3, 1), (5, 5)):
+            m = Mesh(8, [(-1, (0, 0, 0))]).limb(self.QUAD, [(0, 1, 2, 3)], cull=0x1003)
+            m.tails[0] = [struct.pack("<2h", u * 4, v * 4) for u, v in ((0, 32), (64 * span, 32), (0, 0), (64 * span, 0))]
+            pak = m.pak([self.matset({(0, 0): {"a": [4096] * 9, "d": [4096] * 9, "e": [1536 * (i % 8) for i in range(9)], "f": [0] * 9}}, 9, 3)])
+            pak = pak.replace(struct.pack("<BBHHHHH", 0, 0, 0, 0, 0, 256, 256), struct.pack("<BBHHHHH", 0, 0, 0, 64, 128, 64, 64), 1)
+            boss(self.MATSET + r"""
+int main() {
+    load(); play("set.nsbma");
+    for (int f = 0; f < 8; f++) {
+        frame(f);
+        memset(g_px, 0, sizeof g_px); memset(g_hits, 0, sizeof g_hits);
+        gpuRun();
+        CHECK(!g_window, "frame %%d: the window stays on: %%05x", f, g_window);
+        CHECK((int)g_list.size() <= %d + (%d > 1), "frame %%d: %%d packets", f, (int)g_list.size());
+        int n = 0, x0 = 999, x1 = 0;
+        for (int x = 0; x < 320; x++) if (g_px[120][x].drawn) { x0 = std::min(x0, x); x1 = std::max(x1, x); }
+        for (int x = x0 + 1; x < x1; x++, n++) {
+            const Pixel &p = g_px[120][x];
+            const int want = ((x - x0) * 64 * %d / (x1 - x0 + 1) + 24 * f) & 63, off = (p.u - want) & 63;
+            CHECK(p.drawn && p.u >= 64 && p.u < 128 && p.v >= 128 && p.v < 192, "frame %%d: pixel %%d outside the texture: %%d, %%d", f, x - x0, p.u, p.v);
+            CHECK(off <= 6 || off >= 58, "frame %%d: pixel %%d shows texel %%d for %%d", f, x - x0, p.u - 64, want);
+        }
+        CHECK(n > 30, "frame %%d: %%d pixels", f, n);
+    }
+}
+""" % (packets, packets, span), pak)
+
     @reg(149, "materials without light are white instead of their own colour")
     def test_REG_149_own_colours(self):
         def draw(dif, lit, tails=None, extra=""):

@@ -146,8 +146,8 @@ def limb_asm(source=None):
     with tempfile.TemporaryDirectory() as d:
         elf = f"{d}/limb.elf"
         tool("gcc", "-march=mips1", "-mabi=32", "-msoft-float", "-nostdlib", "-Wl,-Ttext=0x80010000,-e,srLimbDraw",
-             "-o", elf, source or ROOT / "ps1/render/limb_hot.S")
+             "-o", elf, source or ROOT / "ps1/render/limb_hot.S", ROOT / "ps1/render/limb_win.S")
         tool("objcopy", "-O", "binary", "-j", ".text", elf, f"{d}/limb.bin")
         s = {m[2]: m[1] for m in re.finditer(r"([0-9a-f]{8}) T (\w+)", tool("nm", elf))}
-        names = {"TRANSFORM": "srLimbTransform", "DRAW": "srLimbDraw", "FACES": "srLimbFaces", "MIXED": "srLimbDrawMixed", "CODES": "srLimbCodes", "RUN": "srLimbRun"}
+        names = {"TRANSFORM": "srLimbTransform", "DRAW": "srLimbDraw", "WIN": "srLimbDrawWin", "FACES": "srLimbFaces", "MIXED": "srLimbDrawMixed", "CODES": "srLimbCodes", "RUN": "srLimbRun"}
         return (Path(d) / "limb.bin").read_bytes(), tuple(f"-DLIMB_{k}=0x{s[v]}u" for k, v in names.items())

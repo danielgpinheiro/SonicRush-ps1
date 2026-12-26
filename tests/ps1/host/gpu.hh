@@ -51,6 +51,9 @@ static void gpuClear() {
 static int lo16(uint32_t v) { return (int16_t)v; }
 
 /* one triangle by the GPU's rules: a pixel's top-left corner is sampled, right and bottom edges are left out */
+/* GP0(E2h): the texture window, mask and place in steps of 8 */
+static uint32_t g_window;
+static unsigned windowed(unsigned c, unsigned mask, unsigned at) { return (c & ~(mask * 8)) | (at & mask) * 8; }
 static void tri(const int *x, const int *y, const int *u, const int *v, Pixel base) {
     const long area = (long)(x[1] - x[0]) * (y[2] - y[0]) - (long)(x[2] - x[0]) * (y[1] - y[0]);
     if (!area) return;
@@ -72,8 +75,8 @@ static void tri(const int *x, const int *y, const int *u, const int *v, Pixel ba
             long su = 0, sv = 0;
             for (int k = 0; k < 3; k++) { su += w[k] * u[o[k]]; sv += w[k] * v[o[k]]; }
             Pixel p = base;
-            p.u = (uint16_t)((su / A) & 255);
-            p.v = (uint16_t)((sv / A) & 255);
+            p.u = (uint16_t)windowed((su / A) & 255, g_window & 31, g_window >> 10 & 31);
+            p.v = (uint16_t)windowed((sv / A) & 255, g_window >> 5 & 31, g_window >> 15 & 31);
             g_px[py][px] = p;
             g_hits[py][px]++;
         }
@@ -94,6 +97,7 @@ static void gpuRun() {
     g_order.assign(g_list.rbegin(), g_list.rend());
     std::stable_sort(g_order.begin(), g_order.end(), [](Packet *a, Packet *b) { return a->z > b->z; });
     unsigned page = 0;
+    g_window = 0;
     for (Packet *p : g_order) {
         const uint32_t *w = p->w.data(), *end = w + p->w.size();
         while (w < end) {
@@ -103,7 +107,8 @@ static void gpuRun() {
             b.semi = op & 2;
             b.col = *w & 0xffffff;
             if (op == 0xE1) { page = *w++ & 0x1ff; continue; }
-            if (op == 0xE2 || op == 0) { w++; continue; }
+            if (op == 0xE2) { g_window = *w++ & 0xfffff; continue; }
+            if (op == 0) { w++; continue; }
             if ((op & 0xE0) == 0x20) {
                 CHECK(!(op & 0x10), "gouraud packet %02x is not in this GPU", op);
                 const bool tex = op & 4;

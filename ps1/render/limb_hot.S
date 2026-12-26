@@ -6,8 +6,22 @@
  *   bucket, and emits POLY_FT4 (Z-order) / POLY_FT3 directly into the DMA arena & OT.
  *   P19: a limb wholly inside the view needs no test a face; of any other each point gets a code (srLimbCodes), a limb
  *   wholly outside is left there, and only faces with a point near the camera or far out take the GPU's size check.
+ * limb_win.S takes srLimbDraw from here a second time as srLimbDrawWin (LIMB_WIN): each packet with a texture window.
  * A vertex is 12 bytes: int16 x, y, z, uint16 palette index, uint8 u, v, 2 bytes unused (pm1.hh kVtxBytes).
  */
+#ifdef LIMB_WIN
+#define srLimbDraw srLimbDrawWin
+#define PRE 4                   /* a packet's own words start one later: the window comes first, its reset last */
+#define ROOM 12
+#define SPENT lui $v0, 0xe200
+#define WINDOW(at) sw $ra, 4($s3); sw $v0, at($s3)
+#else
+#define PRE 0
+#define ROOM 10
+#define SPENT
+#define WINDOW(at)
+#endif
+
 #define RTPT  cop2 0x0280030
 #define RTPS  cop2 0x0180001
 #define NCLIP cop2 0x01400006
@@ -17,6 +31,7 @@
 #define ALL   0x00ef013f        /* (239 << 16 | 319) - sxy: bits 15 / 31 are set right of / below the view */
 
     .set reorder
+#ifndef LIMB_WIN
     .section .text.srLimbTransform, "ax", @progbits
     .global srLimbTransform
     .type srLimbTransform, @function
@@ -84,6 +99,8 @@ srLimbTransform:
     jr $ra
     nop
 
+#endif
+
 /* -------------------------------------------------------------------------
  * void srLimbDraw(SrLimbDrawArgs *a0)
  *
@@ -92,7 +109,7 @@ srLimbTransform:
  *  16: pageHi 20: clutHi 24: cullMode
  *  28: arena  32: ot     36: used    40: cap
  *  44: prims  48: words  52: zShift  56: tintRgb
- *  60: near   64: codes (out)
+ *  60: near   64: codes (out)            68: window (srLimbDrawWin)
  * ------------------------------------------------------------------------- */
     .section .text.srLimbDraw, "ax", @progbits
     .global srLimbDraw
@@ -111,6 +128,10 @@ srLimbDraw:
     sw $fp, 36($sp)
     move $s0, $a0
     lui $s7, 0x1f80             /* Scratchpad base 0x1F800000 */
+#ifdef LIMB_WIN
+    sw $ra, 0($sp)
+    lw $ra, 68($s0)             /* the window's command word */
+#endif
 
     /* --- Pass 1: Transform nv vertices into Scratchpad (8 B/vert) ---
      * a3 collects bit 15 / 31 of sxy and of ALL - sxy: 0 = every point is on the screen. A triple's own are added while
@@ -259,9 +280,9 @@ srLimbDraw:
     addu $s2, $s2, $s1          /* the end of the faces */
     sll $t1, $t1, 2
     addu $s3, $t0, $t1          /* cur = &arena[used] */
-    addiu $t2, $t2, -10
+    addiu $t2, $t2, -ROOM
     sll $t2, $t2, 2
-    addu $s4, $t0, $t2          /* lim = &arena[cap - 10] */
+    addu $s4, $t0, $t2          /* lim = &arena[cap - 10 (a window: 12)] */
     bgtu $s3, $s4, .Lret        /* arena full */
     lw $s5, 32($s0)             /* ot */
     lw $a0, 20($s0)             /* clutHi */
@@ -339,21 +360,23 @@ srLimbDraw:
     or $t6, $t6, $a0            /* clutHi */
     or $t7, $t7, $a1            /* pageHi */
     bltz $t8, .LtriA
-    lui $v0, 0x0900             /* 9 words, i0..i3 already in Z-order */
+    lui $v0, 0x0900 + PRE * 0x80             /* 9 words, i0..i3 already in Z-order */
     or $t5, $t5, $v0
     lw $t1, 0($t3)              /* sxy3 */
     lhu $t2, 6($t3)             /* uv3 */
     sw $t5, 0($s3)
-    sw $a2, 4($s3)
-    swc2 $12, 8($s3)
-    sw $t6, 12($s3)
-    swc2 $13, 16($s3)
-    sw $t7, 20($s3)
-    swc2 $14, 24($s3)
-    sw $t0, 28($s3)
-    sw $t1, 32($s3)
-    sw $t2, 36($s3)
-    addiu $s3, $s3, 40
+    sw $a2, 4 + PRE($s3)
+    swc2 $12, 8 + PRE($s3)
+    sw $t6, 12 + PRE($s3)
+    swc2 $13, 16 + PRE($s3)
+    sw $t7, 20 + PRE($s3)
+    swc2 $14, 24 + PRE($s3)
+    sw $t0, 28 + PRE($s3)
+    sw $t1, 32 + PRE($s3)
+    sw $t2, 36 + PRE($s3)
+    SPENT
+    WINDOW(44)
+    addiu $s3, $s3, 40 + PRE * 2
     addiu $a3, $a3, 1
     bgtu $s3, $s4, .Lfdone      /* arena full */
 .LnA:
@@ -361,19 +384,21 @@ srLimbDraw:
     bne $s1, $s2, .LfA
     b .Lfdone
 .LtriA:
-    lui $v0, 0x0700             /* 7 words */
+    lui $v0, 0x0700 + PRE * 0x80             /* 7 words */
     or $t5, $t5, $v0
     lui $v0, 0x0800
     xor $v0, $a2, $v0           /* 2C -> 24 */
     sw $t5, 0($s3)
-    sw $v0, 4($s3)
-    swc2 $12, 8($s3)
-    sw $t6, 12($s3)
-    swc2 $13, 16($s3)
-    sw $t7, 20($s3)
-    swc2 $14, 24($s3)
-    sw $t0, 28($s3)
-    addiu $s3, $s3, 32
+    sw $v0, 4 + PRE($s3)
+    swc2 $12, 8 + PRE($s3)
+    sw $t6, 12 + PRE($s3)
+    swc2 $13, 16 + PRE($s3)
+    sw $t7, 20 + PRE($s3)
+    swc2 $14, 24 + PRE($s3)
+    sw $t0, 28 + PRE($s3)
+    SPENT
+    WINDOW(36)
+    addiu $s3, $s3, 32 + PRE * 2
     addiu $a3, $a3, 1
     bgtu $s3, $s4, .Lfdone
     addiu $s1, $s1, 8
@@ -467,21 +492,23 @@ srLimbDraw:
     or $t6, $t6, $a0            /* clutHi */
     or $t7, $t7, $a1            /* pageHi */
     bltz $t8, .LtriB
-    lui $v0, 0x0900             /* 9 words, i0..i3 already in Z-order */
+    lui $v0, 0x0900 + PRE * 0x80             /* 9 words, i0..i3 already in Z-order */
     or $t5, $t5, $v0
     lw $t1, 0($t3)              /* sxy3 */
     lhu $t2, 6($t3)             /* uv3 */
     sw $t5, 0($s3)
-    sw $a2, 4($s3)
-    swc2 $12, 8($s3)
-    sw $t6, 12($s3)
-    swc2 $13, 16($s3)
-    sw $t7, 20($s3)
-    swc2 $14, 24($s3)
-    sw $t0, 28($s3)
-    sw $t1, 32($s3)
-    sw $t2, 36($s3)
-    addiu $s3, $s3, 40
+    sw $a2, 4 + PRE($s3)
+    swc2 $12, 8 + PRE($s3)
+    sw $t6, 12 + PRE($s3)
+    swc2 $13, 16 + PRE($s3)
+    sw $t7, 20 + PRE($s3)
+    swc2 $14, 24 + PRE($s3)
+    sw $t0, 28 + PRE($s3)
+    sw $t1, 32 + PRE($s3)
+    sw $t2, 36 + PRE($s3)
+    SPENT
+    WINDOW(44)
+    addiu $s3, $s3, 40 + PRE * 2
     addiu $a3, $a3, 1
     bgtu $s3, $s4, .Lfdone      /* arena full */
 .LnB:
@@ -489,19 +516,21 @@ srLimbDraw:
     bne $s1, $s2, .LfB
     b .Lfdone
 .LtriB:
-    lui $v0, 0x0700             /* 7 words */
+    lui $v0, 0x0700 + PRE * 0x80             /* 7 words */
     or $t5, $t5, $v0
     lui $v0, 0x0800
     xor $v0, $a2, $v0           /* 2C -> 24 */
     sw $t5, 0($s3)
-    sw $v0, 4($s3)
-    swc2 $12, 8($s3)
-    sw $t6, 12($s3)
-    swc2 $13, 16($s3)
-    sw $t7, 20($s3)
-    swc2 $14, 24($s3)
-    sw $t0, 28($s3)
-    addiu $s3, $s3, 32
+    sw $v0, 4 + PRE($s3)
+    swc2 $12, 8 + PRE($s3)
+    sw $t6, 12 + PRE($s3)
+    swc2 $13, 16 + PRE($s3)
+    sw $t7, 20 + PRE($s3)
+    swc2 $14, 24 + PRE($s3)
+    sw $t0, 28 + PRE($s3)
+    SPENT
+    WINDOW(36)
+    addiu $s3, $s3, 32 + PRE * 2
     addiu $a3, $a3, 1
     bgtu $s3, $s4, .Lfdone
     addiu $s1, $s1, 8
@@ -607,10 +636,14 @@ srLimbDraw:
     lw $s6, 28($sp)
     lw $s7, 32($sp)
     lw $fp, 36($sp)
+#ifdef LIMB_WIN
+    lw $ra, 0($sp)
+#endif
     addiu $sp, $sp, 40
     jr $ra
     nop
 
+#ifndef LIMB_WIN
 /* -------------------------------------------------------------------------
  * void srLimbFaces(SrLimbDrawArgs *a0): srLimbDraw's second half, for points that are in the scratchpad already (every
  * record is looked at, whatever nv says).
@@ -1017,3 +1050,4 @@ srLimbRun:
     lw $s6, 48($sp)
     addiu $sp, $sp, 56
     jr $ra
+#endif

@@ -32,7 +32,7 @@ render/bac.cpp \
 render/bench.cpp
 
 ifeq ($(MODEL_BENCH),1)
-SRCS += render/pm1.cpp render/limb_hot.S render/clip.S
+SRCS += render/pm1.cpp render/limb_hot.S render/limb_win.S render/clip.S
 ifneq ($(CORE),1)
 SRCS += render/modelbench.cpp
 endif

@@ -22,6 +22,7 @@ SECTIONS {
         .bossrtovl {
             __sru_bossrtovl_start = .;
             *boss_ps1.o(.text* .rodata* .data* .sdata*)
+            *limb_win.o(.text*)
             . = ALIGN(4);
             __sru_bossrtovl_end = .;
         }

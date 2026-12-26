@@ -21,6 +21,7 @@ struct SrLimbDrawArgs {
     uint32_t tintRgb;     /* +56: 0x00BBGGRR modulation color (0x00808080 = neutral 1.0x) */
     uint32_t near;        /* +60: not 0 = a point of the limb may be behind the camera's plane */
     uint32_t codes;       /* +64 (out): the points' codes together (srLimbCodes); 0 = nothing was left out for its size or depth */
+    uint32_t window;      /* +68: srLimbDrawWin's GP0(E2h) word */
 };
 
 /* a material ready to draw */
@@ -57,6 +58,7 @@ static_assert(sizeof(SrLimbRun) == 96 || sizeof(void *) != 4, "limb_hot.S srLimb
 extern "C" {
 void srLimbTransform(SrLimbRec *out, const void *verts, unsigned count);
 void srLimbDraw(SrLimbDrawArgs *args);
+void srLimbDrawWin(SrLimbDrawArgs *args); /* each packet between args->window and its reset */
 void srLimbRun(SrLimbRun *run);
 void srLimbDrawMixed(SrLimbDrawArgs *args, const uint32_t *gtePal, uint32_t *lastPiPtr);
 void srLimbFaces(SrLimbDrawArgs *args);

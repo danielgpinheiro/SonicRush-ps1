@@ -580,8 +580,10 @@ static inline int modelOtz(int32_t avg, int toBase) {
 static uint32_t s_before = 0;
 static bool s_paint = false;
 static uint32_t *limbPrim(unsigned words, int otz) {
-    uint32_t *p = chainPrim(words + (s_before ? 1u : 0u), otz);
+    const bool window = s_before >> 24 == 0xe2u; /* a texture window goes back after the primitive */
+    uint32_t *p = chainPrim(words + (s_before ? 1u : 0u) + (window ? 1u : 0u), otz);
     if (p && s_before) *p++ = s_before;
+    if (p && window) p[words] = 0xe2000000u;
     return p;
 }
 /* a DS colour (5 bits a channel) as a GPU tint, 0x80 = the texture as it is */
@@ -1979,8 +1981,42 @@ static int log2Of(unsigned v) {
     return v == 1 ? n : -1;
 }
 
+/* A limb whose texture moves and repeats, for srLimbDrawWin: its points with their texels counted on over the repeats
+ * (s_w->uvVerts), the GPU's texture window does the repeating. 0: not for this texture, or the limb spans more texels
+ * than a corner can say; emitMoving cuts such faces. */
+__attribute__((noinline, optimize("O2"))) static uint32_t moveWindow(const uint8_t *verts, unsigned nv, const uint8_t *me, const uint8_t *te,
+                                                                     const MatState *st, unsigned mflags) {
+    const int w = le16(te + 8), h = le16(te + 10), x = le16(te + 4), y = le16(te + 6);
+    if ((mflags & 15u) != 3u || w < 8 || h < 8 || (w & (w - 1)) || (h & (h - 1)) || w > 256 || h > 256 || (x & (w - 1)) || (y & (h - 1)) || nv > 64) return 0;
+    int a = (int32_t)le32(me + 8), d = (int32_t)le32(me + 12), e = ((int32_t)le32(me + 16) * w) >> 12,
+        f = ((int32_t)le32(me + 20) * h) >> 12;
+    if (st) { a = st->a; d = st->d; e = st->e; f = st->f; }
+    int u0 = 0x7fffffff, u1 = -0x7fffffff, v0 = u0, v1 = u1;
+    uint32_t *o = reinterpret_cast<uint32_t *>(s_w->uvVerts);
+    const uint32_t *in = reinterpret_cast<const uint32_t *>(verts);
+    for (unsigned i = 0; i < nv; i++, in += 3, o += 3) {
+        const uint32_t xy = in[0], z = in[1], uv = in[2];
+        const int u = (((int16_t)uv * a) >> 14) + e, v = (((int32_t)uv >> 16) * d >> 14) + f;
+        o[0] = xy; o[1] = z;
+        o[2] = ((uint32_t)u & 0xffu) | ((uint32_t)v & 0xffu) << 8;
+        if (u < u0) u0 = u;
+        if (u > u1) u1 = u;
+        if (v < v0) v0 = v;
+        if (v > v1) v1 = v;
+    }
+    /* counted from the repeat of the first texel */
+    const int uAt = u0 & -w, vAt = v0 & -h;
+    if (u1 - uAt > 255 || v1 - vAt > 255) return 0;
+    if ((uAt | vAt) & 255) {
+        const uint32_t off = ((uint32_t)uAt & 255u) | ((uint32_t)vAt & 255u) << 8;
+        o = reinterpret_cast<uint32_t *>(s_w->uvVerts) + 2;
+        for (unsigned i = 0; i < nv; i++, o += 3) *o = ((*o | 0x10000u) - (off & 0xff00u) & 0xff00u) | ((*o - off) & 0xffu);
+    }
+    return 0xe2000000u | (uint32_t)(-w & 255) >> 3 | (uint32_t)(-h & 255) >> 3 << 5 | (uint32_t)x >> 3 << 10 | (uint32_t)y >> 3 << 15;
+}
+
 struct FaceLook { uint32_t pageHi, clutHi, tint; unsigned cull; bool trans; int zScale; bool sky; };
-__attribute__((noinline, optimize("O2"))) static int emitMoving(const uint8_t *verts, const uint8_t *faces, unsigned nv, unsigned nf, const uint8_t *me, const uint8_t *te,
+__attribute__((noinline, optimize("Os"))) static int emitMoving(const uint8_t *verts, const uint8_t *faces, unsigned nv, unsigned nf, const uint8_t *me, const uint8_t *te,
                       const MatState *st, unsigned mflags, const FaceLook &k) {
     const UvAxis us = {le16(te + 8), le16(te + 4), (mflags & 1u) != 0, (mflags & 4u) != 0, le16(te + 8) << (te[1] >> 2 & 1), log2Of(le16(te + 8))},
                  vs = {le16(te + 10), le16(te + 6), (mflags & 2u) != 0, (mflags & 8u) != 0, le16(te + 10) << (te[1] >> 3 & 1), log2Of(le16(te + 10))};
@@ -2264,9 +2300,9 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
         run.matReach = matReach;
     }
     /* what srLimbDraw left out of the limb just drawn: a point behind the camera or far out */
-    auto splitNear = [&]() __attribute__((noinline)) {
+    auto splitNear = [&](uint32_t before = 0) __attribute__((noinline)) {
         s_paint = false; /* (left by the last limb that was not srLimbRun's) */
-        s_before = 0;
+        s_before = before;
         cf.used = da.used; cf.prims = da.prims; cf.words = da.words;
         chainFastEnd(cf);
         totalDrawn += (int)da.prims + nearFaces(da, zScale);
@@ -2399,6 +2435,24 @@ int boss_ps1_model_draw_ex(const BossModel *m, const dcm_mtx_t *pal, const dcm_m
         s_paint = (lflags & 2u) != 0 && blink == 0;
         s_before = untex && isTrans ? 0xE1000200u | blend : 0;
         const bool moving = (mflags & kMfUvAnim) && !untex;
+        if (moving && fastAsm && !mixedPal && !s_paint) {
+            const uint32_t window = moveWindow(baseV, countV, me, texS->data + (mh.ft + texIdx) * 12u, st && (st->what & 4u) ? st : nullptr, mflags);
+            if (window) {
+                if (pi != lastPi && pi < np) {
+                    gteLoadFast(s_gtePal[pi]);
+                    lastPi = pi;
+                }
+                da.verts = s_w->uvVerts; da.faces = baseF;
+                da.nv = countV; da.nf = nf;
+                da.pageHi = pageHi; da.clutHi = clutHi;
+                da.cullMode = cullMode;
+                da.near = near;
+                da.window = window;
+                srLimbDrawWin(&da);
+                if (da.near && (da.codes & 48u)) splitNear(window);
+                continue;
+            }
+        }
 
         if (fastAsm && !untex && !moving && !s_paint) {
             da.verts = baseV; da.faces = baseF;
