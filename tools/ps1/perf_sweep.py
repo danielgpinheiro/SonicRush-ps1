@@ -46,7 +46,7 @@ def scenes():
             out[f"cpu{z + 1}{a + 1}"] = (f"vs={z},{a},{z & 1},{1 - (z & 1)},1 card=0", 4500, "1200:Right:1")
             out[f"pads{z + 1}{a + 1}"] = (f"vs={z},{a},{z & 1},{1 - (z & 1)},0 card=0", 4500, "1200:Right:1 1200:2:Right:1")
     for n in range(7):
-        out[f"special{n + 1}"] = (f"special={n},1 card=0", 6000, "")
+        out[f"special{n + 1}"] = (f"special={n},1 card=0", 6000, st.special_route())
     for c in (0, 1):
         out[f"transform{c}"] = (f"cutscene=4,{c},{c} card=0", 3000, "")
         out[f"demo{c + 1}"] = (f"cutscene=3,{c + 1},{c} card=0 autopress=60", 4000, "")

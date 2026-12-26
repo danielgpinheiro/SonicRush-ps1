@@ -11,6 +11,14 @@ BOSSES = [(z, 2, c) for z in range(8) for c in (0, 1)]
 WHO = ("son", "blz")
 
 
+def special_route():
+    """a Special Stage played: Start leaves the page of the controls, then from side to side with attacks and trick buttons"""
+    return tap(1100, "Start") + "".join(
+        f"{f}:{b}:1 {f + 50}:{b}:0 " + tap(f + 20, "Cross") + tap(f + 40, t)
+        for f, b, t in ((1300 + 60 * i, ("Left", "Right", "Right", "Left")[i % 4], ("Circle", "Square", "Triangle")[i % 3])
+                        for i in range(75)))
+
+
 def route(frames):
     s = "1200:Right:1 "
     s += "".join(tap(f, "Cross", 12) for f in range(1300, frames, 90))
