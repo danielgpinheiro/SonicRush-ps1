@@ -1113,6 +1113,7 @@ static void texFrameBegin() {
     }
 }
 
+bool g_srStageHidden;
 void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool second) {
     const int kScreenH = g_srViewH;
     static uint32_t pinMask; /* the cells this frame draws from: the second view keeps the first one's */
@@ -1226,7 +1227,7 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool s
             }
         }
     }
-    drawBg(pack, camX, camY, frame, occLo, occHi);
+    if (!g_srStageHidden) drawBg(pack, camX, camY, frame, occLo, occHi);
     unsigned uploaded = 0;
     for (unsigned k = 0; k < nids; k++) {
         const unsigned slot = texAlloc(ids[k], pinMask);
@@ -1268,6 +1269,7 @@ void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool s
             }
         }
     }
+    if (g_srStageHidden) return; /* the cache is ready for the moment the title card goes */
     int waterSplitY = kScreenH;
 #if SR_CORE && SR_MODEL_BENCH
     if (s_zfxAttached && pack.zone == 1 && (g_obj_camera[0].flags & 0x1000000u) && !(g_obj_camera[0].flags & 0x2000000u)) {

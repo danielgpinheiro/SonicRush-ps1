@@ -331,7 +331,8 @@ BREAKS = [
     E("REG_169_included_assembly", "the build does not know the include", ("ps1/build.mk", "render/limb_win.o: $(ROOT)/ps1/render/limb_hot.S\n", "")),
     E("REG_173_music_last", "the files in the order of the script", ("tools/ps1/mkdisc.sh", "sorted(lines, key=rank)", "lines"), tier="build"),
     E("REG_173_parts", "the members in the order of their hashes", ("tools/ps1/pack_vfs.py", "key=lambda t: load_order(t[1])", "key=lambda t: t[0]"), tier="build"),
-    E("REG_173_card", "one sector at a time", (SPR, "= malloc(2 * 2048);", "= nullptr;"), tier="emu"),
+    E("REG_173_card", "one sector at a time", (SPR, "    if (!sr_cdStream(first, 16, sr::chainBorrow(16 * 2048), 16, uiBgSink, nullptr)) return false;\n", "    for (unsigned k = 0; k < 16; k++)\n        if (!sr_cdReadBlocking(first + k, 1, g_srSector2k) || !uiBgSink(nullptr, g_srSector2k, k, 1)) return false;\n"), tier="emu"),
+    E("REG_174_card_whole", "the act drawn behind the title card", ("ps1/game/core.cpp", "g_srStageHidden = s_hasUi && ui_titlecard_covers();", "g_srStageHidden = false;"), tier="emu"),
     E("REG_144_overlay_parts", "the linker merges the strings", ("ps1/build.mk", "$(ZONES_OVL_OBJS): CPPFLAGS += -fno-merge-constants\n", ""), tier="build", build=["playmenu", "playmenudbg"]),
     E("REG_145_objects", "the places in the texture are not written", data=(PACKS + "Z3GMK.PAK", every(b"MVTX", 12, 8, bytes(2)))),
 ]

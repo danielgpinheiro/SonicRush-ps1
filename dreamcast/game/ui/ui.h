@@ -128,6 +128,9 @@ typedef float ui_f;
 float ui_titlecard_light_scale(void);
 #endif
 int ui_titlecard_player_draw(s32 *speed, s32 eye[3], s32 at[3], s32 *x, s32 *y, int *zoom);
+#ifdef SRUSH_PS1
+int ui_titlecard_covers(void);
+#endif
 /* depth band for that close-up (PVR 1/w): above the title card BG quads (z 100 + 0.01 per quad),
  * below the title card sprites, which ui_draw_tr moves up by UI_TC_GAP while the close-up shows */
 #define UI_TC_GAP 2000.0f

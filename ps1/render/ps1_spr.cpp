@@ -4,7 +4,6 @@
 #include "srbuild.h"
 
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 #include <psyqo/gpu.hh>
 #include "debug_overlay.h"
@@ -381,16 +380,11 @@ __attribute__((optimize("Os"))) static bool uiBgLoad(int idx, const char *id) {
     const bool cldm = id[0] == 'c';
     const uint32_t first = lba + (uint32_t)idx * 16u;
     s_uiBgSlot = cldm ? 116 : 117;
-    /* in one read, through 4 KiB of the heap: a read of one sector costs 8 vblanks, one of 16 costs 14 (REG-173) */
-    void *const ring = malloc(2 * 2048);
-    bool ok = ring && sr_cdStream(first, 16, ring, 2, uiBgSink, nullptr);
-    free(ring);
-    if (!ring) {
-        ok = true;
-        for (unsigned sec = 0; ok && sec < 16; sec++)
-            ok = sr_cdReadBlocking(first + sec, 1, g_srSector2k) && uiBgSink(nullptr, g_srSector2k, sec, 1);
-    }
-    if (!ok) return false;
+    /* in one read, through the drawing buffers (nothing is in this frame's list yet while the game's step runs): a read
+     * of one sector costs 8 vblanks, one of 16 costs 14, and the final boss's fight has no 4 KiB of heap to spare
+     * (REG-173) */
+    if (!sr_cdStream(first, 16, sr::chainBorrow(16 * 2048), 16, uiBgSink, nullptr)) return false;
+    if (sr::chainUsed()) sr::chainBegin();
     SR_DBG(sr_dbgVramMark((int)s_uiPageX, (int)s_uiPageY, 64, 256));
     s_uiBgCur = idx;
     return true;

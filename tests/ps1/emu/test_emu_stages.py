@@ -269,6 +269,12 @@ class Stages(Case):
         r = self.ran(act(0, 0, 0))
         self.assertLessEqual(r.word("g_srCdReads"), 36, "reads until the act runs (31 with one read for the picture, 46 with 16)")
 
+    @reg(174, "the title card loses its background, the act shows through it: the drawing list is full")
+    def test_REG_174_card_whole(self):
+        for c in (0, 1):    # (no button is pressed: the routes above leave the card early)
+            r = self.ran(scenario(f"card_41{c}", f"story=4,1,{c} card=0", 1480, ""))
+            self.assertEqual(r.word("g_srChainOverflows"), 0, f"{name(4, 1, c)}: packets were dropped behind the title card")
+
     @reg(91, "an act or a boss loads more slowly than the baseline")
     def test_REG_091_load_times(self):
         for s, r in self.each(ACTS, act):

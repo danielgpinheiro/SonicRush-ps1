@@ -226,19 +226,26 @@ struct Emit {
 __attribute__((optimize("O2"))) void emitStrip(const EdgeBuf &l, const EdgeBuf &r, const Emit &e, ChainFast &cf) {
     if (!l.n || !r.n) return;
     const int n = l.n > r.n ? l.n : r.n;
-    const int sl = n / l.n, sr = n / r.n;   /* how many of the finer edge's points a point of the coarser stands for */
-    int il = 0, ir = 0;
+    /* the counts are 1, 2, 4 or 8: a point of the coarser edge stands for 1 << hl (hr) of the finer's */
+    int hl = 0, hr = 0;
+    while (l.n << hl < n) hl++;
+    while (r.n << hr < n) hr++;
     unsigned cull = e.cull;
-    const int guard = 12 << e.zs;
+    const int guard = 12 << e.zs, nearCut = e.nearCut;
+    /* a piece begins with the two points the last one ended with */
+    const Pt *pc = l.p, *pd = r.p;
+    int cx = sx((int32_t)pc->sxy), cy = sy((int32_t)pc->sxy), cz = pc->sz;
+    int dx = sx((int32_t)pd->sxy), dy = sy((int32_t)pd->sxy), dz = pd->sz;
     for (int k = 1; k <= n; k++) {
-        const int jl = sl == 1 ? k : k / sl, jr = sr == 1 ? k : k / sr;
-        const Pt &a = l.p[il], &b = r.p[ir], &c = l.p[jl], &d = r.p[jr];
-        il = jl;
-        ir = jr;
-        if (a.sz < e.nearCut || b.sz < e.nearCut || c.sz < e.nearCut || d.sz < e.nearCut) continue;
-        const int ax = sx((int32_t)a.sxy), bx = sx((int32_t)b.sxy), cx = sx((int32_t)c.sxy), dx = sx((int32_t)d.sxy);
+        const Pt &a = *pc, &b = *pd;
+        const int ax = cx, ay = cy, az = cz, bx = dx, by = dy, bz = dz;
+        const Pt &c = l.p[k >> hl], &d = r.p[k >> hr];
+        pc = &c;
+        pd = &d;
+        cx = sx((int32_t)c.sxy); cy = sy((int32_t)c.sxy); cz = c.sz;
+        dx = sx((int32_t)d.sxy); dy = sy((int32_t)d.sxy); dz = d.sz;
+        if (az < nearCut || bz < nearCut || cz < nearCut || dz < nearCut) continue;
         if ((ax & bx & cx & dx) < 0 || (ax >= 320 && bx >= 320 && cx >= 320 && dx >= 320)) continue;
-        const int ay = sy((int32_t)a.sxy), by = sy((int32_t)b.sxy), cy = sy((int32_t)c.sxy), dy = sy((int32_t)d.sxy);
         if ((ay & by & cy & dy) < 0 || (ay >= 240 && by >= 240 && cy >= 240 && dy >= 240)) continue;
         if (cull) {   /* the strip is flat: its first piece on the screen speaks for all */
             const int c1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax), c2 = (dx - bx) * (cy - by) - (dy - by) * (cx - bx);
@@ -249,11 +256,11 @@ __attribute__((optimize("O2"))) void emitStrip(const EdgeBuf &l, const EdgeBuf &
             cull = 0;
         }
         /* the GPU draws no polygon wider than 1,023 or higher than 511: such a piece is at the very edge of the screen */
-        if ((a.sz < guard || b.sz < guard || c.sz < guard || d.sz < guard) && (iabs(ax - dx) > 1000 || iabs(bx - cx) > 1000 || iabs(ax - bx) > 1000 || iabs(cx - dx) > 1000 ||
+        if ((az < guard || bz < guard || cz < guard || dz < guard) && (iabs(ax - dx) > 1000 || iabs(bx - cx) > 1000 || iabs(ax - bx) > 1000 || iabs(cx - dx) > 1000 ||
             iabs(ay - dy) > 500 || iabs(by - cy) > 500 || iabs(ay - cy) > 500 || iabs(by - dy) > 500))
             continue;
         if (cf.used + 10 > cf.cap) return;
-        const int z8 = ((a.sz + b.sz + c.sz + d.sz) << 1 >> e.zs) + e.bias;
+        const int z8 = ((az + bz + cz + dz) << 1 >> e.zs) + e.bias;
         uint32_t *p = cf.arena + cf.used, *ot = cf.ot + otOf(z8);
         cf.used += 10;
         cf.prims++;

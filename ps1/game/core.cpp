@@ -3018,20 +3018,22 @@ bool coreDraw() {
     }
 #endif
     if (!s_hasStage) return false;
+    /* behind the title card nothing of the act is seen: with it the list was full in Huge Crisis 2 (REG-174) */
+    const bool hidden = g_srStageHidden = s_hasUi && ui_titlecard_covers();
 #if SR_DEBUG_OVERLAY || SR_PERF
     uint16_t t0 = lines();
     stageDraw(s_stage, s_camX, s_camY, g_srCoreTick);
     uint16_t t1 = lines();
     g_srDrawSplit[0] = (uint16_t)(t1 - t0);
 #if SR_MODEL_BENCH
-    if (s_hasObj) ps1ObjectsDraw(s_camX, s_camY);
+    if (s_hasObj && !hidden) ps1ObjectsDraw(s_camX, s_camY);
     uint16_t t2 = lines();
     g_srDrawSplit[1] = (uint16_t)(t2 - t1);
     if (s_hasModel) {
         drawPlayerModel(false);
         uint16_t t3 = lines();
         g_srDrawSplit[2] = (uint16_t)(t3 - t2);
-        pm1DrawObjectModels(&s_player, s_camX, s_camY);
+        if (!hidden) pm1DrawObjectModels(&s_player, s_camX, s_camY);
         uint16_t t4 = lines();
         g_srDrawSplit[3] = (uint16_t)(t4 - t3);
     }
@@ -3043,10 +3045,10 @@ bool coreDraw() {
 #else
     stageDraw(s_stage, s_camX, s_camY, g_srCoreTick);
 #if SR_MODEL_BENCH
-    if (s_hasObj) ps1ObjectsDraw(s_camX, s_camY);
+    if (s_hasObj && !hidden) ps1ObjectsDraw(s_camX, s_camY);
     if (s_hasModel) {
         drawPlayerModel(false);
-        pm1DrawObjectModels(&s_player, s_camX, s_camY);
+        if (!hidden) pm1DrawObjectModels(&s_player, s_camX, s_camY);
     }
     if (s_hasUi) ps1UiDraw(s_screenFlash);
     pm1PlayerImages(1000u); /* (the loading picture and the debug overlay come later) */

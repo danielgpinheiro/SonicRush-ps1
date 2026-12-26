@@ -106,6 +106,13 @@ static TcWork s_tc;
 #define data_022c4d98 (&s_tc)
 
 int StageTitleCard_IsActive(void) { return s_tc.active; }
+#ifdef SRUSH_PS1
+/* the card's picture is there, stands still and is not faded: it hides the whole act */
+int ui_titlecard_covers(void) {
+    return s_tc.active && (s_tc.flags2 & 1) && s_tc.fn78.unk4 == 0 && UI_NORMAL_STAGE() && !g_ui_bright_sub &&
+           g_ui_res[UI_RES_TCBG].atlas;
+}
+#endif
 int ui_titlecard_started(void) { return !s_tc.active || (s_tc.flags & 0x20000000u) != 0; }
 /* Task_Destroy: the title-card destructor releases its BG (VRAM) */
 void StageTitleCard_Destroy(void) { s_tc.active = 0; ui_tcbg_free(); }

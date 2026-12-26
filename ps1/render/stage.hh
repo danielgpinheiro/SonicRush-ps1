@@ -51,6 +51,7 @@ uint32_t stageBackdropBgr();
 void stageZoneFxAttach(int zone, int act);
 void stageZoneFxSync(const StagePack &pack);
 /* second: the second view of a split-screen frame (palettes already synced, the first view's block cells kept) */
+extern bool g_srStageHidden; /* the title card covers the act: its blocks are kept ready, nothing is drawn */
 void stageDraw(const StagePack &pack, int camX, int camY, unsigned frame, bool second = false);
 /* lend the block-cache page (768,0) to the UI backgrounds while the title card / results cover the stage */
 void stageLendUiPage(bool lend);
