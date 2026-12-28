@@ -694,5 +694,9 @@ void PS1XaStopForFileRead() {
         s_xa.resumeAfterRead = true;
         return;
     }
+    /* a track asked for while the old one was still stopping (a lost life: stop, start, then the title card's picture is
+     * read) is not the read's to drop: PS1XaService starts it after the read (REG-176) */
+    const auto pend = s_xa.pend;
     PS1XaStop();
+    s_xa.pend = pend;
 }

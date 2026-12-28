@@ -427,6 +427,22 @@ class Sound(Case):
         self.assertGreater(r.word("g_srXaPauses"), 0, "this route no longer reads a file while music plays")
         self.assertGreaterEqual(r.word("g_srXaResumes"), r.word("g_srXaPauses"), "pauses without a resume")
 
+    @reg(176, "no music after a lost life or after Restart")
+    def test_REG_176_music_after_a_lost_life(self):
+        # a life lost at once (held far below the act); Leaf Storm: then Restart in the pause menu too
+        for z, c, restart in ((0, 0, True), (1, 1, False)):
+            with self.subTest(f"zone {z + 1}, {'Blaze' if c else 'Sonic'}"):
+                keys = f"story={z},0,{c} card=0 lives=9"
+                t = emu.act_start(keys)
+                pause = tap(t + 1100, "Start") + tap(t + 1160, "Down") + tap(t + 1220, "Cross") if restart else ""
+                r = self.ran(scenario(f"sound_life{z}{c}", keys + " at=600,9000", t + (2400 if restart else 1100), inputs=pause, audio=True))
+                self.assertGreater(r.word("g_srXaForcedStops"), 0, "no file is read after the lost life: update this test")
+                self.assertEqual(r.word("g_srXaStarts"), 3 if restart else 2, "times that the act's music started")
+                self.assertEqual(r.word("g_srXaChannel"), c, "the music layer (REG-139)")
+                s = r.sound()
+                for what, first, last in (("the lost life", t + 700, t + 1080), ("Restart", t + 2100, t + 2380))[:2 if restart else 1]:
+                    self.assertLess(self.quiet(s[int(first / 59.82 * 4):int(last / 59.82 * 4)]), .5, f"seconds of silence after {what}")
+
     @reg(99, "the act starts with the wrong music layer")
     def test_REG_099_layer(self):
         for z in (1, 6):

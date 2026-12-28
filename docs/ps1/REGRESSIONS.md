@@ -30,13 +30,13 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | 2D stages, sprites, HUD and effects | 31 | 28 | 3 | 0 | 0 |
 | 3D models and animation | 37 | 33 | 4 | 0 | 0 |
 | CD and loading | 9 | 7 | 1 | 1 | 0 |
-| Audio | 15 | 14 | 1 | 0 | 0 |
+| Audio | 16 | 15 | 1 | 0 | 0 |
 | Game flow and logic | 21 | 20 | 0 | 0 | 1 |
 | Speed | 11 | 5 | 1 | 5 | 0 |
 | Build, disc and test tools | 10 | 9 | 1 | 0 | 0 |
-| **All** | **175** | 146 | 22 | 6 | 1 |
+| **All** | **176** | 147 | 22 | 6 | 1 |
 
-How they are covered (counted 2026-12-26): 166 by a proven test, 1 by the test of an open bug that fails as expected, 4 by an
+How they are covered (counted 2026-12-28): 167 by a proven test, 1 by the test of an open bug that fails as expected, 4 by an
 unproven one, 4 only by hand (`docs/ps1/regression-manual.md`) or not at all (REG-025, REG-059, REG-063, REG-108: the
 reason is in the entry).
 
@@ -209,6 +209,7 @@ reason is in the entry).
 | REG-140 | A note or effect is missing when another one starts right after it (consoles only; no emulator shows it) | The SPU looks at the key-on registers every 1,536 cycles and only the last write counts; the driver wrote one voice at a time | `ps1/audio/spu.cpp` `keyOn` (as nugget `b3151893`, which lost 55 of 128 notes on an SCPH-1000 and an SCPH-5501) | upstream's measurement; code review, 2026-12-23 | not reproduced here | fixed | high | L3: `test_REG_140_notes_in_a_row`; proven |
 | REG-155 | The last sound of a menu goes on until the load is over (a map or act is chosen) | The sequencer stood still while the disc was read: no note was ever released | `ps1/platform/cdread.cpp` wait hook: the sequencer runs once a frame during a read too | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L4: `test_REG_155_stuck_note`; proven |
 | REG-157 | The menus' music stops for about a second: change of character, navigator's message, new face, pause menu | A file was read from the disc in the middle of the screen | `mn_navi.c` keeps messages and faces, `ps1/render/mn_ps1.cpp` `ps1_mn_keep` the pictures of the character select and the pause menu | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L2, L4: `test_REG_157_messages`, `test_REG_157_music_goes_on`; proven |
+| REG-176 | No music after a lost life, until the act is loaded again | The act's music is asked for while the old track is still stopping, so it waits. The title card's picture is read from the disc in the same frame, and the stop for that read dropped the waiting track | `ps1/audio/xa_music.cpp` `PS1XaStopForFileRead` keeps the waiting track: it starts after the read | user 2026-12-28 | DS | fixed | high | L4: `test_REG_176_music_after_a_lost_life`; proven |
 
 ### Game flow and logic
 
