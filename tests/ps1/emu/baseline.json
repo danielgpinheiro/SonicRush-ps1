@@ -1,7 +1,8 @@
 {
  "reasons": [
   "first measurement, 2026-12-23, playmenudbg of 7e2273da",
-  "2026-12-26, user's yes: the runs count from the act's start with nine lives (P19's shorter loads had moved them), playmenudbg after 8543cd47"
+  "2026-12-26, user's yes: the runs count from the act's start with nine lives (P19's shorter loads had moved them), playmenudbg after 8543cd47",
+  "2026-12-28, user's yes: z61/blz has one more reload in the measured time since the music fix 0d93ef9c (REG-176); each reload costs the same 50 vertical blanks"
  ],
  "scenes": {
   "menus": {
@@ -245,7 +246,7 @@
   },
   "z61/blz": {
    "block_misses": 0,
-   "cd_vblanks": 687,
+   "cd_vblanks": 737,
    "free_kib": 63,
    "pictures_a_second": 57.0,
    "power_on_to_act_frames": 1091
