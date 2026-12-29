@@ -113,52 +113,6 @@ Hardware reference: [GBATEK](https://problemkaputt.de/gbatek.htm).
 
 The whole game on an unmodified PlayStation (2 MB RAM): every zone, boss, Special Stage and cutscene with Sonic and
 Blaze, Time Attack, two-player Battle Play in split screen or against the computer, memory-card saves, vibration, and
-the music streamed from the disc. It was tested on DuckStation and PCSX-Redux, and has not been verified on a real
-console yet.
-
-No disc image is distributed: you build it from your own dump of the European game with one script.
-
-### Compile it
-
-1. Install the tools: `mipsel-none-elf-gcc`, [mkpsxiso](https://github.com/Lameguy64/mkpsxiso) 2.30,
-   [psxavenc](https://codeberg.org/WonderfulToolchain/psxavenc), Python 3 with NumPy and Pillow, a C compiler, `make`
-   and `git`.
-2. Get the code, with [nugget](https://github.com/pcsx-redux/nugget) (the psyqo SDK) beside it:
-
-   ```bash
-   mkdir sonicrush-ps1 && cd sonicrush-ps1
-   git clone -b ps1 --single-branch https://github.com/danielgpinheiro/SonicRush-ps1.git SonicRush-ps1
-   git clone https://github.com/pcsx-redux/nugget.git nugget
-   git -C nugget checkout def3aedeaecc12dd9f879d718c5a564842907a6e
-   cd SonicRush-ps1
-   ```
-
-3. Build the disc from your ROM (Sonic Rush, Europe, SHA-1 `52e5024efcf7617a820fa23789b37e5168c3c4fc`):
-
-   ```bash
-   SR_ROM=/path/to/sonic_rush_eur.nds tools/ps1/build_disc.sh
-   ```
-
-4. Open `build/ps1/disc/SonicRush.cue` in an emulator.
-
-The full guide has the versions, the options, running it, and troubleshooting:
-**[Build Sonic Rush for PlayStation yourself](docs/ps1/build.md)**.
-
-### PlayStation credits
-
-- **Original game:** *Sonic Rush* (Nintendo DS, 2005) by Dimps and Sonic Team, published by Sega. The game, its characters,
-  music, art and trademarks belong to Sega and their respective owners.
-- **Decompilation and Dreamcast port:**
-  [Wangblows2000/Sonic-Rush-Decomp](https://github.com/Wangblows2000/Sonic-Rush-Decomp), whose game code and converters
-  this port is built on, and the projects thanked above.
-- **PlayStation port:** [danielgpinheiro](https://github.com/danielgpinheiro).
-- **psyqo, nugget and PCSX-Redux:** the [PCSX-Redux authors](https://github.com/grumpycoders/pcsx-redux);
-  **EASTL / EABase:** Electronic Arts.
-- **PS1 driver reference:** [spicyjpeg](https://github.com/spicyjpeg),
-  [ps1-bare-metal](https://github.com/spicyjpeg/ps1-bare-metal).
-- **Disc and audio tools:** [Lameguy64](https://github.com/Lameguy64) and contributors (mkpsxiso); Ben “GreaseMonkey” Russell
-  and Adrian “asie” Siekierka (psxavenc).
-- **Hardware documentation:** Martin “nocash” Korth and contributors to [psx-spx](https://psx-spx.consoledev.net/).
-
-This is a non-commercial fan project, not affiliated with or endorsed by Sega, Nintendo or Sony. Do not sell it, and do
-not share the discs you build: they contain the game's data.
+the music streamed from the disc. No disc image is distributed: you build it from your own dump of the European game
+with one script, `tools/ps1/build_disc.sh`. The guide covers the tools, the build, running it, troubleshooting, and the
+PS1-specific credits: **[Build Sonic Rush for PlayStation yourself](docs/ps1/build.md)**.
