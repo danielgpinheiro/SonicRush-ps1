@@ -193,14 +193,20 @@ class Stages(Case):
     @reg(114, "boss 7 and the final boss without their talks")
     def test_REG_114_talk_in_a_fight(self):
         for z, c, opts, f in ((7, 0, "talkat=200", 4300), (6, 1, "lang=0 talkat=200", 11000)):
-            r = self.ran(scenario(f"talk_{z}{c}", f"progress=9 story={z},2,{c} card=0 autopress=40 {opts}", f, every=20))
+            r = self.ran(scenario(f"talk_{z}{c}", f"progress=9 story={z},2,{c} card=0 autopress=40 {opts}", f, every=10, watch="g_dcp_world"))
             said = [l for l in r.log if "SRUSH talk:" in l]
             self.assertEqual(len(said), 2, f"{name(z, 2, c)}: {said}")
             self.assertRegex(said[1], "read 1, code and variables same, pack same", name(z, 2, c))
             self.assertFalse([l for l in r.log if "heap full" in l or "VRAM full" in l], name(z, 2, c))
-            # the talk's band across the frozen picture, one picture behind the next
-            band = [f for f, p in r.shots(2500) if emu.share(p, (0, 118, 320, 160), lambda r, g, b: 140 < r < 190 and 130 < g < 175 and b > 215) > .3]
-            self.assertGreater(len(band), 3, f"{name(z, 2, c)}: the talk is not on the screen")
+            # the fight stands at stage frame 200 while they talk: the band opens and closes, the text box between the two
+            held = [f for f, v in r.at("g_dcp_world", 3) if v == 200]
+            self.assertGreater(len(held), 5, f"{name(z, 2, c)}: the fight is not held for the talk")
+            talk = r.shots(held[0], held[-1])
+            band = [f for f, p in talk if emu.share(p, (0, 118, 320, 160), lambda r, g, b: 140 < r < 190 and 130 < g < 175 and b > 215) > .3]
+            box = [f for f, p in talk if emu.share(p, (0, 118, 320, 160), lambda *q: min(q) > 235) > .3]
+            self.assertGreater(len(band), 5, f"{name(z, 2, c)}: the talk's band is not on the screen")
+            self.assertGreater(len(box), 10, f"{name(z, 2, c)}: the talk's text box is not on the screen")
+            self.assertTrue(band[0] < box[0] and box[-1] < band[-1], f"{name(z, 2, c)}: the talk does not open and close")
 
     @reg(135, "Water Palace's boss with Blaze: the sky turns black for moments")
     def test_REG_135_black_sky(self):

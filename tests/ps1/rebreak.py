@@ -177,6 +177,7 @@ BREAKS = [
     E("REG_055_languages", "the Japanese title card is not in the pack", data=(PACKS + "Z5SPR.PAK", lambda b: b.replace(struct.pack("<I", fnv("act__dm_stdm_jpn")), bytes(4)))),
     E("REG_114_boss_talks", "the fights never ask for their talks", ("ps1/game/core.cpp", "boss7_set_talk_hook(bossTalkHook, nullptr);", "")),
     E("REG_114_talk_part", "the talk calls code that is not in memory", ("dreamcast/game/cutscene/cs_talk.c", "    if (mode >= 6 && mode <= 0xf && ps && pm) {", "    cs_anim_free(NULL);\n    if (mode >= 6 && mode <= 0xf && ps && pm) {"), tier="build"),
+    E("REG_114_talk_in_a_fight", "the fights never ask for their talks", ("ps1/game/core.cpp", "    if (s_bt.want) bossTalkStart();", "    if (s_bt.want) s_bt.want = 0;"), tier="emu"),
     E("REG_114_talk_in", "what the fight had changed is not put back", ("ps1/game/core.cpp", "    memcpy(b.vars, b.keep, b.keepBytes);\n", ""), tier="emu"),
     E("REG_147_material_sets", "a pack without the animations", data=(PACKS + "B3.PAK", without(b"MANM"))),
     E("REG_148_repeated", "the faces do not cross the repeats", data=(PACKS + "B7.PAK", every(b"MVTX", 12, 8, b"\0"))),
