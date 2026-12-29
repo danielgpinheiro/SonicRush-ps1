@@ -114,6 +114,9 @@ if [ "$KIND" = boss1 ] || [ "$KIND" = bossf ]; then
     python3 -I tools/ps1/p06_pack.py build/ps1/packs/MODELS.PAK "$ISO/M06.PAK" $MODELS >/dev/null
     PAK_LINE="<file name=\"M06.PAK\" type=\"data\" source=\"$ROOT/$ISO/M06.PAK\" date=\"$DATE\"/>"
 fi
+# a pack is made again when one of its converters is newer (REG-178): fresh PACK CONVERTER...
+fresh() { local out=$1; shift; [ -f "$out" ] && [ -z "$(find "$@" -newer "$out" 2>/dev/null | head -1)" ]; }
+BOSS_TOOLS="tools/ps1/pack_boss.py tools/ps1/rushconv/model.py tools/ps1/sp_matbake.c"
 IS_CORE=0; IS_PLAY=0; IS_BOSS=0; IS_MENU=0; PLAY_BLZ=0; STG_ID=z11
 case "$KIND" in
 playmenu|playmenudbg|menusoak) IS_MENU=1 ;;
@@ -253,11 +256,13 @@ if [ "$IS_MENU" = 1 ]; then
         done
         for BPAIR in z13:B1.PAK z23:B2.PAK z33:B3.PAK z43:B4.PAK z53:B5.PAK z63:B6.PAK z73:B7.PAK zf3:BF.PAK bex:BEX.PAK; do
             BID=${BPAIR%%:*}; BPAK=${BPAIR#*:}
-            [ -f "build/ps1/packs/$BPAK" ] || python3 -I tools/ps1/pack_boss.py --boss "$BID" --out "build/ps1/packs/$BPAK" >/dev/null
+            fresh "build/ps1/packs/$BPAK" $BOSS_TOOLS || python3 -I tools/ps1/pack_boss.py --boss "$BID" --out "build/ps1/packs/$BPAK" >/dev/null
             cp "build/ps1/packs/$BPAK" "$ISO/$BPAK"
             PAK_LINE="$PAK_LINE
 <file name=\"$BPAK\" type=\"data\" source=\"$ROOT/$ISO/$BPAK\" date=\"$DATE\"/>"
         done
+        # (made here too: the list below takes the banks that exist, and the first build of a clone has none yet)
+        [ -f build/ps1/audio/srb/SYS_SS.SRB ] || python3 -I tools/ps1/sp_bank.py build/ps1/audio/srb/SYS_SS.SRB >/dev/null
         for SRB in build/ps1/audio/srb/*.SRB; do
             BN=$(basename "$SRB")
             case "$BN" in CORE.SRB|JINGLE.SRB|SYS.SRB|Z_Z1S.SRB) continue ;; esac
@@ -279,7 +284,7 @@ if [ "$IS_MENU" = 1 ]; then
             PAK_LINE="$PAK_LINE
 <file name=\"V${ZN}SPR.PAK\" type=\"data\" source=\"$ROOT/$ISO/V${ZN}SPR.PAK\" date=\"$DATE\"/>"
         done
-        [ -f build/ps1/packs/routes/Z72_1.RTP ] || python3 -I tools/ps1/pack_vsroute.py dreamcast/game/vs/routes build/ps1/packs/routes >/dev/null
+        fresh build/ps1/packs/routes/Z72_1.RTP tools/ps1/pack_vsroute.py dreamcast/game/vs/routes || python3 -I tools/ps1/pack_vsroute.py dreamcast/game/vs/routes build/ps1/packs/routes >/dev/null
         python3 -I tools/ps1/pack_vsroute.py --tag build/dreamcast/menus/font8.bin build/ps1/packs/routes/CPU.TAG
         for RT in build/ps1/packs/routes/*.RTP; do
             RN=$(basename "$RT")
@@ -323,7 +328,7 @@ if [ "$IS_CORE" = 1 ] && [ "$IS_BOSS" = 1 ]; then
     esac
 
     [ -f "$BIN_OUT/Overlay.$B_OVL" ] || { echo "mkdisc.sh: Overlay.$B_OVL missing" >&2; exit 1; }
-    [ -f "build/ps1/packs/$B_PAK" ] || python3 -I tools/ps1/pack_boss.py --boss "$STG_ID" --out "build/ps1/packs/$B_PAK" >/dev/null
+    fresh "build/ps1/packs/$B_PAK" $BOSS_TOOLS || python3 -I tools/ps1/pack_boss.py --boss "$STG_ID" --out "build/ps1/packs/$B_PAK" >/dev/null
     [ -f "build/ps1/packs/BSPR.PAK" ] || python3 -I tools/ps1/pack_zone_spr.py build/ps1/packs/BSPR.PAK --zone boss >/dev/null
 
     cp "$BIN_OUT/Overlay.$B_OVL" "$ISO/$B_OVL_NAME"
@@ -490,7 +495,7 @@ if [ "$IS_MENU" = 1 ]; then
     CS_LINE="<file name=\"CUTSCENE.OVL\" type=\"data\" source=\"$ROOT/$ISO/CUTSCENE.OVL\" date=\"$DATE\"/>
 <file name=\"CS.PAK\" type=\"data\" source=\"$ROOT/$ISO/CS.PAK\" date=\"$DATE\"/>"
     # the 3D scenes' packs in one file (tools/ps1/pack_cs3d.py: PlayerDemo PD<NN>_<S>.PAK, TransformDemo TR<N>.PAK)
-    [ -f build/ps1/packs/cs3d/CS3D.BIN ] || python3 -I tools/ps1/pack_cs3d.py build/ps1/packs/cs3d >/dev/null
+    fresh build/ps1/packs/cs3d/CS3D.BIN tools/ps1/pack_cs3d.py $BOSS_TOOLS || python3 -I tools/ps1/pack_cs3d.py build/ps1/packs/cs3d >/dev/null
     cp build/ps1/packs/cs3d/CS3D.BIN "$ISO/CS3D.BIN"
     CS_LINE="$CS_LINE
 <file name=\"CS3D.BIN\" type=\"data\" source=\"$ROOT/$ISO/CS3D.BIN\" date=\"$DATE\"/>"
@@ -504,7 +509,7 @@ if [ "$IS_MENU" = 1 ]; then
     done
     # P13 Special Stages: SPECIAL.OVL, SP.PAK (tools/ps1/pack_special.py), their sound bank
     [ -f "$BIN_OUT/Overlay.specialovl" ] || { echo "mkdisc.sh: Overlay.specialovl missing" >&2; exit 1; }
-    [ -f build/ps1/special/SP.PAK ] || python3 -I tools/ps1/pack_special.py build/ps1/special >/dev/null
+    fresh build/ps1/special/SP.PAK tools/ps1/pack_special.py $BOSS_TOOLS || python3 -I tools/ps1/pack_special.py build/ps1/special >/dev/null
     [ -f build/ps1/audio/srb/SYS_SS.SRB ] || python3 -I tools/ps1/sp_bank.py build/ps1/audio/srb/SYS_SS.SRB >/dev/null
     cp "$BIN_OUT/Overlay.specialovl" "$ISO/SPECIAL.OVL"
     cp build/ps1/special/SP.PAK "$ISO/SP.PAK"
@@ -523,7 +528,7 @@ fi
 if [ "$IS_CORE" = 1 ] || [ "$IS_MENU" = 1 ] || [ "$IS_BOSS" = 1 ]; then
     python3 -I tools/ps1/gen_version.py "$ISO/VERSION.TXT" "$ROOT" >/dev/null
     AID_LINE="<file name=\"VERSION.TXT\" type=\"data\" source=\"$ROOT/$ISO/VERSION.TXT\" date=\"$DATE\"/>"
-    LOADGIF="$ROOT/../../data/media/Memcard icons/sonic-rush-loading.gif"
+    LOADGIF=${SR_LOADGIF:-"$ROOT/../../data/media/Memcard icons/sonic-rush-loading.gif"}
     if [ "${SR_LOADICON:-1}" = 0 ]; then : # test aid: a disc without the picture, to compare load times
     elif [ -f "$LOADGIF" ]; then
         python3 -I tools/ps1/pack_loadicon.py "$LOADGIF" "$ISO/LOADICON.BIN" >/dev/null
@@ -556,12 +561,15 @@ import sys
 open(sys.argv[1], 'wb').write(bytes(((i * 37 + 11) & 0xFF) for i in range(2048)) * 1024)
 PY
 
+LIC_LINE=""     # a licence file of the owner's, for a console's cold boot (never in the repository)
+[ -z "${SR_LICENSE:-}" ] || LIC_LINE="<license file=\"$SR_LICENSE\"/>
+		"
 cat >"$OUT/disc.xml" <<XML
 <?xml version="1.0" encoding="UTF-8"?>
 <iso_project image_name="$ROOT/$OUT/game.bin" cue_sheet="$ROOT/$OUT/game.cue">
 	<track type="data">
 		<identifiers system="PLAYSTATION" application="PLAYSTATION" volume="SONICRUSH" volume_set="SONICRUSH" publisher="SRUSHPS1" data_preparer="MKPSXISO" creation_date="2026113000000000" modification_date="2026113000000000"/>
-		<directory_tree>
+		$LIC_LINE<directory_tree>
 			<file name="SYSTEM.CNF" type="data" source="$ROOT/$ISO/SYSTEM.CNF" date="$DATE"/>
 			<file name="FILES.TBL" type="data" source="$ROOT/$ISO/FILES.TBL" date="$DATE"/>
 			<file name="SRUSH.EXE" type="data" source="$ROOT/$ISO/SRUSH.EXE" date="$DATE"/>
@@ -574,7 +582,7 @@ cat >"$OUT/disc.xml" <<XML
 XML
 
 # a folder without a date gets the clock of the build (REG-131)
-sed -i '' "s/<dir name=\"DATA\">/<dir name=\"DATA\" date=\"$DATE\">/" "$OUT/disc.xml"
+sed "s/<dir name=\"DATA\">/<dir name=\"DATA\" date=\"$DATE\">/" "$OUT/disc.xml" >"$OUT/disc.xml.tmp" && mv "$OUT/disc.xml.tmp" "$OUT/disc.xml"
 
 # The order of the files is their place on the disc, and a seek across the music (190,000 sectors) costs 40 vblanks: what
 # every start reads comes first, what the cutscenes read is together, the music (type "mixed", played but never loaded) last (REG-173)
@@ -598,7 +606,7 @@ if m:
     open(p, "w").write(xml[:m.start(2)] + "\n".join(sorted(lines, key=rank)) + "\n" + xml[m.start(3):])
 PY
 
-MK=../mkpsxiso-2.30-Darwin/bin/mkpsxiso
+MK=${MKPSXISO:-../mkpsxiso-2.30-Darwin/bin/mkpsxiso}
 "$MK" -y "$OUT/disc.xml" >"$OUT/mkpsxiso.log" 2>&1 || {
     echo "mkdisc.sh: mkpsxiso failed:" >&2; cat "$OUT/mkpsxiso.log" >&2; exit 1; }
 
@@ -611,4 +619,4 @@ python3 -I tools/ps1/filetable.py write "$OUT/game.bin" "$OUT/files_check.tbl" 2
     cmp -s "$ISO/FILES.TBL" "$OUT/files_check.tbl" || { echo "mkdisc.sh: FILES.TBL moved between passes" >&2; exit 1; }
 rm -f "$OUT/files_check.tbl"
 
-echo "mkdisc.sh: $KIND '$WANT', $(stat -f %z "$OUT/game.bin") bytes, sha256 $(shasum -a 256 "$OUT/game.bin" | cut -d' ' -f1)"
+echo "mkdisc.sh: $KIND '$WANT', $(wc -c <"$OUT/game.bin" | tr -d ' ') bytes, sha256 $({ shasum -a 256 "$OUT/game.bin" 2>/dev/null || sha256sum "$OUT/game.bin"; } | cut -d' ' -f1)"

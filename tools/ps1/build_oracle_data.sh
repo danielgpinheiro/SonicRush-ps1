@@ -17,7 +17,7 @@ if [ "${1:-}" = "--stage" ]; then STAGE_ARG="--stage $2"; fi
 step() { printf '== %s\n' "$1"; shift; "$@" || { echo "FAILED: $*" >&2; exit 1; }; }
 
 [ -d extract/eur ] || { echo "extract/eur missing: run the repo's ROM extraction from your own dump first" >&2; exit 1; }
-tools/ps1/check_rom.sh ../SonicRush_ROM >/dev/null || { echo "ROM check failed (see tools/ps1/check_rom.sh)" >&2; exit 1; }
+tools/ps1/check_rom.sh "${SR_ROM:-../SonicRush_ROM}" >/dev/null || { echo "ROM check failed (see tools/ps1/check_rom.sh)" >&2; exit 1; }
 
 step "stages"  python3 tools/dreamcast/stages/stage2dc.py $STAGE_ARG
 step "sprites" python3 tools/dreamcast/sprites/bac2dc.py

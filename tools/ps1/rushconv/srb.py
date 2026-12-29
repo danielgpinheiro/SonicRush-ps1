@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import struct
 import subprocess
 import sys
@@ -39,7 +40,7 @@ AUDIO = REPO / "build" / "dreamcast" / "audio"
 SRC = AUDIO / "sfxbank"
 OUT = REPO / "build" / "ps1" / "audio" / "srb"
 RENDERER = AUDIO / "bin" / "sseqrender"
-PSXAVENC = REPO.parent.parent / "third_party" / "psxavenc" / "build" / "psxavenc"
+PSXAVENC = Path(os.environ.get("PSXAVENC") or REPO.parent.parent / "third_party" / "psxavenc" / "build" / "psxavenc")
 SECTOR = 16
 WAVE = 24
 HEADER = 72
@@ -51,8 +52,8 @@ ZONE_CAP = 146 * 1024
 JINGLE_CAP = 32 * 1024
 SRB_MAGIC = b"SRSB"
 
-sys.path.insert(0, str(REPO.parent.parent / "ports" / "SonicR-ps1" / "tools" / "ps1" / "srconv"))
-import sound  # noqa: E402  (D40 FIR and limiter; workspace tool)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import spu_emph as sound  # noqa: E402
 
 
 def _wav(rate: int, pcm: bytes) -> bytes:

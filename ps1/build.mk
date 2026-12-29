@@ -10,6 +10,7 @@ VPATH = $(ROOT)/ps1:$(ROOT)/dreamcast/game
 TARGET = srush
 TYPE = ps-exe
 
+NUGGET ?= $(ROOT)/../SonicRush_nugget
 SRCS = \
 main.cpp \
 demo.cpp \
@@ -72,7 +73,7 @@ SRCS += game/vs_ps1.cpp vs/vs.c vs/vs_cpu.c render/ps1_spr.cpp game/dc_stubs.c g
         render/sp_ps1.cpp render/sp3d_ps1.cpp render/sp_limb.S special/sp_math.c special/sp_data.c special/sp_sprite.c special/sp_model.c special/sp_map.c special/sp_gimmick.c special/sp_player.c special/sp_camera.c special/sp_hud.c special/sp_core.c special/sp_input.c special/sp_audio.c
 endif
 CPPFLAGS += '-DSR_COLD=__attribute__((optimize("Os")))'
-CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/ps1 -I$(ROOT)/dreamcast/game -I$(ROOT)/../SonicRush_nugget/common/psxlibc
+CPPFLAGS += -DSRUSH_PS1 -I$(ROOT)/ps1 -I$(ROOT)/dreamcast/game -I$(NUGGET)/common/psxlibc
 LDFLAGS += -lgcc
 endif
 
@@ -90,7 +91,7 @@ OVERLAYSECTION := .testovl
 endif
 EXTRA_DEPS += $(OVERLAYSCRIPT) $(EXTRA_LDSCRIPT) $(ROOT)/ps1/hot.ld srbuild.h
 
-CPPFLAGS += -I$(ROOT)/ps1 -I. -I$(ROOT)/../psxzam/include
+CPPFLAGS += -I$(ROOT)/ps1 -I.
 # the P03 brief's wraps: the BIOS memcpy is 160 clk/byte (ps1/libc.cpp)
 LDFLAGS += -Wl,--wrap=memcpy -Wl,--wrap=memset -Wl,--defsym,RAM_SIZE=2M
 LDFLAGS += -Wl,--section-ordering-file=$(ROOT)/ps1/hot.ld
@@ -112,7 +113,7 @@ ifeq ($(PAK),1)
 SRCS += pakprobe.cpp
 endif
 
-include $(ROOT)/../SonicRush_nugget/psyqo/psyqo.mk
+include $(NUGGET)/psyqo/psyqo.mk
 
 # the SDK's rules follow the headers of C and C++ files, not what a .S file includes (REG-169)
 render/limb_win.o: $(ROOT)/ps1/render/limb_hot.S

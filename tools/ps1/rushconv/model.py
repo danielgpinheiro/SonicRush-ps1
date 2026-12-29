@@ -611,6 +611,8 @@ def convert_anims(models_dir: Path) -> dict:
     records, blob = [], bytearray()
     counts = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
     for path in files:
+        if path.suffix == ".dct" and path.read_bytes()[:4] != b"DCA1":
+            continue            # the extra boss's cloud pictures have the same ending (bossexdata.py)
         for anim in _read_dca(path):
             data = _dca_blob(anim)
             if not data:

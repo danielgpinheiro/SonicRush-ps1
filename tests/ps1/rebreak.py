@@ -208,6 +208,8 @@ BREAKS = [
     E("REG_105_jingle", "a key-off before the key-on", ("ps1/audio/audio_ps1.cpp", "    PS1SpuVoicePlay(voice, j.spuAddr", "    PS1SpuVoiceStop(1u << voice);\n    PS1SpuVoicePlay(voice, j.spuAddr")),
     E("REG_096_position", "the drive's place is not used", ("ps1/audio/xa_music.cpp", "    s_xa.posBase = row;\n", "")),
     E("REG_104_sequencer", "nothing is made up for", ("ps1/audio/snd_out_ps1.cpp", "for (; s_late > 263 + 82; s_late -= 82) n++;", "")),
+    E("REG_177_banks", "the bank is made after the list", ("tools/ps1/mkdisc.sh", "        [ -f build/ps1/audio/srb/SYS_SS.SRB ] || python3 -I tools/ps1/sp_bank.py build/ps1/audio/srb/SYS_SS.SRB >/dev/null\n        for SRB", "        for SRB")),
+    E("REG_178_packs", "the Special Stages' pack is made only when it is missing", ("tools/ps1/mkdisc.sh", "fresh build/ps1/special/SP.PAK tools/ps1/pack_special.py $BOSS_TOOLS ||", "[ -f build/ps1/special/SP.PAK ] ||")),
     E("REG_131_folder", "the folder has no date", ("tools/ps1/mkdisc.sh", 'date=\\"$DATE\\">/" "$OUT/disc.xml"', '>/" "$OUT/disc.xml"'), tier="build"),
     E("test_music_clock", "the music clock runs too fast", ("ps1/audio/xa_music.cpp", "/ 4u * 100u / 20979u", "/ 4u * 100u / 9000u"), fails="REG-095"),
     E("test_menu_music_is_not", "the menus pause the music themselves", ("ps1/render/mn_ps1.cpp", '#include "render/mn_ps1.hh"', '#include "render/mn_ps1.hh"\nvoid PS1XaPause();'), fails="REG-098"),

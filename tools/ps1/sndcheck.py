@@ -5,7 +5,7 @@ and listening sample WAV exporter.
 Usage:
   python3 tools/ps1/sndcheck.py --console-ram build/ps1/audt/ds/game/ram.bin build/ps1/audt/srush.elf [--audt]
   python3 tools/ps1/sndcheck.py --freq
-  python3 tools/ps1/sndcheck.py --export /Users/danielpinheiro/Files/SonicRush-PS1/P10-Audio-Samples
+  python3 tools/ps1/sndcheck.py --export OUTPUT_FOLDER
 """
 from __future__ import annotations
 

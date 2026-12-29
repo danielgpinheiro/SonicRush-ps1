@@ -79,7 +79,7 @@ def main():
     print("son model shift", shift, "counts", counts)
 
     # source DC model: bake the walk palette matrices
-    sys.path.insert(0, str(Path("/Users/danielpinheiro/Files/Projetos_Infaliveis/Dreamcast/Sonic-Rush-Decomp") / "tools" / "dreamcast" / "models"))
+    sys.path.insert(0, str(ROOT / "tools" / "dreamcast" / "models"))
     import dcm
     src = dcm.Model(Path(dcm_path).read_bytes())
     anims = dcm.AnimSet(Path(dca_path).read_bytes())

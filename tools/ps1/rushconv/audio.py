@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import struct
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -42,7 +43,7 @@ DISC = AUDIO / "disc_music"
 STRM = AUDIO / "strm"
 OUT = REPO / "build" / "ps1" / "audio"
 RENDERER = AUDIO / "bin" / "sseqrender"
-PSXAVENC = REPO.parent.parent / "third_party" / "psxavenc" / "build" / "psxavenc"
+PSXAVENC = Path(os.environ.get("PSXAVENC") or REPO.parent.parent / "third_party" / "psxavenc" / "build" / "psxavenc")
 SECTOR = 2336
 PAD = 24
 ROW = 2016                       # stereo frames per XA sector

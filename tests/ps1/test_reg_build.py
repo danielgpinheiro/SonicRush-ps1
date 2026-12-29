@@ -248,6 +248,22 @@ class Sources(unittest.TestCase):
         self.assertRegex(code("ps1/render/pm1.cpp"), r"#if.*LIMB_ASM")
 
 
+    @reg(177, "the first disc of a new clone has no Special Stage sounds")
+    def test_REG_177_banks_made_before_the_list(self):
+        src = text("tools/ps1/mkdisc.sh")
+        self.assertIn("for SRB in build/ps1/audio/srb/*.SRB", src, "the banks are listed in another way: update this test")
+        before = src[:src.index("for SRB in build/ps1/audio/srb/*.SRB")]
+        for maker in ("pack_menus.py", "sp_bank.py"):
+            self.assertIn(f"python3 -I tools/ps1/{maker}", before, f"{maker} makes its banks after the disc's list is written")
+
+    @reg(178, "a disc keeps old boss, cutscene and Special Stage files after their converter has changed")
+    def test_REG_178_packs_follow_their_converter(self):
+        src = text("tools/ps1/mkdisc.sh")
+        makers = [ln.strip() for ln in src.splitlines() if re.search(r"python3 -I tools/ps1/pack_(boss|cs3d|special|vsroute)\.py", ln)
+                  and "--tag" not in ln and "B1.PAK" not in ln]
+        self.assertGreaterEqual(len(makers), 5)
+        self.assertEqual([ln for ln in makers if not ln.startswith("fresh ")], [], "made only when the file is missing")
+
     @reg(169, "an assembly file is not built again when the file it includes has changed")
     def test_REG_169_included_assembly(self):
         rules = text("ps1/build.mk")

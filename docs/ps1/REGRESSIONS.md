@@ -33,10 +33,10 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 | Audio | 16 | 15 | 1 | 0 | 0 |
 | Game flow and logic | 21 | 20 | 0 | 0 | 1 |
 | Speed | 11 | 5 | 1 | 5 | 0 |
-| Build, disc and test tools | 10 | 9 | 1 | 0 | 0 |
-| **All** | **176** | 147 | 22 | 6 | 1 |
+| Build, disc and test tools | 12 | 11 | 1 | 0 | 0 |
+| **All** | **178** | 149 | 22 | 6 | 1 |
 
-How they are covered (counted 2026-12-28): 167 by a proven test, 1 by the test of an open bug that fails as expected, 4 by an
+How they are covered (counted 2026-12-28): 169 by a proven test, 1 by the test of an open bug that fails as expected, 4 by an
 unproven one, 4 only by hand (`docs/ps1/regression-manual.md`) or not at all (REG-025, REG-059, REG-063, REG-108: the
 reason is in the entry).
 
@@ -264,6 +264,8 @@ reason is in the entry).
 | REG-129 | Assembly path not compared with the C path | The disc script dropped the `LIMB_ASM` switch | `29910c42` (`mkdisc.sh`) | p06 report | build | fixed | high | L1: `test_REG_129_limb_switch_reaches_the_build`; proven |
 | REG-130 | Video-memory test found nothing to compare | A 14-byte record read as 16 | `58099a67` | p04 report | PX, DS | fixed | high | L3: `test_REG_130_record_size`; proven |
 | REG-131 | Two builds of one source give different discs | Uninitialised sector tails; a clock in the manifest; the folder date still differs | `d25cd95d`, `a6ae441d`; the folder date: `tools/ps1/mkdisc.sh` | commits; CC 12-22 | build | fixed | high | L1: `test_REG_131_file_dates`, `test_REG_131_folder_date`; proven |
+| REG-177 | The first disc made in a new clone has no sounds in the Special Stages | The list of sound banks was written before `sp_bank.py` made the Special Stages' bank; a second build had it | `tools/ps1/mkdisc.sh` makes the bank first | clean clone 2026-12-28 | build | fixed | high | L1: `test_REG_177_banks_made_before_the_list`; proven |
+| REG-178 | The discs of 2026-12-26 and 12-28 held older files for the 3D cutscenes, the Special Stages and one racing line than the converters make | `mkdisc.sh` made these packs only when they were missing, not when their converter had changed | `tools/ps1/mkdisc.sh` `fresh`: made again when a converter is newer | clean clone 2026-12-28 | build | fixed | high | L1: `test_REG_178_packs_follow_their_converter`; proven |
 | REG-154 | A test does not find a message that the program did write | The debug build writes its performance line in pieces: a message between two of them was dropped with it | `tests/ps1/emu/emulib.py`: the line is cut there | REG-112's test, 2026-12-24 | test tools | fixed | high | L3: `test_REG_154_cut_performance_line`; proven |
 | REG-169 | Water of boss 2 stands still in most pictures though the tests of the same source pass | `limb_win.S` takes its code from `limb_hot.S` with an include; the build did not know, so a change left the old `limb_win.o` in the program | `ps1/build.mk`: `limb_win.o` depends on `limb_hot.S` | P19 (2026-12-26), found by comparing pictures, before any commit of the change | build | fixed | high | L1: `test_REG_169_included_assembly`; proven |
 | REG-170 | A sweep shows the same numbers for many scenes, and scenes without pictures | Two programs ran scenarios at once: each made its disc in `build/ps1/regress` before it waited for the emulator, and wrote its keys into the other's disc | `tests/ps1/emu/emulib.py` `own_folder`: one program holds the folder until it ends, taken before the disc is made | P19 (2026-12-26): two of my own runs overlapped; both were thrown away and made again | test tools | fixed | high | L1: `test_REG_170_one_program_at_a_time`; proven |

@@ -188,7 +188,7 @@ def main():
 
     if anim:
         dca_path, name, model = anim.split(":")
-        sys.path.insert(0, str(Path("/Users/danielpinheiro/Files/Projetos_Infaliveis/Dreamcast/Sonic-Rush-Decomp") / "tools" / "dreamcast" / "models"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "dreamcast" / "models"))
         import dcm
         anims = dcm.AnimSet(Path(dca_path).read_bytes()); ai = anims.find(name); a = anims.anims[ai]
         nf, nodes = a["frames"], a["joints"]
