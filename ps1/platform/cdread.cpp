@@ -19,6 +19,10 @@
  *    expected one: an earlier sector is dropped, a later one makes the drive seek back (at most kMaxReseeks a run);
  *  - a sector it cannot read is tried again by the drive itself, silently. A read that fails, or brings no sector for a
  *    while, goes on from the last good sector at single speed, with more patience each time (cdRead).
+ *
+ * REG-182: a sector can also arrive damaged without an error (a drive that corrects wrongly, a sector overwritten in the
+ * controller while it is copied). Each one carries a CRC of its subheader and data (psx-spx cdromformat.md, "EDC"): it
+ * is worked out over what landed in RAM, and a sector that fails is read again.
  */
 #include <EASTL/atomic.h>
 
@@ -47,7 +51,8 @@ volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks, g_srCdRetries, g_sr
 constexpr uint32_t kCdWaitHbl = 3u * 15734u;
 static uint32_t s_waitHbl;
 volatile uint32_t g_srCdSkips; /* sectors the drive skipped, each read again */
-volatile uint32_t g_srCdDropTest, g_srCdDropMore, g_srCdRetryTest, g_srCdStallTest;
+volatile uint32_t g_srCdBad; /* sectors that arrived damaged, each read again */
+volatile uint32_t g_srCdDropTest, g_srCdDropMore, g_srCdRetryTest, g_srCdStallTest, g_srCdBadTest, g_srCdBadMade, g_srCdSum;
 alignas(4) uint8_t g_srSector2k[2048];
 
 namespace {
@@ -64,6 +69,34 @@ enum class SrReadState : uint8_t {
     RESEEK_ACK,
 };
 constexpr uint32_t kMaxReseeks = 16;
+
+/* a damaged sector counts as this many skips: after 4 the run is tried again at single speed */
+constexpr uint32_t kBadReseeks = 5;
+
+struct EdcTable {
+    uint32_t t[256];
+    constexpr EdcTable() : t() {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t e = i;
+            for (int k = 0; k < 8; k++) e = (e >> 1) ^ ((e & 1u) ? 0xD8018001u : 0u);
+            t[i] = e;
+        }
+    }
+};
+constexpr EdcTable kEdc;
+
+/* the sector's CRC over whole words, about 0.9 ms for a sector, of the 6.7 ms the drive takes */
+__attribute__((optimize("O2"))) uint32_t edc(uint32_t e, const uint32_t *p, uint32_t words) {
+    const uint32_t *const t = kEdc.t;
+    for (const uint32_t *const end = p + words; p != end; p++) {
+        e ^= *p;
+        e = (e >> 8) ^ t[e & 255u];
+        e = (e >> 8) ^ t[e & 255u];
+        e = (e >> 8) ^ t[e & 255u];
+        e = (e >> 8) ^ t[e & 255u];
+    }
+    return e;
+}
 
 inline uint32_t bcd(uint32_t v) { return (v >> 4 & 15u) * 10u + (v & 15u); }
 
@@ -167,19 +200,39 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
             uint8_t *to = m_ptr + (m_ring ? idx % m_ring : idx) * 2048u;
             if (m_bytes) {
                 const uint32_t at = idx * 2048u;
-                if (idx == 1 && m_skip) /* the first sector, whole in the bounce buffer */
-                    __builtin_memcpy(m_bytes, g_srSector2k + m_skip, 2048u - m_skip);
                 to = (at < m_skip || at + 2048u > m_skip + m_len) ? g_srSector2k : m_bytes + (at - m_skip);
             }
             fifoDma(to, 512);
-            m_got = idx + 1;
-            if (idx + 1 == m_count) pause(SrReadState::PAUSE);
+            uint32_t want;
+            fifoDma(&want, 1);
+            psyqo::Kernel::dmaAcquireBarrier();
+#if SR_DEBUG_OVERLAY || SR_TEST
+            /* test aid (SRDEBUG.TXT cdbad=N): every Nth sector arrives with one word wrong */
+            if (g_srCdBadTest && ++s_badAt % g_srCdBadTest == 0) {
+                g_srCdBadMade = g_srCdBadMade + 1;
+                reinterpret_cast<uint32_t *>(to)[s_badAt * 37u & 511u] ^= 0x00FFFF00u;
+            }
+#endif
+            const uint32_t crc = edc(edc(0, head + 1, 2), reinterpret_cast<const uint32_t *>(to), 512);
+            if (crc == want) {
+#if SR_DEBUG_OVERLAY || SR_TEST
+                g_srCdSum = g_srCdSum + crc; /* what the game was given: the same with and without damaged sectors */
+#endif
+                if (idx == 0 && m_bytes && m_skip) /* the first sector, whole in the bounce buffer */
+                    __builtin_memcpy(m_bytes, g_srSector2k + m_skip, 2048u - m_skip);
+                m_got = idx + 1;
+                if (idx + 1 == m_count) pause(SrReadState::PAUSE);
+            } else {
+                g_srCdBad = g_srCdBad + 1;
+                m_reseeks += kBadReseeks - 1u;
+                pause(SrReadState::RESEEK);
+            }
         } else if (ahead > 0) {
             g_srCdSkips = g_srCdSkips + 1;
             pause(SrReadState::RESEEK);
         }
         SBus::ComCtrl = 0x132c;
-        CDRom::DataRequest = 0; /* the error correction's 280 bytes stay unread */
+        CDRom::DataRequest = 0; /* the error correction's 276 bytes stay unread */
         eastl::atomic_signal_fence(eastl::memory_order_release);
         return false;
     }
@@ -243,7 +296,7 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
   private:
     uint32_t m_lba = 0, m_count = 0, m_reseeks = 0;
 #if SR_DEBUG_OVERLAY || SR_TEST
-    uint32_t s_stall = 0;
+    uint32_t s_stall = 0, s_badAt = 0;
 #endif
     uint8_t *m_ptr = nullptr;
     uint8_t m_mode = 0x80;

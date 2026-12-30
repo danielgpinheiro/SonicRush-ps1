@@ -101,8 +101,7 @@ class Stages(Case):
                 if k >= 0:
                     f.seek(base - len(tail) + k + at // 2048 * emu.SECTOR + at % 2048)
                     assert f.read(12) == rec, "the act's start point is not where it was"
-                    f.seek(-10, 1)
-                    f.write(struct.pack("<H", 600))
+                    emu.disc_write(f, f.tell() - 10, struct.pack("<H", 600))
                     return
                 base, tail = base + len(data), data[-2048:]
             raise RuntimeError("Z72.PAK is not on the disc")

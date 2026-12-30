@@ -40,6 +40,23 @@ BAD = re.compile(r"no room|FAILED|load fail|read fail|bind fail|alloc fail|arena
                  r"|stage incomplete|music off|guard BAD|out of range|not started|not available", re.I)
 
 
+def disc_write(f, at, data):
+    """change bytes of one sector's data in a raw image, and the CRC the sector carries: the game reads a sector whose CRC
+    is wrong again (REG-182). (The error correction behind it stays old: no emulator looks at it.)"""
+    start = at // SECTOR * SECTOR
+    assert start + HEAD <= at and at + len(data) <= start + HEAD + 2048, "not inside one sector's data"
+    f.seek(at)
+    f.write(data)
+    f.seek(start + 16)
+    e = 0
+    for b in f.read(8 + 2048):
+        e ^= b
+        for _ in range(8):
+            e = e >> 1 ^ (0xD8018001 if e & 1 else 0)
+    f.seek(start + HEAD + 2048)
+    f.write(struct.pack("<I", e))
+
+
 class Skip(unittest.SkipTest):
     pass
 
@@ -258,8 +275,7 @@ def scenario(name, debug, frames, inputs="", watch="", card="", every=0, audio=F
         img = own
     if not release:
         with open(img, "r+b") as f:
-            f.seek(at)
-            f.write(text + b"#" * (PAD - len(text)))
+            disc_write(f, at, text + b"#" * (PAD - len(text)))
             if disc_edit:
                 disc_edit(f)
     watches = [(n, min(address(n, elf)[1], 4096)) for n in ALWAYS + watch.split()]
@@ -308,8 +324,7 @@ def pcsx_redux(name, debug, frames, watch):
         not_run("PCSX-Redux is running (another session)")
     text = "\n".join(debug.split()).encode() + b"\n"
     with open(img, "r+b") as f:
-        f.seek(at)
-        f.write(text + b"#" * (PAD - len(text)))
+        disc_write(f, at, text + b"#" * (PAD - len(text)))
     r = subprocess.run(["tools/ps1/headless.sh", "--no-build", "--kind", "playmenudbg", "--cue", OUT / "game.cue", "--frames",
                         str(frames), "--watch", ",".join(watch), "--out", OUT / name, "--timeout", "400"], cwd=ROOT,
                        capture_output=True, text=True)

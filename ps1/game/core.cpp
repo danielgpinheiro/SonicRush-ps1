@@ -588,9 +588,9 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     g_srCoreOk = 1;
     g_srMenusActive = 1;
     {
-        printf("SRUSH cd: %u reads %u sectors %u vblanks, retries %u aborts %u give-ups %u skips %u\n", (unsigned)g_srCdReads,
+        printf("SRUSH cd: %u reads %u sectors %u vblanks, retries %u aborts %u give-ups %u skips %u bad %u\n", (unsigned)g_srCdReads,
                (unsigned)g_srCdSectors, (unsigned)g_srCdVblanks, (unsigned)g_srCdRetries, (unsigned)g_srCdAborts,
-               (unsigned)g_srCdGiveUps);
+               (unsigned)g_srCdGiveUps, (unsigned)g_srCdSkips, (unsigned)g_srCdBad);
     }
     printf("SRUSH menus: ready! ovl=%uK heap=%uK lang=%d resume=%d scene=%s\n",
            (unsigned)(ovlAligned >> 10), (unsigned)(heapBytes >> 10), s_menuLang, (int)resumeFromStage,
@@ -1669,6 +1669,12 @@ __attribute__((section(".testovl.start"), noinline)) static void readDebugTxt() 
             uint32_t v = 0;
             for (c += 8; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
             g_srCdStallTest = v;
+        }
+        if (strncmp(c, "cdbad=", 6) == 0) {
+            uint32_t v = 0;
+            for (c += 6; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
+            g_srCdBadTest = v;
+            g_srCdSum = 0; /* from here: this file is not the same in the runs that are compared */
         }
         if (strncmp(c, "xalost=", 7) == 0) {
             uint32_t v = 0;

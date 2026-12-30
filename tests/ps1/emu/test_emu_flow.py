@@ -347,6 +347,20 @@ class Disc(Case):
         self.assertTrue(r.has("z11/son bound .* mod=1 obj=1 ui=1 aud=1"), "the act does not start")
         self.assertGreater(r.word("g_srCoreTick"), 600, "the act does not run")
 
+    @reg(182, "a sector that arrives damaged is used as it is: wrong pictures, a freeze")
+    def test_REG_182_damaged_sectors(self):
+        """every 7th sector gets a wrong word on its way into RAM (the load is long: read again, and soon at single speed)"""
+        r = self.ran(scenario("cdbad", "cdbad=7 story=0,0,0 card=0", 3900))
+        self.assertGreater(r.word("g_srCdBadMade"), 50, "nothing was damaged: this test no longer tests")
+        self.assertEqual(r.word("g_srCdBad"), r.word("g_srCdBadMade"), "(found, made)")
+        clean = self.ran(scenario("cdgood", "cdbad=0 story=0,0,0 card=0", 1700))
+        self.assertEqual(clean.word("g_srCdBadMade"), 0)
+        self.assertEqual(*[(x.word("g_srCdSectors"), hex(x.word("g_srCdSum"))) for x in (r, clean)],
+                         "the game was given other data than on a good disc: (sectors, sum of their CRCs)")
+        self.assertEqual((r.word("g_srCdGiveUps"), r.word("g_srDiscErrors")), (0, 0))
+        self.assertTrue(r.has("z11/son bound .* mod=1 obj=1 ui=1 aud=1"), "the act does not start")
+        self.assertGreater(r.word("g_srCoreTick"), 600, "the act does not run")
+
     @reg(181, "the music stops for good when the drive cannot read a place on the disc")
     def test_REG_181_music_goes_on(self):
         r = self.ran(scenario("xalost", "xalost=300 story=0,0,0 card=0", 3200, audio=True))
@@ -424,8 +438,7 @@ class Disc(Case):
                 raise RuntimeError(name + " is not in the table")
             struct.pack_into("<I", raw, 12, filetable.zlib.crc32(raw[16:16 + 12 * n]))
             for k in range(2):
-                f.seek(at + k * emu.SECTOR)
-                f.write(raw[k * 2048:(k + 1) * 2048])
+                emu.disc_write(f, at + k * emu.SECTOR, raw[k * 2048:(k + 1) * 2048])
         return drop
 
 

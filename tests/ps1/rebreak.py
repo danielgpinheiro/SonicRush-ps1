@@ -268,6 +268,7 @@ BREAKS = [
     E("REG_179_packets", "runs of 240 words", ("ps1/gpu_chain.hh", "kNodeWords = 16;", "kNodeWords = 240;"), tier="emu", only="z11/son"),
     E("REG_179_extra", "the sky in packets of 253 words", ("ps1/render/bossex_ps1.cpp", "uint32_t w[13];", "uint32_t w[253];"), tier="emu"),
     E("REG_180_skipped", "the place of a sector is not looked at", ("ps1/platform/cdread.cpp", "        if (ahead == 0) {", "        if (true) {"), tier="emu"),
+    E("REG_182_damaged", "a damaged sector is counted and kept", ("ps1/platform/cdread.cpp", "            if (crc == want) {", "            if (crc != want) g_srCdBad = g_srCdBad + 1;\n            if (true) {"), tier="emu"),
     E("REG_180_one", "the start reads with the SDK", ("ps1/main.cpp", "    printf(\"SRUSH %s\\n\", SR_STAMP);\n", "    printf(\"SRUSH %s\\n\", SR_STAMP);\n    static uint32_t raw[512];\n    m_cdrom.readSectorsBlocking(16, 1, raw, gpu());\n"), tier="build"),
     E("REG_171_special_stages_played", "the loop over the limbs and the limb's own code share cache lines again", ("ps1/overlay.ld", "            *sp_math.o(.text* .rodata* .data* .sdata*)\n            *sp_limb.o(.text*)\n", "            *sp_limb.o(.text*)\n            *sp_math.o(.text* .rodata* .data* .sdata*)\n"), tier="emu"),
     E("REG_181_music", "nothing starts the music again", ("ps1/audio/xa_music.cpp", "++s_xa.lostWait == 30u", "s_xa.lostWait == 77u"), tier="emu"),

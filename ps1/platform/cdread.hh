@@ -15,6 +15,10 @@ extern volatile uint32_t g_ps1CdReadStray;
 extern volatile uint32_t g_srCdDropTest; /* debug/test: drop the READN of the Nth read from now */
 extern volatile uint32_t g_srCdDropMore; /* debug/test: and of this many commands after it */
 extern volatile uint32_t g_srCdStallTest; /* debug/test: every Nth sector is served late, so the drive skips some */
+extern volatile uint32_t g_srCdBadTest; /* debug/test: every Nth sector arrives with a wrong word */
+extern volatile uint32_t g_srCdBadMade; /* debug/test: how many it made */
+extern volatile uint32_t g_srCdSum; /* debug/test: the sum of the CRCs of the sectors given to the game */
+extern volatile uint32_t g_srCdBad; /* sectors whose CRC was wrong, each read again */
 extern volatile uint32_t g_srCdRetryTest; /* debug/test: the disc error screen goes on after N vertical blanks */
 extern volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks, g_srCdRetries, g_srCdAborts, g_srCdGiveUps, g_srCdSkips;
 
