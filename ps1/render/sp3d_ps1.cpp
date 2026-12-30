@@ -599,8 +599,8 @@ __attribute__((optimize("O2"))) void sp3d_pipe(void *mdl, const int32_t world[12
     /* 1/64 unit for the pieces around the camera (H / z must stay under 2 down to the near plane), else coarser: the
      * GTE's translation holds 36,000 */
     int zs = 6;
-    while (zs > 0 && !packGte(g, mv, h[20], zs)) zs--;
-    if (!packGte(g, mv, h[20], zs)) return;
+    while (!packGte(g, mv, h[20], zs))
+        if (zs-- == 0) return;
     loadGte(g);
     const unsigned nl = le16(h + 30);
     const uint8_t *lim = s_mlim + le32(h + 52) * 16, *vtx = s_mvtx + le32(h + 56) * kVtx,
@@ -732,7 +732,7 @@ __attribute__((optimize("O2"))) void sp3d_pipe(void *mdl, const int32_t world[12
 
 /* 64 quads in the plane z = -scale, facing the camera: the same grid on the screen in every frame, only its texture
  * moves. The quads on the screen are kept from the first frame. */
-struct SkyQuad { int16_t x0, y0, x1, y1; uint16_t uv[4]; uint8_t mat, flip; };
+struct SkyQuad { uint32_t xy[4]; uint16_t uv[4]; uint32_t mat; };   /* its corners as the GPU takes them */
 static SkyQuad s_sky[64];
 static void skyBuild(const uint8_t *h) {
     const uint8_t *lim = s_mlim + le32(h + 52) * 16, *vtx = s_mvtx + le32(h + 56) * kVtx, *fac = s_mfac + le32(h + 60) * 8;
@@ -750,9 +750,13 @@ static void skyBuild(const uint8_t *h) {
                 q.uv[i] = le16(vp + 8);
             }
             /* a Z-order quad with its sides along the axes: two opposite corners say it all; flip: 0-1 runs down */
-            q.x0 = (int16_t)px[0]; q.y0 = (int16_t)py[0]; q.x1 = (int16_t)px[3]; q.y1 = (int16_t)py[3];
-            q.flip = px[1] == px[0];
-            q.mat = lim[10];
+            const uint32_t x0 = (uint16_t)px[0], x1 = (uint16_t)px[3], y0 = (uint32_t)py[0] << 16, y1 = (uint32_t)py[3] << 16;
+            const bool flip = px[1] == px[0];
+            q.xy[0] = x0 | y0;
+            q.xy[1] = flip ? x0 | y1 : x1 | y0;
+            q.xy[2] = flip ? x1 | y0 : x0 | y1;
+            q.xy[3] = x1 | y1;
+            q.mat = lim[10] & 3u;
             if ((px[0] < 0 && px[3] < 0) || (px[0] >= 320 && px[3] >= 320) || (py[0] < 0 && py[3] < 0) ||
                 (py[0] >= 240 && py[3] >= 240))
                 continue;
@@ -775,14 +779,13 @@ __attribute__((optimize("O2"))) void sp3d_sky(void *mdl, const Sp3dAnim &mat, in
         rows = s_spma + le32(an->spma + 36) + (unsigned)(mat.frame < nf ? mat.frame : nf - 1) * nm * 4u;
     }
     uint32_t page[4] = {}, clut[4] = {};
-    uint8_t du[4] = {}, dv[4] = {};
+    uint32_t duv[4] = {};
     for (unsigned k = 0; k < 4 && k < le16(h + 26); k++) {
         const uint8_t *te = tex + le16(mt + k * 28) * 12;
         page[k] = pageHi(te[0], 0);
         clut[k] = clutHi(le16(te + 2));
         if (k < nm) {
-            du[k] = rows[k * 4 + 2];
-            dv[k] = rows[k * 4 + 3];
+            duv[k] = (uint32_t)rows[k * 4 + 2] | (uint32_t)rows[k * 4 + 3] << 8;
         }
     }
     const uint32_t cmd = 0x2C000000u | grey(s_tint);
@@ -791,22 +794,24 @@ __attribute__((optimize("O2"))) void sp3d_sky(void *mdl, const Sp3dAnim &mat, in
     uint32_t *const ot = cf.ot + kOtSky;
     for (int i = 0; i < s_nsky && cf.used + 10 <= cf.cap; i++) {
         const SkyQuad &q = s_sky[i];
-        const unsigned k = q.mat & 3;
+        const uint32_t d = duv[q.mat], lo = d & 0x7f7fu;
+        /* u and v each move by their own part of d, modulo 256 */
+        auto uv = [&](int c) { const uint32_t t = q.uv[c]; return ((t & 0x7f7fu) + lo) ^ ((t ^ d) & 0x8080u); };
         uint32_t *p = cf.arena + cf.used;
         cf.used += 10;
+        p[0] = 9u << 24 | (*ot & 0xffffffu);
+        *ot = (uint32_t)(uintptr_t)p & 0xffffffu;
+        p[1] = cmd;
+        p[2] = q.xy[0];
+        p[3] = uv(0) | clut[q.mat];
+        p[4] = q.xy[1];
+        p[5] = uv(1) | page[q.mat];
+        p[6] = q.xy[2];
+        p[7] = uv(2);
+        p[8] = q.xy[3];
+        p[9] = uv(3);
         cf.prims++;
         cf.words += 9;
-        *p = 9u << 24 | (*ot & 0xffffffu);
-        *ot = (uint32_t)(uintptr_t)p & 0xffffffu;
-        p++;
-        uint32_t uv[4];
-        for (int c = 0; c < 4; c++) uv[c] = (uint8_t)(q.uv[c] + du[k]) | (uint32_t)(uint8_t)((q.uv[c] >> 8) + dv[k]) << 8;
-        const uint32_t x0 = (uint16_t)q.x0, x1 = (uint16_t)q.x1, y0 = (uint32_t)(uint16_t)q.y0 << 16, y1 = (uint32_t)(uint16_t)q.y1 << 16;
-        p[0] = cmd;
-        p[1] = x0 | y0;                       p[2] = uv[0] | clut[k];
-        p[3] = q.flip ? x0 | y1 : x1 | y0;    p[4] = uv[1] | page[k];
-        p[5] = q.flip ? x1 | y0 : x0 | y1;    p[6] = uv[2];
-        p[7] = x1 | y1;                       p[8] = uv[3];
     }
     chainFastEnd(cf);
 }
@@ -986,8 +991,9 @@ __attribute__((optimize("O2"))) void sp3d_model(void *mdl, const Sp3dAnim &jnt, 
     chainFastEnd(cf);
 }
 
-__attribute__((optimize("O2"))) void sp3d_sprite(const Sp3dSprite &im, const int32_t world[12], bool facing, int32_t kx,
-                                                 int32_t ky, bool hflip) {
+/* .text.spRing: next to the loop that calls them (overlay.ld), some 90 times a picture */
+__attribute__((optimize("O2"), section(".text.spRing"))) void sp3d_sprite(const Sp3dSprite &im, const int32_t world[12], bool facing,
+                                                                          int32_t kx, int32_t ky, bool hflip, ChainFast &cf) {
     int32_t v[12];
     viewVec(v + 9, world + 9);
     for (int c = 0; c < 3; c++) v[9 + c] += s_view[9 + c];
@@ -995,60 +1001,76 @@ __attribute__((optimize("O2"))) void sp3d_sprite(const Sp3dSprite &im, const int
         viewVec(v, world);
         viewVec(v + 3, world + 3);
     }
-    sp3d_sprite_view(im, v, facing, kx, ky, hflip);
+    sp3d_sprite_view(im, v, facing, kx, ky, hflip, cf);
 }
-__attribute__((optimize("O2"))) void sp3d_sprite_view(const Sp3dSprite &im, const int32_t v[12], bool facing, int32_t kx,
-                                                      int32_t ky, bool hflip) {
-    const int32_t *const t = v + 9;
-    const int32_t z = -t[2];
+/* round(a * inv / 2^24): the screen's pixels from Q12 units and H / z in Q20 */
+SR_GTE_INLINE int32_t toPixel(int32_t a, int32_t inv) { return (int32_t)(((int64_t)a * inv + 0x800000) >> 24); }
+__attribute__((optimize("O2"), section(".text.spRing"))) void sp3d_sprite_view(const Sp3dSprite &im, const int32_t v[12], bool facing,
+                                                                               int32_t kx, int32_t ky, bool hflip, ChainFast &cf) {
+    const int32_t z = -v[11];
     if (z < 3 * 4096 || z > 1500 * 4096) return;
-    const int ox = hflip ? im.w - im.ox : im.ox;
-    int16_t x[4], y[4];
+    const int w = im.w, h = im.h, ox = hflip ? w - im.ox : im.ox, oy = im.oy;
     const int32_t z4 = z >> 4;                    /* Q8 */
+    int xa, ya, xb, yb, xc, yc, xd, yd;           /* its corners: a b above c d */
     if (facing) {
         /* one division: H / z in Q20 (positions Q4, scales Q12) */
         const int32_t inv = (int32_t)(((uint32_t)s_h << 20) / (uint32_t)z4);
-        const int32_t px = (160 << 4) + (int32_t)((int64_t)t[0] * inv >> 20), py = (120 << 4) - (int32_t)((int64_t)t[1] * inv >> 20);
+        const int32_t px = (160 << 4) + (int32_t)((int64_t)v[9] * inv >> 20), py = (120 << 4) - (int32_t)((int64_t)v[10] * inv >> 20);
         const int32_t sxf = (int32_t)((int64_t)kx * inv >> 12), syf = (int32_t)((int64_t)ky * inv >> 12);
-        const int32_t l = px - (ox * sxf >> 8), r = l + (im.w * sxf >> 8), u = py - (im.oy * syf >> 8),
-                      d = u + (im.h * syf >> 8);
-        x[0] = x[2] = (int16_t)((l + 8) >> 4);
-        x[1] = x[3] = (int16_t)((r + 8) >> 4);
-        y[0] = y[1] = (int16_t)((u + 8) >> 4);
-        y[2] = y[3] = (int16_t)((d + 8) >> 4);
+        const int32_t l = px - (ox * sxf >> 8), r = l + (w * sxf >> 8), u = py - (oy * syf >> 8), d = u + (h * syf >> 8);
+        xa = xc = (int16_t)((l + 8) >> 4);
+        xb = xd = (int16_t)((r + 8) >> 4);
+        ya = yb = (int16_t)((u + 8) >> 4);
+        yc = yd = (int16_t)((d + 8) >> 4);
     } else {
-        /* its corners: the first one and the steps along its two sides, Q12 (its sides' vectors are under 16 units) */
-        const int32_t *const a = v, *const b = v + 3;
-        int32_t p[3];
-        const int32_t ax = -ox, by = im.oy;
-        for (int c = 0; c < 3; c++) p[c] = t[c] + a[c] * ax + b[c] * by;
-        const int32_t wx = a[0] * im.w, wy = a[1] * im.w, wz = a[2] * im.w, hx = b[0] * im.h, hy = b[1] * im.h, hz = b[2] * im.h;
-        int32_t inv = 0, was = 0;
-        for (int i = 0; i < 4; i++) {
-            const int32_t X = p[0] + (i & 1 ? wx : 0) - (i & 2 ? hx : 0), Y = p[1] + (i & 1 ? wy : 0) - (i & 2 ? hy : 0),
-                          ez = -(p[2] + (i & 1 ? wz : 0) - (i & 2 ? hz : 0)) >> 4;
-            if (ez < 3 * 256) return;
-            if (ez != was) {   /* nearly always all four at the same depth */
-                inv = (int32_t)(((uint32_t)s_h << 20) / (uint32_t)ez);
-                was = ez;
-            }
-            x[i] = (int16_t)(160 + (((int32_t)((int64_t)X * inv >> 20) + 8) >> 4));
-            y[i] = (int16_t)(120 - (((int32_t)((int64_t)Y * inv >> 20) + 8) >> 4));
+        /* the first corner and the steps along the two sides, Q12 (the sides' vectors are under 16 units) */
+        const int32_t a0 = v[0], a1 = v[1], a2 = v[2], b0 = v[3], b1 = v[4], b2 = v[5];
+        const int32_t X = v[9] - a0 * ox + b0 * oy, Y = v[10] - a1 * ox + b1 * oy;
+        const int32_t wx = a0 * w, wy = a1 * w, hx = b0 * h, hy = b1 * h;
+        int32_t za = z, zb = z, zc = z, zd = z;
+        if (a2 | b2) {
+            const int32_t Z = v[11] - a2 * ox + b2 * oy, wz = a2 * w, hz = b2 * h;
+            za = -Z; zb = -(Z + wz); zc = -(Z - hz); zd = -(Z + wz - hz);
         }
+        za >>= 4; zb >>= 4; zc >>= 4; zd >>= 4;
+        if (za < 3 * 256 || zb < 3 * 256 || zc < 3 * 256 || zd < 3 * 256) return;
+        const uint32_t H = (uint32_t)s_h << 20;
+        int32_t inv = (int32_t)(H / (uint32_t)za);   /* nearly always all four at the same depth */
+        xa = (int16_t)(160 + toPixel(X, inv));
+        ya = (int16_t)(120 - toPixel(Y, inv));
+        if (zb != za) inv = (int32_t)(H / (uint32_t)zb);
+        xb = (int16_t)(160 + toPixel(X + wx, inv));
+        yb = (int16_t)(120 - toPixel(Y + wy, inv));
+        if (zc != zb) inv = (int32_t)(H / (uint32_t)zc);
+        xc = (int16_t)(160 + toPixel(X - hx, inv));
+        yc = (int16_t)(120 - toPixel(Y - hy, inv));
+        if (zd != zc) inv = (int32_t)(H / (uint32_t)zd);
+        xd = (int16_t)(160 + toPixel(X + wx - hx, inv));
+        yd = (int16_t)(120 - toPixel(Y + wy - hy, inv));
     }
-    int x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
-    for (int i = 1; i < 4; i++) {
-        if (x[i] < x0) x0 = x[i];
-        if (x[i] > x1) x1 = x[i];
-        if (y[i] < y0) y0 = y[i];
-        if (y[i] > y1) y1 = y[i];
-    }
+    int x0 = xa, x1 = xa, y0 = ya, y1 = ya;
+    if (xb < x0) x0 = xb;
+    if (xb > x1) x1 = xb;
+    if (xc < x0) x0 = xc;
+    if (xc > x1) x1 = xc;
+    if (xd < x0) x0 = xd;
+    if (xd > x1) x1 = xd;
+    if (yb < y0) y0 = yb;
+    if (yb > y1) y1 = yb;
+    if (yc < y0) y0 = yc;
+    if (yc > y1) y1 = yc;
+    if (yd < y0) y0 = yd;
+    if (yd > y1) y1 = yd;
     if (x1 <= 0 || x0 >= 320 || y1 <= 0 || y0 >= 240 || x1 - x0 > 1000 || y1 - y0 > 500 || x0 < -1000 || y0 < -500 ||
         x1 == x0 || y1 == y0)
         return;
-    uint32_t *p = chainPrim(9, otOf(z >> 9));
-    if (!p) return;
-    unsigned u0 = im.u, u1 = im.u + im.w, v1 = im.v + im.h;
+    const uint32_t used = cf.used;
+    if (used + 10 > cf.cap) return;               /* chainFastEnd counts it */
+    uint32_t *const p = cf.arena + used, *const ot = cf.ot + otOf(z >> 9);
+    cf.used = used + 10;
+    cf.prims++;
+    cf.words += 9;
+    unsigned u0 = im.u, u1 = u0 + (unsigned)w, v0 = im.v, v1 = v0 + (unsigned)h;
     if (u1 > 255) u1 = 255;
     if (v1 > 255) v1 = 255;
     if (hflip) {
@@ -1056,12 +1078,17 @@ __attribute__((optimize("O2"))) void sp3d_sprite_view(const Sp3dSprite &im, cons
         u0 = u1;
         u1 = s;
     }
-    p[0] = 0x2C000000u | grey(s_tint);
-    for (int i = 0; i < 4; i++) {
-        p[1 + i * 2] = (uint32_t)(uint16_t)x[i] | (uint32_t)(uint16_t)y[i] << 16;
-        p[2 + i * 2] = (i & 1 ? u1 : u0) | (i & 2 ? v1 : im.v) << 8;
-    }
-    p[2] |= (uint32_t)im.clut << 16;
-    p[4] |= (uint32_t)im.tpage << 16;
-    g_sp3dFaces++;
+    v0 <<= 8;
+    v1 <<= 8;
+    p[0] = 9u << 24 | (*ot & 0xffffffu);
+    *ot = (uint32_t)(uintptr_t)p & 0xffffffu;
+    p[1] = 0x2C000000u | grey(s_tint);
+    p[2] = (uint32_t)(uint16_t)xa | (uint32_t)ya << 16;
+    p[3] = u0 | v0 | (uint32_t)im.clut << 16;
+    p[4] = (uint32_t)(uint16_t)xb | (uint32_t)yb << 16;
+    p[5] = u1 | v0 | (uint32_t)im.tpage << 16;
+    p[6] = (uint32_t)(uint16_t)xc | (uint32_t)yc << 16;
+    p[7] = u0 | v1;
+    p[8] = (uint32_t)(uint16_t)xd | (uint32_t)yd << 16;
+    p[9] = u1 | v1;
 }

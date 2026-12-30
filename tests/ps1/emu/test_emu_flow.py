@@ -7,7 +7,7 @@ import unittest
 import emulib as emu
 from emulib import Case, ROOT, differ, scenario, share, tap
 from test_emu_stages import special_route
-from reglib import known_failure, reg
+from reglib import reg
 
 
 def main_menu():
@@ -265,7 +265,7 @@ class Special(Case):
                 self.assertGreaterEqual(min(p["fps"] for p in r.perf[4:]), 58, "pictures in the worst second")
                 self.assertGreaterEqual(2048 - max(p["peak"] for p in r.perf), 300, "free KiB")
 
-    @known_failure(171, "a Special Stage that is played falls under 60 pictures a second")
+    @reg(171, "a Special Stage that is played falls under 60 pictures a second")
     def test_REG_171_special_stages_played(self):
         import perf_sweep
         worst = {}

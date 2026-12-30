@@ -478,6 +478,26 @@ Sp3dAnim slot(const SpModel *m, int k) {
     return a;
 }
 
+/* the sprites from command i on, up to the next model; returns the command after them */
+__attribute__((noinline, optimize("O2"), section(".text.spRing"))) int spriteRun(int i) {
+    PROF(3);
+    sr::ChainFast cf;
+    sr::chainFastBegin(cf);
+    for (; i < s_ncmd; i++) {
+        const Cmd &c = s_cmd[i];
+        if (c.kind != C_SPR3D) break;
+        const SpModel *m = static_cast<const SpModel *>(c.src);
+        const SpSprRes *res = m->spr.res;
+        if (c.image < 0 || !res || !res->loaded) continue;
+        const Sp3dSprite &im = image(res, c.image);
+        if (c.light) sp3d_sprite_view(im, c.world, c.facing, c.world[6], c.world[7], (c.flags & 0x80) != 0, cf);
+        else sp3d_sprite(im, c.world, c.facing, m->scale[0], m->scale[1], (c.flags & 0x80) != 0, cf);
+    }
+    g_sp3dFaces += cf.prims;
+    sr::chainFastEnd(cf);
+    return i;
+}
+
 void draw3d() {
     int32_t view[12];
     memcpy(view, &g_sp_view, sizeof(view));
@@ -486,11 +506,7 @@ void draw3d() {
     for (int i = 0; i < s_ncmd; i++) {
         const Cmd &c = s_cmd[i];
         if (c.kind == C_SPR3D) {
-            const SpModel *m = static_cast<const SpModel *>(c.src);
-            PROF(3);
-            if (c.image < 0 || !m->spr.res || !m->spr.res->loaded) continue;
-            if (c.light) sp3d_sprite_view(image(m->spr.res, c.image), c.world, c.facing, c.world[6], c.world[7], (c.flags & 0x80) != 0);
-            else sp3d_sprite(image(m->spr.res, c.image), c.world, c.facing, m->scale[0], m->scale[1], (c.flags & 0x80) != 0);
+            i = spriteRun(i) - 1;
         } else if (c.kind == C_MODEL) {
             const SpModel *m = static_cast<const SpModel *>(c.src);
             if (!m->res || !m->res->loaded) continue;
@@ -625,13 +641,14 @@ int ps1_sp_joint_world(const SpModel *m, int joint, MtxFx43 *out) {
 }
 
 /* ---- sp_math.c's matrix products on the GTE */
-static const MtxFx43 *s_run;   /* the run's matrix in the GTE; every other product overwrites it */
+extern const MtxFx43 *g_sp_run;
+const MtxFx43 *g_sp_run;   /* the run's matrix in the GTE; every other product overwrites it */
 void MTX_Concat33(const MtxFx33 *a, const MtxFx33 *b, MtxFx33 *ab) {
-    s_run = nullptr;
+    g_sp_run = nullptr;
     sr::mtx33Mul(ab->m, a->m, b->m);
 }
 void MTX_Concat43(const MtxFx43 *a, const MtxFx43 *b, MtxFx43 *ab) {
-    s_run = nullptr;
+    g_sp_run = nullptr;
     const int32_t bt[3] = {b->m[9], b->m[10], b->m[11]};
     sr::mtx43Mul(ab->m, a->m, a->m + 9, b->m);
     for (int c = 0; c < 3; c++) ab->m[9 + c] += bt[c];
@@ -639,23 +656,23 @@ void MTX_Concat43(const MtxFx43 *a, const MtxFx43 *b, MtxFx43 *ab) {
 void MTX_TransApply43(const MtxFx43 *s, MtxFx43 *d, fx32 x, fx32 y, fx32 z) {
     const int32_t v[3] = {x, y, z};
     int32_t t[3];
-    s_run = nullptr;
+    g_sp_run = nullptr;
     sr::vecMul(t, v, s->m);
     for (int c = 0; c < 3; c++) t[c] += s->m[9 + c];
     if (d != s) memcpy(d, s, 36);
     for (int c = 0; c < 3; c++) d->m[9 + c] = t[c];
 }
-void sp_gte_run(void) { s_run = nullptr; }
+void sp_gte_run(void) { g_sp_run = nullptr; }
 void sp_mult_run(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d) {
     const int32_t in[3] = {v->x, v->y, v->z};
     const uint32_t lim = ((uint32_t)in[0] + 0x20000000u) | ((uint32_t)in[1] + 0x20000000u) | ((uint32_t)in[2] + 0x20000000u);
-    if (m != s_run) {
+    if (m != g_sp_run) {
         if (!sr::gteFits9(m->m)) {
             MTX_MultVec43(v, m, d);
             return;
         }
         sr::gteLoadM(m->m);
-        s_run = m;
+        g_sp_run = m;
     }
     if (lim >= 0x40000000u) {
         MTX_MultVec43(v, m, d);
@@ -668,7 +685,7 @@ void sp_mult_run(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d) {
     d->z = t[2] + m->m[11];
 }
 void MTX_MultVec43(const VecFx32 *v, const MtxFx43 *m, VecFx32 *d) {
-    s_run = nullptr;
+    g_sp_run = nullptr;
     const int32_t in[3] = {v->x, v->y, v->z};
     int32_t t[3];
     sr::vecMul(t, in, m->m);
@@ -721,19 +738,24 @@ void sp_draw_model(const SpModel *m, int light) {
     }
 }
 void sp_draw_billboard(const SpModel *m, const VecFx32 *view, const VecFx32 *scale, fx32 sn, fx32 cs) {
-    if (m->flag & 1) return;
-    Cmd *c = newCmd(C_SPR3D, false);
-    if (!c) return;
-    c->src = m;
-    c->light = 1;   /* in view space */
+    if ((m->flag & 1) || s_ncmd >= kMaxCmds) return;
+    Cmd *c = &s_cmd[s_ncmd++];         /* newCmd's work for this kind, without the call */
+    s_kinds |= 1u << C_SPR3D;
+    if (s_ncmd > s_cmdMax) s_cmdMax = s_ncmd;
+    const bool facing = m->cb[0] == 0x13;
+    c->kind = C_SPR3D;
+    c->group = 0;
+    c->light = 1;                      /* in view space */
+    c->facing = facing;
+    c->prio = 0;
     c->image = m->spr.cur_image;
+    c->src = m;
     c->flags = m->spr.flags;
     c->world[9] = view->x;
     c->world[10] = view->y;
     c->world[11] = view->z;
     const int32_t sx = scale->x, sy = scale->y;
-    if (m->cb[0] == 0x13) {
-        c->facing = 1;
+    if (facing) {
         c->world[6] = sx;
         c->world[7] = sy;
         return;
@@ -741,8 +763,8 @@ void sp_draw_billboard(const SpModel *m, const VecFx32 *view, const VecFx32 *sca
     int32_t a[3] = {cs, sn, 0}, b[3] = {-sn, cs, 0};
     if (sx != 0x1000) { a[0] = FX_Mul(cs, sx); a[1] = FX_Mul(sn, sx); }
     if (sy != 0x1000) { b[0] = FX_Mul(-sn, sy); b[1] = FX_Mul(cs, sy); }
-    if (s_run != &g_sp_view) {
-        s_run = nullptr;
+    if (g_sp_run != &g_sp_view) {
+        g_sp_run = nullptr;
         sr::vecMul(c->world, a, g_sp_view.m);
         sr::vecMul(c->world + 3, b, g_sp_view.m);
         return;
@@ -752,8 +774,9 @@ void sp_draw_billboard(const SpModel *m, const VecFx32 *view, const VecFx32 *sca
 }
 void sp_draw_sprite(const SpSprite *s, s32 sx, s32 sy, int rotscale) {
     const int im = s->flags & 0x80000 ? -1 : sp_sprite_image(s);
-    Cmd *c = im < 0 || !s->res || !s->res->loaded ? nullptr : newCmd(C_SPR2D);
+    Cmd *c = im < 0 || !s->res || !s->res->loaded ? nullptr : newCmd(C_SPR2D, false);
     if (!c) return;
+    c->light = 0;
     const SpHud *h = gSpecialStageHud;
     c->src = s->res;
     c->image = (int16_t)im;

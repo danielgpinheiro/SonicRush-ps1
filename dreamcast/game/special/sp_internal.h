@@ -580,6 +580,7 @@ int sp_legend_pending(void);                          /* the controller legend s
 /* screen position of a world point through the current camera (NNS_G3dWorldPosToScrPos) */
 BOOL NNS_G3dWorldPosToScrPos(const VecFx32 *v, s32 *x, s32 *y);
 #ifdef SRUSH_PS1
+const s32 *sp_proj_cot(void);
 int sp_view_on_screen(const VecFx32 *e);   /* NNS_G3dWorldPosToScrPos == 0 for a point already in view space */
 #endif
 

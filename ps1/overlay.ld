@@ -21,6 +21,14 @@ SECTIONS {
     OVERLAY __sru_low_slot : NOCROSSREFS {
         .bossrtovl {
             __sru_bossrtovl_start = .;
+            /* A pose calls sr::mtx43Mul (hot.ld: 908-ce0 of the 4 KiB instruction cache) for every joint. This slot's address is
+             * fixed: three routines of the sky first, and the loop begins behind that range. Then what samples an animation. */
+            *boss_ps1.o(.text._ZN12_GLOBAL__N_1L10skyClipTri*)
+            *boss_ps1.o(.text._ZN12_GLOBAL__N_1L6faceFTE*)
+            *boss_ps1.o(.text._ZN12_GLOBAL__N_1L7skyVertE*)
+            *boss_ps1.o(.text._ZN12_GLOBAL__N_1L13poseHierarchy*)
+            *(.text._ZN2sr6gteVecEPKlPl)
+            *boss_ps1.o(.text._ZN12_GLOBAL__N_1L10sampleDani* .text._ZZN12_GLOBAL__N_1L10sampleDani* .text._ZN12_GLOBAL__N_1L7isqrt32*)
             *boss_ps1.o(.text* .rodata* .data* .sdata*)
             *limb_win.o(.text*)
             . = ALIGN(4);
@@ -208,11 +216,21 @@ SECTIONS {
             /* What runs together for each ring and object lies together: 3 KiB a loop, inside the 4 KiB instruction cache.
              * In the files' order these pushed one another out for every object. */
             *(.text.SpecialStageObjList_Draw .text.sp_mult_run .text.sp_view_on_screen .text.sp_draw_billboard .text._ZN*newCmd*)
-            *(.text.SpecialStageObjList_Update .text.SpecialStage_UpdateObject* .text.SpecialStage_TestCollision .text.SpecialStage_CheckGimmickCollisions)
+            *(.text.spRing)
+            *(.text.SpecialStageObjList_Update .text.SpecialStage_UpdateObject* .text.SpecialStageGimmick_Unk_ov001_0230f0f4)
+            *sp_model.o(.text.Model_Animate)
+            *sp_sprite.o(.text.*AnimatorSprite_ProcessAnimation)
+            *(.text.SpecialStage_TestCollision .text.SpecialStage_CheckGimmickCollisions)
             *sp_ps1.o(.text* .rodata* .data* .sdata*)
+            /* the half-pipe: cutEdge's loop falls where sp3d_pipe has code that seldom runs */
+            *sp3d_ps1.o(.text._ZN12_GLOBAL__N_1L7cutEdge*)
+            *sp3d_ps1.o(.text._ZN12_GLOBAL__N_1L7viewVec* .text._ZN12_GLOBAL__N_1L5mul43*)
+            *sp3d_ps1.o(.text._Z16sp3d_anim_frames* .text._Z16sp3d_joint_world* .text._Z10sp3d_begin*)
+            *sp3d_ps1.o(.text._Z9sp3d_pipe*)
             *sp3d_ps1.o(.text* .rodata* .data* .sdata*)
-            *sp_limb.o(.text*)
+            /* sp_math between the two: sp3d_model's loop over the limbs and spLimbDraw then use different cache lines */
             *sp_math.o(.text* .rodata* .data* .sdata*)
+            *sp_limb.o(.text*)
             *sp_data.o(.text* .rodata* .data* .sdata*)
             *sp_sprite.o(.text* .rodata* .data* .sdata*)
             *sp_model.o(.text* .rodata* .data* .sdata*)

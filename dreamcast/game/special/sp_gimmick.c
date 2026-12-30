@@ -9,6 +9,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sp_internal.h"
+#ifdef SP_PS1
+#include "sp_gte.h"
+#else
+#define sp_mult_run_in MTX_MultVec43
+#endif
+#ifdef SRUSH_PS1
+#define VIEW_COT() sp_proj_cot()
+#else
+#define VIEW_COT() NULL
+#endif
 
 SpGimmickModels *gSpecialStageGimmickModels;
 SpActWork *data_ov001_0231f5b8;
@@ -211,21 +221,34 @@ void SpecialStageObjList_Update(SpObjList *g) {
     }
 }
 
-static inline BOOL is_culled(const SpObj *p, VecFx32 *view) {
+#ifdef SRUSH_PS1
+/* sp_view_on_screen; k = sp_proj_cot(). First without the last 6 bits, in 32 bits: a point well inside needs no more */
+static inline int on_screen(const VecFx32 *e, const s32 *k) {
+    const s32 w = -e->z, x = e->x < 0 ? -e->x : e->x, y = e->y < 0 ? -e->y : e->y;
+    if (w > 0 && ((u32)w | (u32)x | (u32)y) < 0x800000u && ((u32)k[0] | (u32)k[1]) < 0x4000u) {
+        const s32 lim = w >> 6 << 12;
+        if (((x >> 6) + 1) * k[1] < lim && ((y >> 6) + 1) * k[0] < lim)
+            return 1;
+    }
+    return sp_view_on_screen(e);
+}
+#endif
+static inline BOOL is_culled(const SpObj *p, VecFx32 *view, const s32 *cot) {
     s32 sx, sy;
     VecFx32 out;
     if (p->pos.z < -0x258000)
         return TRUE;
     if (p->pos.x > 0x64000 || p->pos.x < -0x64000)
         return TRUE;
-    sp_mult_run(&p->pos, &g_sp_view, &out);
+    sp_mult_run_in(&p->pos, &g_sp_view, &out);
     *view = out;
 #ifdef SRUSH_PS1
     (void)sx;
     (void)sy;
-    if (out.z != 0 && sp_view_on_screen(&out))
+    if (out.z != 0 && on_screen(&out, cot))
         return FALSE;
 #else
+    (void)cot;
     if (out.z != 0 && !NNS_G3dWorldPosToScrPos(&p->pos, &sx, &sy))
         return FALSE;
 #endif
@@ -237,7 +260,7 @@ static inline BOOL is_culled(const SpObj *p, VecFx32 *view) {
 }
 BOOL SpecialStageObjList_IsCulled(SpObj *p) {
     VecFx32 v;
-    return is_culled(p, &v);
+    return is_culled(p, &v, VIEW_COT());
 }
 
 static void set_rot(MtxFx33 *rot, const SpObj *e) {
@@ -262,11 +285,12 @@ void SpecialStageObjList_Draw(SpObjList *p) {
     SpObj *e;
     s32 idx;
     VecFx32 view;
+    const s32 *cot = VIEW_COT();
     sp_gte_run();
     for (e = p->head.next; e != &p->tail; e = e->next) {
         if (e->unk60 & 5)
             continue;
-        if (is_culled(e, &view) == 1)
+        if (is_culled(e, &view, cot) == 1)
             continue;
         if (e->unkAC) {
             e->unkAC->scale[0] = e->scale.x;
@@ -1043,41 +1067,44 @@ void SpecialStage_UpdateObject(SpObjList *c, SpObj *w) {
         w->unk60 &= ~0x100;
     if (w->unkCC != NULL)
         w->unkCC(w);
-    if (w->unk64 & 0x100) {
-        v0 = w->vel.x;
-        n = v0 + w->acc.x;
-        if ((v0 >= 0 && n <= 0) || (v0 <= 0 && n >= 0)) {
-            w->vel.x = 0;
-            w->acc.x = 0;
+    /* most gimmicks stand still: none of this changes anything then */
+    if (w->vel.x | w->vel.y | w->vel.z | w->acc.x | w->acc.y | w->acc.z) {
+        if (w->unk64 & 0x100) {
+            v0 = w->vel.x;
+            n = v0 + w->acc.x;
+            if ((v0 >= 0 && n <= 0) || (v0 <= 0 && n >= 0)) {
+                w->vel.x = 0;
+                w->acc.x = 0;
+            }
         }
-    }
-    if (w->unk64 & 0x200) {
-        v0 = w->vel.y;
-        n = v0 + w->acc.y;
-        if ((v0 >= 0 && n <= 0) || (v0 <= 0 && n >= 0)) {
-            w->vel.y = 0;
-            w->acc.y = 0;
+        if (w->unk64 & 0x200) {
+            v0 = w->vel.y;
+            n = v0 + w->acc.y;
+            if ((v0 >= 0 && n <= 0) || (v0 <= 0 && n >= 0)) {
+                w->vel.y = 0;
+                w->acc.y = 0;
+            }
         }
-    }
-    if (w->unk64 & 0x400) {
-        v0 = w->vel.z;
-        n = v0 + w->acc.z;
-        if ((v0 >= 0 && n <= 0) || (v0 <= 0 && n >= 0)) {
-            w->vel.z = 0;
-            w->acc.z = 0;
+        if (w->unk64 & 0x400) {
+            v0 = w->vel.z;
+            n = v0 + w->acc.z;
+            if ((v0 >= 0 && n <= 0) || (v0 <= 0 && n >= 0)) {
+                w->vel.z = 0;
+                w->acc.z = 0;
+            }
         }
-    }
-    if (!(w->unk64 & 0x1000)) {
-        w->vel.x += w->acc.x;
-        w->vel.y += w->acc.y;
-        w->vel.z += w->acc.z;
-        if ((w->unk64 & 1) && w->unkD4 != 0) {
-        } else if (w->unkD8 == w->unkD4 && (w->unk64 & 1)) {
-        } else if ((w->unk64 & 0x10) && w->unkD8 != 0) {
-        } else {
-            w->unk16 += w->vel.x;
-            w->unk18 += w->vel.y;
-            w->unk1C += w->vel.z;
+        if (!(w->unk64 & 0x1000)) {
+            w->vel.x += w->acc.x;
+            w->vel.y += w->acc.y;
+            w->vel.z += w->acc.z;
+            if ((w->unk64 & 1) && w->unkD4 != 0) {
+            } else if (w->unkD8 == w->unkD4 && (w->unk64 & 1)) {
+            } else if ((w->unk64 & 0x10) && w->unkD8 != 0) {
+            } else {
+                w->unk16 += w->vel.x;
+                w->unk18 += w->vel.y;
+                w->unk1C += w->vel.z;
+            }
         }
     }
     if (!(w->unk60 & 0x10)) {
@@ -1112,7 +1139,7 @@ void SpecialStage_UpdateObject(SpObjList *c, SpObj *w) {
             }
         }
         /* the origin through (the pipe matrix * the segment's) = the pipe matrix's translation through the segment's */
-        sp_mult_run(&w->pm_at, &((SpSeg *)w->unk78)->mtx, &w->pos);
+        sp_mult_run_in(&w->pm_at, &((SpSeg *)w->unk78)->mtx, &w->pos);
     } else {
         u16 a = (u16)(w->unk16 - 0x4000);
         w->pos.x = FX_Mul(COS(a), 0x1e000);
@@ -1149,6 +1176,12 @@ BOOL SpecialStage_TestCollision(const SpCircle *a, const VecFx32 *pa, u16 angA, 
     return VEC_Distance(&va, &vb) <= a->r + b->r;
 }
 
+/* SpecialStage_TestCollision's first question, before the call: nearly every object is out of reach along z */
+static inline BOOL z_apart(const SpCircle *a, const SpObj *p, const SpCircle *b, const SpObj *e) {
+    const s32 c = (p->pos.z + a->z) - (e->pos.z + b->z);
+    return (c < 0 ? -c : c) > a->r + b->r;
+}
+
 void SpecialStage_CheckGimmickCollisions(void) {
     SpObjList **w = SpecialStage_GetGimmickManager();
     SpObj *p = SpecialStage_GetPlayer();
@@ -1161,7 +1194,7 @@ void SpecialStage_CheckGimmickCollisions(void) {
                 break;
             if (e->unk60 & 9)
                 continue;
-            if (e->unkBC == NULL)
+            if (e->unkBC == NULL || z_apart(p->unk12C, p, e->unkBC, e))
                 continue;
             if ((e->unk64 & 0x2000) && !(e->unk64 & 0x4000))
                 ang = e->unk16;
@@ -1180,7 +1213,7 @@ void SpecialStage_CheckGimmickCollisions(void) {
                 continue;
             if (e->unk60 & 0x100)
                 continue;
-            if (e->unkBC == NULL)
+            if (e->unkBC == NULL || z_apart(p->unkB4, p, e->unkBC, e))
                 continue;
             if ((e->unk64 & 0x2000) && !(e->unk64 & 0x4000))
                 ang = e->unk16;
@@ -1197,7 +1230,7 @@ void SpecialStage_CheckGimmickCollisions(void) {
                 break;
             if (e->unk60 & 9)
                 continue;
-            if (e->unkB4 == NULL)
+            if (e->unkB4 == NULL || z_apart(p->unkBC, p, e->unkB4, e))
                 continue;
             if ((e->unk64 & 0x2000) && !(e->unk64 & 0x4000))
                 ang = e->unk16;

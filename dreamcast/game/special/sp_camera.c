@@ -392,7 +392,7 @@ void sp_camera_dcm(dcm_camera_t *c) {
 
 #ifdef SRUSH_PS1
 /* {cot, cot / aspect} of the projection, made again only when it changes */
-static inline const s32 *proj_cot(void) {
+const s32 *sp_proj_cot(void) {
     static s32 k[2], from[3];
     if (from[0] != g_sp_proj[0] || from[1] != g_sp_proj[1] || from[2] != g_sp_proj[2] || !k[0]) {
         from[0] = g_sp_proj[0];
@@ -405,7 +405,7 @@ static inline const s32 *proj_cot(void) {
 }
 /* the function below without its divisions: -4096 <= x cot_x / w < 4096 and -4096 < y cot / w <= 4096 (C division) */
 int sp_view_on_screen(const VecFx32 *e) {
-    const s32 *k = proj_cot();
+    const s32 *k = sp_proj_cot();
     const s32 w = -e->z;
     s64 n, lim = (s64)w << 12;
     if (w <= 0)
@@ -428,7 +428,7 @@ BOOL NNS_G3dWorldPosToScrPos(const VecFx32 *v, s32 *x, s32 *y) {
         *x = *y = -1;
         return -1;
     }
-    const s32 *k = proj_cot();
+    const s32 *k = sp_proj_cot();
     s32 cot = k[0], cot_x = k[1];
     s32 sx = (s32)(((s64)e.x * cot_x) / w);
     s32 sy = (s32)(((s64)e.y * cot) / w);

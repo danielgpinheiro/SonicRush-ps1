@@ -57,18 +57,15 @@ spLimbDraw:
     lhu $t6, 8 - 36($s1)
     lhu $t7, 20 - 36($s1)
     lhu $t8, 32 - 36($s1)
+    swc2 $12, 0($s2)
+    swc2 $17, 4($s2)            /* the depth has 16 bits; its upper half is the texel's place */
+    swc2 $13, 8($s2)
+    swc2 $18, 12($s2)
+    swc2 $14, 16($s2)
+    swc2 $19, 20($s2)
     sh $t6, 6($s2)
     sh $t7, 14($s2)
     sh $t8, 22($s2)
-    swc2 $12, 0($s2)
-    swc2 $13, 8($s2)
-    swc2 $14, 16($s2)
-    mfc2 $t3, $17
-    mfc2 $t4, $18
-    mfc2 $t5, $19
-    sh $t3, 4($s2)
-    sh $t4, 12($s2)
-    sh $t5, 20($s2)
     addiu $s2, $s2, 24
     bgez $s3, .Lv3
 .Ltail:
@@ -119,6 +116,8 @@ spLimbDraw:
 .Lset:
     beq $s1, $s2, .Ldone
 
+    /* by hand from here: the delay slots hold work, or a load that does no harm on the other way */
+    .set noreorder
 .Lface:
     lw $t9, 4($s1)              /* i0..i3 */
     lbu $t4, 0($s1)             /* 3 or 4 */
@@ -131,27 +130,24 @@ spLimbDraw:
     or $t0, $t0, $s7
     or $t1, $t1, $s7
     or $t2, $t2, $s7
-    lw $a0, 0($t0)
-    lw $a1, 0($t1)
-    lw $a2, 0($t2)
-    mtc2 $a0, $12
-    mtc2 $a1, $13
-    mtc2 $a2, $14
+    lwc2 $12, 0($t0)
+    lwc2 $13, 0($t1)
+    lwc2 $14, 0($t2)
     addiu $s1, $s1, 8
     addiu $t4, $t4, -4          /* < 0: a triangle */
     NCLIP
     srl $t3, $t9, 21
     andi $t3, $t3, 0x7f8
-    or $t3, $t3, $s7
     bgtz $s6, .Lkeep
+    or $t3, $t3, $s7
     mfc2 $v0, $24
-    lw $t8, 0($t3)
+    nop
     xor $v0, $v0, $s6
     bltz $v0, .Lkeep
+    nop
     bltz $t4, .Lnext
-    mtc2 $a1, $12               /* the quad's other half */
-    mtc2 $t8, $13
-    mtc2 $a2, $14
+    lwc2 $12, 0($t1)            /* the quad's other half */
+    lwc2 $13, 0($t3)
     nop
     nop
     NCLIP
@@ -159,15 +155,19 @@ spLimbDraw:
     nop
     xor $v0, $v0, $s6
     bgez $v0, .Lnext
+    nop
 .Lkeep:
+    lw $a0, 0($t0)
+    lw $a1, 0($t1)
+    lw $a2, 0($t2)
+    lhu $t5, 4($t0)
     and $v0, $a0, $a1
     and $v0, $v0, $a2
-    lhu $t5, 4($t0)
     lhu $t6, 4($t1)
     lhu $t7, 4($t2)
     addu $t5, $t5, $t6
-    addu $t5, $t5, $t7
     bltz $t4, .Ltri
+    addu $t5, $t5, $t7
 
     lw $t8, 0($t3)
     lhu $t6, 4($t3)
@@ -179,9 +179,9 @@ spLimbDraw:
     srlv $t5, $t5, $s4
     sltiu $v0, $t5, 701
     bnez $v0, .Lb4
-    li $t5, 700
-.Lb4:
     sll $t5, $t5, 2
+    li $t5, 700 * 4
+.Lb4:
     addu $t5, $t5, $s5
     lw $t7, 0($t5)
     lui $v0, 0x0900
@@ -205,9 +205,10 @@ spLimbDraw:
     sw $t8, 32($s3)
     sw $t7, 36($s3)
     addiu $s3, $s3, 40
-    addiu $a3, $a3, 1
     bne $s1, $s2, .Lface
+    addiu $a3, $a3, 1
     b .Ldone
+    nop
 
 .Ltri:
     bltz $v0, .Lnext
@@ -217,9 +218,9 @@ spLimbDraw:
     srlv $t5, $t5, $s4
     sltiu $v0, $t5, 701
     bnez $v0, .Lb3
-    li $t5, 700
-.Lb3:
     sll $t5, $t5, 2
+    li $t5, 700 * 4
+.Lb3:
     addu $t5, $t5, $s5
     lw $t7, 0($t5)
     lui $v0, 0x0700
@@ -245,6 +246,8 @@ spLimbDraw:
     addiu $a3, $a3, 1
 .Lnext:
     bne $s1, $s2, .Lface
+    nop
+    .set reorder
 
 .Ldone:
     lw $a0, 40($sp)

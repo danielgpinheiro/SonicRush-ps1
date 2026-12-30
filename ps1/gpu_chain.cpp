@@ -47,7 +47,20 @@ inline uint32_t *curArena() { return s_extArena[s_curBuf] ? s_extArena[s_curBuf]
 
 inline void clearOt(psyqo::Fragments::ChainEntry *ot, unsigned n) {
     ot[0].setEndMarker();
-    for (unsigned i = 1; i <= n; i++) ot[i].head = (uintptr_t)&ot[i - 1] & 0xffffff;
+    /* eight a turn: this runs for every picture, 1,024 entries */
+    uint32_t link = (uintptr_t)ot & 0xffffff;
+    unsigned i = 1;
+    for (; i + 7 <= n; i += 8, link += 32) {
+        ot[i].head = link;
+        ot[i + 1].head = link + 4;
+        ot[i + 2].head = link + 8;
+        ot[i + 3].head = link + 12;
+        ot[i + 4].head = link + 16;
+        ot[i + 5].head = link + 20;
+        ot[i + 6].head = link + 24;
+        ot[i + 7].head = link + 28;
+    }
+    for (; i <= n; i++, link += 4) ot[i].head = link;
 }
 
 inline bool gpuReady() { return (psyqo::Hardware::GPU::Ctrl & (1u << 26)) != 0; }

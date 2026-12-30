@@ -64,7 +64,7 @@ def wait_free():
     while busy():
         if time.monotonic() >= end:
             not_run(f"{busy() or 'the emulator'} is running (another session)")
-        time.sleep(5)
+        time.sleep(1)     # the other session's next run may follow at once
 
 
 def tools():
