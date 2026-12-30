@@ -38,6 +38,9 @@ void sr_cdSetWaitHook(void (*fn)());
 
 /* The blocking reads below never give a failed read back: after three attempts that bring nothing the player sees the disc error screen
  * and START tries again (render/disc_error.hh). They return false only for a call that makes no sense. */
+/* The census of the reads starts here: after the program's own first files, which it has never counted. */
+void sr_cdCensusBegin();
+
 /* Poll until the action completes; uses the port's stray-tolerant action. */
 bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst);
 

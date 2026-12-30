@@ -20,7 +20,7 @@ int g_srViewH = 240, g_srViewRow = -24;
 namespace {
 
 #if SR_CORE && SR_MODEL_BENCH
-constexpr unsigned kArenaWords = 7424; /* 29 KiB x 2 double-buffered arenas (58 KiB = 14,848 words for bosses!) */
+constexpr unsigned kArenaWords = 7936; /* 31 KiB x 2 double-buffered arenas (62 KiB = 15,872 words for bosses!) */
 constexpr unsigned kChainBufs = 2;
 #else
 constexpr unsigned kArenaWords = 8 * 1024;

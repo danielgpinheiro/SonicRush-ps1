@@ -425,6 +425,8 @@ static bool cdRead(uint32_t lba, uint32_t count, void *dst, void (*poll)(void *)
 constexpr uint32_t kNoSector = 0xFFFFFFFFu;
 static uint32_t s_sector2kLba = kNoSector;
 
+void sr_cdCensusBegin() { g_srCdReads = g_srCdSectors = g_srCdVblanks = s_waitHbl = 0; }
+
 bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst) {
     const bool bounce = dst == g_srSector2k;
     if (bounce && count == 1 && lba == s_sector2kLba) return true;

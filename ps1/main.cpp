@@ -395,6 +395,7 @@ psyqo::Coroutine<> SrApp::boot() {
         sr::g_arena[sr::kArPack].reset();
     }
 #endif
+    sr_cdCensusBegin();
     /* WP1: the stack's guard words survived and the 1 KiB probe moved the low-water mark */
     {
         const uint32_t before = PS1StackFree();
