@@ -360,6 +360,28 @@ class Disc(Case):
         self.assertRegex(out, r"z22/blz bound .* mod=1 obj=1 ui=1 aud=1")
         self.assertGreater(w["g_srCoreTick"][-1], 300, "the act does not run")
 
+    def test_no_controller(self):
+        """nothing in either port: the act runs, the player stands still, no input is made up"""
+        r = self.ran(scenario("no_pad", "story=0,0,0 card=0", 2400, settings="Pad1/Type=None Pad2/Type=None"))
+        steps, x = [v for _f, v in r.at("g_srCoreTick")], [v for _f, v in r.at("g_srCoreX")]
+        self.assertGreater(steps[-1], 600, "the act does not run")
+        self.assertEqual(len(set(x[-5:])), 1, f"the player moves without a controller: {x[-5:]}")
+
+    def test_console_of_europe(self):
+        """the 60 Hz picture on a console of 50 Hz: as many steps of the game in as many pictures, and the same screen"""
+        run = {}
+        for region in ("NTSC-U", "PAL"):
+            r = self.ran(scenario("region_" + region[:3].lower(), "story=0,0,0 card=0", 2400, every=2300,
+                                  settings=f"Console/Region={region} BIOS/PathPAL=SCPH101.BIN"))
+            steps = dict(r.at("g_srCoreTick"))
+            self.assertGreater(max(steps.values()), 600, "the act does not run")
+            last = sorted(steps)[-10:]
+            run[region] = (steps[last[-1]] - steps[last[0]]) / (last[-1] - last[0]), r.shots(2300)[0][1]
+        self.assertAlmostEqual(run["PAL"][0], run["NTSC-U"][0], delta=.02, msg="steps a picture")
+        self.assertGreater(run["PAL"][0], .98, "steps a picture")
+        for region, (_rate, p) in run.items():
+            self.assertLess(emu.share(p, (0, 0, 320, 240), lambda r, g, b: max(r, g, b) < 8), .5, f"{region}: a black screen")
+
     @reg(94, "a file that cannot be read: the act starts half empty, without a word")
     def test_REG_094_missing_file(self):
         for f in ("Z1SPR.PAK", "MENUS.OVL", "Z_Z1S.SRB"):
