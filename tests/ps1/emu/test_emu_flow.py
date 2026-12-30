@@ -118,11 +118,11 @@ class Story(Case):
     def test_REG_090_dialogue_loads(self):
         r = self.ran(scenario("talk1", "cutscene=1,1,0 card=0 autopress=60", 3500, watch="g_srCdReads"))
         load = int(r.find(r"SRUSH cutscene: 1/1 .* load (\d+) vblanks")[0].group(1))
-        self.assertLessEqual(load, 100, "vblanks to load a dialogue (90 on 2026-12-23)")
+        self.assertLessEqual(load, 75, "vblanks to load a dialogue (59 on 2026-12-29)")
         pages = [i for i, l in enumerate(r.log) if l.startswith("cs: talk 1 page")]
         self.assertGreater(len(pages), 4)
         r3 = self.ran(scenario("pdemo1", "cutscene=3,1,0 card=0 autopress=60", 4000))
-        self.assertLessEqual(int(r3.find(r"SRUSH cutscene: 3/1 .* load (\d+) vblanks")[0].group(1)), 100)
+        self.assertLessEqual(int(r3.find(r"SRUSH cutscene: 3/1 .* load (\d+) vblanks")[0].group(1)), 75)
 
     def extra_fight(self):
         press = "".join(tap(f, "Cross") for f in range(900, 2100, 40))
