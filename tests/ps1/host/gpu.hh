@@ -26,16 +26,28 @@ uint32_t *chainPrim(unsigned n, int z) {
     g_list.push_back(new Packet{z, std::vector<uint32_t>(n, 0xdeadbeefu)});
     return g_list.back()->w.data();
 }
+/* a span as in ps1/gpu_chain.cpp: the header of its first packet, then the words, with a header at each cut() */
 ChainSpan chainSpanBegin(unsigned n, int z) {
     ChainSpan s{};
-    s.data = chainPrim(n, z);
+    s.node = chainPrim(n + 1, z);
+    s.data = s.node + 1;
     s.frag = g_list.back();
     s.max = n;
     return s;
 }
+/* the headers are taken out again: the GPU sees the commands of all the span's packets one after the other */
 void chainSpanEnd(ChainSpan &s, unsigned used) {
     CHECK(used <= s.max, "span of %u words, %u used", s.max, used);
-    ((Packet *)s.frag)->w.resize(used);
+    *s.node = (uint32_t)(s.data + used - s.node - 1) << 24;
+    std::vector<uint32_t> &w = ((Packet *)s.frag)->w, out;
+    for (unsigned at = 0; at <= used;) {
+        const unsigned n = w[at] >> 24;
+        CHECK(n <= kNodeWords, "REG-179: a packet of %u words", n);
+        CHECK(at + 1 + n <= used + 1, "a packet of %u words at %u of %u", n, at, used);
+        out.insert(out.end(), &w[at] + 1, &w[at] + 1 + n);
+        at += n + 1;
+    }
+    w = out;
 }
 void chainWait() {}
 void gpuUploadVram(const uint16_t *d, psyqo::Rect r) {

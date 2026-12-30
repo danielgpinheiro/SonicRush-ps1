@@ -2,8 +2,9 @@
  * P03 WP2: the frame's GPU packet list, built in CPU memory and sent through DMA channel 2 as one linked list.
  *
  * - The whole command stream is assembled by chainPrim(n, z): n GP0 words are reserved and linked into the
- *   1,024-bucket ordering table at z. There is no fragment length limit: a list may hold any number of words up to the
- *   arena (64 KiB), so bulk tile / sprite runs are one packet instead of psyqo's 14-word fragments.
+ *   1,024-bucket ordering table at z. A packet holds kNodeWords words at the most (REG-179): DMA2 sends a whole node
+ *   without looking at the GPU's queue of 16 words, so on a console a longer one loses words (psx-spx, "GP0 write FIFO").
+ *   No emulator we use shows it. Bulk runs are cut into such nodes one after the other (ChainSpan).
  * - chainSubmit() starts DMA2 itself (GP1(04h) direction 2, MADR = the top OT node, CHCR = 0x01000401) and polls the
  *   DMA controller and GPUSTAT. Nothing is queued behind psyqo's own chaining: the frame's draws are over when
  *   chainSubmit() returns, so an immediate font.print / debug-overlay rectangle after it is ordered correctly.
@@ -27,6 +28,7 @@ bool cdPagesToVram(uint32_t lba, uint32_t pages, uint8_t *scratch32k, const uint
 void chainValidate(const void *head);   /* debug/test builds: report a packet its commands do not fill */
 
 constexpr unsigned kOtBuckets = 1024;
+constexpr unsigned kNodeWords = 16;    /* the longest packet a console takes whole */
 
 void chainBegin();                     /* reset the arena and clear the ordering table */
 void chainSetExternalArena(uint32_t *buf0, uint32_t *buf1, unsigned words); /* boss 3D oversized OT arena */
@@ -37,13 +39,21 @@ void chainEnableBigSingle(); /* the built-in pair as one single-buffered arena (
 bool chainIsSingleBuf();               /* true when external arena shares 1 oversized 64 KiB buffer */
 uint32_t *chainPrim(unsigned words, int z); /* n words to fill, linked into bucket z; null when the arena is full */
 
-/* A run of prims linked as one fragment.  The PS1 DMA-chain length field is 8 bits, so a fragment holds at
- * most 255 words; callers rotate through several spans for a layer. */
+/* A run of prims in one piece of the arena, sent in the order written.  The writer opens a new node with cut() before a
+ * command that would make the open one longer than kNodeWords; the headers count as words of the span. */
 struct ChainSpan {
     void *frag;
+    uint32_t *node;            /* the open node's header */
     unsigned nextLow;
     uint32_t *data;
     unsigned max, usedBefore;
+    /* the last place in the open node where a command of n words still fits */
+    uint32_t *last(unsigned n) const { return node + 1 + kNodeWords - n; }
+    uint32_t *cut(uint32_t *p) {
+        *node = (uint32_t)(p - node - 1) << 24 | ((uint32_t)(uintptr_t)p & 0xffffffu);
+        node = p;
+        return p + 1;
+    }
 };
 ChainSpan chainSpanBegin(unsigned maxWords, int z);
 void chainSpanEnd(ChainSpan &span, unsigned usedWords);

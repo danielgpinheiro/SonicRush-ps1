@@ -10,8 +10,15 @@
  * and DuckStation never send that Complete.
  *
  * This is psyqo's action, copied, with the one change: a Complete in the read's early states is dropped and counted
- * (g_ps1CdReadStray) instead of aborting; the read's own Complete, in PAUSE_ACK, is untouched. The rest - commands,
- * the DMA of each sector, the Pause at the end, the dataReady handling - is psyqo's, verbatim.
+ * (g_ps1CdReadStray) instead of aborting; the read's own Complete, in PAUSE_ACK, is untouched.
+ *
+ * REG-180, a console and a disc that reads badly (psx-spx cdromdrive.md, "ReadN" and "Buffer Overrun Timings"; Sonic R's
+ * SR-005):
+ *  - a drive does not queue sectors: a data ready served late is followed by the newest one, those between are skipped
+ *    without an error. So sectors are read whole (mode bit 5) and the address in each header is compared with the
+ *    expected one: an earlier sector is dropped, a later one makes the drive seek back (at most kMaxReseeks a run);
+ *  - a sector it cannot read is tried again by the drive itself, silently. A read that fails, or brings no sector for a
+ *    while, goes on from the last good sector at single speed, with more patience each time (cdRead).
  */
 #include <EASTL/atomic.h>
 
@@ -36,10 +43,11 @@ extern psyqo::CDRomDevice *g_ps1CDRom; /* main.cpp */
 volatile uint32_t g_ps1CdReadStray;
 /* blocking-read census (reads, sectors, vertical blanks spent waiting): load-time evidence */
 volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks, g_srCdRetries, g_srCdAborts, g_srCdGiveUps;
-/* ~3 s plus one 2x-speed sector time (1/150 s = 105 lines) per sector of the read */
-constexpr uint32_t kCdWaitHbl = 3u * 15734u, kCdSectorHbl = 105u;
+/* ~3 s without a sector: the first attempt's patience */
+constexpr uint32_t kCdWaitHbl = 3u * 15734u;
 static uint32_t s_waitHbl;
-volatile uint32_t g_srCdDropTest, g_srCdDropMore, g_srCdRetryTest;
+volatile uint32_t g_srCdSkips; /* sectors the drive skipped, each read again */
+volatile uint32_t g_srCdDropTest, g_srCdDropMore, g_srCdRetryTest, g_srCdStallTest;
 alignas(4) uint8_t g_srSector2k[2048];
 
 namespace {
@@ -52,7 +60,12 @@ enum class SrReadState : uint8_t {
     READ_ACK,
     PAUSE,
     PAUSE_ACK,
+    RESEEK, /* the drive skipped a sector: its Pause, then SETLOC again */
+    RESEEK_ACK,
 };
+constexpr uint32_t kMaxReseeks = 16;
+
+inline uint32_t bcd(uint32_t v) { return (v >> 4 & 15u) * 10u + (v & 15u); }
 
 class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
   public:
@@ -64,7 +77,6 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
      *  - bytes: an unaligned byte range, its first and last sector through g_srSector2k. */
     uint32_t m_ring = 0;
     volatile uint32_t m_got = 0, m_freed = 0;
-    volatile bool m_overrun = false;
     uint8_t *m_bytes = nullptr;
     uint32_t m_skip = 0, m_len = 0;
     void plain() {
@@ -76,23 +88,25 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
         }
     }
 
-    void start(psyqo::CDRomDevice *device, uint32_t sector, uint32_t count, void *buffer,
-               eastl::function<void(bool)> &&callback) {
-        psyqo::Kernel::assert(device->isIdle(), "sr_cdReadSectors called while another action is in progress");
-        registerMe(device);
+    /* sectors m_got .. count - 1 of the run at `sector`: what an attempt before this one brought stays */
+    void start(uint32_t sector, uint32_t count, void *buffer, bool slow, eastl::function<void(bool)> &&callback) {
+        registerMe(g_ps1CDRom);
         setCallback(eastl::move(callback));
-        setState(SrReadState::SETLOC);
+        m_lba = sector + 150u;
         m_count = count;
         m_ptr = reinterpret_cast<uint8_t *>(buffer);
-        m_mode = device->isDoubleSpeed() ? 0x80 : 0;
+        m_mode = slow ? 0x20 : 0xA0;
+        m_reseeks = 0;
         m_abort = false;
-        m_got = m_freed = 0;
-        m_overrun = false;
         eastl::atomic_signal_fence(eastl::memory_order_release);
-        psyqo::MSF msf(sector + 150);
-        uint8_t bcd[3];
-        msf.toBCD(bcd);
-        psyqo::Hardware::CDRom::Command.send(psyqo::Hardware::CDRom::CDL::SETLOC, bcd[0], bcd[1], bcd[2]);
+        seek();
+    }
+    void seek() {
+        setState(SrReadState::SETLOC);
+        psyqo::MSF msf(m_lba + m_got);
+        uint8_t b[3];
+        msf.toBCD(b);
+        psyqo::Hardware::CDRom::Command.send(psyqo::Hardware::CDRom::CDL::SETLOC, b[0], b[1], b[2]);
     }
     /* docs/ports/rsdk-common/40: from the main loop when the drive has not answered in time. PAUSE always answers;
      * the next response of any kind ends the action with success false through psyqo's own IRQ path. */
@@ -108,64 +122,79 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
         setSuccess(false);
         return true;
     }
-    bool dataReady(const psyqo::CDRomDevice::Response &) override {
-        if (m_abort) {
-            psyqo::Hardware::CDRom::Ctrl.throwAway();
-            psyqo::Hardware::CDRom::DataRequest = 0;
-            psyqo::Hardware::CDRom::InterruptControl.throwAway();
-            return aborted();
-        }
-        // A sector can land behind the Pause when the last interrupt was served late.
-        if (getState() == SrReadState::PAUSE || getState() == SrReadState::PAUSE_ACK) {
-            psyqo::Hardware::CDRom::Ctrl.throwAway();
-            psyqo::Hardware::CDRom::DataRequest = 0;
-            psyqo::Hardware::CDRom::InterruptControl.throwAway();
-            return false;
-        }
-        psyqo::Kernel::assert(getState() == SrReadState::READ_ACK, "SrReadAction got CDROM dataReady in wrong state");
-        psyqo::Hardware::CDRom::Ctrl.throwAway();
-        psyqo::Hardware::CDRom::DataRequest = 0;
-        psyqo::Hardware::CDRom::InterruptControl.throwAway();
-        const uint32_t idx = m_got;
-        uint8_t *to = m_ptr + (m_ring ? idx % m_ring : idx) * 2048u;
-        if (m_ring && idx - m_freed >= m_ring) { /* the consumer is late: stop here, sr_cdStream goes on from it */
-            m_overrun = true;
-            setState(SrReadState::PAUSE);
-            psyqo::Hardware::CDRom::Command.send(psyqo::Hardware::CDRom::CDL::PAUSE);
-            eastl::atomic_signal_fence(eastl::memory_order_release);
-            return false;
-        }
-        if (m_bytes) {
-            const uint32_t at = idx * 2048u;
-            if (idx == 1 && m_skip) { /* the first sector, now whole in the bounce buffer */
-                dmaDrained();
-                __builtin_memcpy(m_bytes, g_srSector2k + m_skip, 2048u - m_skip);
-            }
-            to = (at < m_skip || at + 2048u > m_skip + m_len) ? g_srSector2k : m_bytes + (at - m_skip);
-        }
-        psyqo::Hardware::CDRom::DataRequest = 0x80;
-        psyqo::Hardware::SBus::Dev5Ctrl = 0x20943;
-        /* as psyqo since nugget def3aede: 32 cycles a word instead of the BIOS setting's 68; the CPU is stopped for the
-         * transfer in both cases. Put back at once: with 0x1323 the SPU loses half of the 32-bit writes. */
-        psyqo::Hardware::SBus::ComCtrl = 0x1323;
+    static void fifoDma(void *to, uint32_t words) {
         DMA_CTRL[DMA_CDROM].MADR = reinterpret_cast<uintptr_t>(to);
-        DMA_CTRL[DMA_CDROM].BCR = 512 | 0x10000;
+        DMA_CTRL[DMA_CDROM].BCR = words | 0x10000;
         psyqo::Kernel::dmaReleaseBarrier();
         DMA_CTRL[DMA_CDROM].CHCR = 0x11000000;
         dmaDrained();
-        psyqo::Hardware::SBus::ComCtrl = 0x132c;
-        m_got = idx + 1;
-        if (--m_count == 0) {
-            setState(SrReadState::PAUSE);
-            psyqo::Hardware::CDRom::Command.send(psyqo::Hardware::CDRom::CDL::PAUSE);
+    }
+    void pause(SrReadState s) {
+        setState(s);
+        psyqo::Hardware::CDRom::Command.send(psyqo::Hardware::CDRom::CDL::PAUSE);
+    }
+    bool dataReady(const psyqo::CDRomDevice::Response &) override {
+        using namespace psyqo::Hardware;
+#if SR_DEBUG_OVERLAY || SR_TEST
+        /* test aid (SRDEBUG.TXT cdstall=N): every Nth sector is served three sector times late, so the drive skips */
+        if (g_srCdStallTest && getState() == SrReadState::READ_ACK && m_got && ++s_stall % g_srCdStallTest == 0)
+            for (uint32_t t = sr::lines(); ((sr::lines() - t) & 0xFFFFu) < 330u;) {
+            }
+#endif
+        CDRom::Ctrl.throwAway();
+        CDRom::DataRequest = 0;
+        CDRom::InterruptControl.throwAway();
+        // A sector can land behind a Pause when the last interrupt was served late.
+        if (m_abort || getState() != SrReadState::READ_ACK) return aborted();
+        const uint32_t idx = m_got;
+        if (m_ring && idx - m_freed >= m_ring) { /* the consumer is late: stop here, cdRead goes on from it */
+            pause(SrReadState::PAUSE);
+            return false;
         }
+        CDRom::DataRequest = 0x80;
+        SBus::Dev5Ctrl = 0x20943;
+        /* as psyqo since nugget def3aede: 32 cycles a word instead of the BIOS setting's 68; the CPU is stopped for the
+         * transfer in both cases. Put back at once: with 0x1323 the SPU loses half of the 32-bit writes. */
+        SBus::ComCtrl = 0x1323;
+        for (uint32_t spin = 0; !(CDRom::Ctrl.access() & 0x40) && spin < 4096u; spin++) { /* DRQSTS: there is data */
+        }
+        uint32_t head[3]; /* minute, second, frame, mode; the subheader twice */
+        fifoDma(head, 3);
+        psyqo::Kernel::dmaAcquireBarrier();
+        const uint32_t h = head[0];
+        const int32_t ahead = (int32_t)((bcd(h) * 60u + bcd(h >> 8)) * 75u + bcd(h >> 16) - m_lba - idx);
+        if (ahead == 0) {
+            uint8_t *to = m_ptr + (m_ring ? idx % m_ring : idx) * 2048u;
+            if (m_bytes) {
+                const uint32_t at = idx * 2048u;
+                if (idx == 1 && m_skip) /* the first sector, whole in the bounce buffer */
+                    __builtin_memcpy(m_bytes, g_srSector2k + m_skip, 2048u - m_skip);
+                to = (at < m_skip || at + 2048u > m_skip + m_len) ? g_srSector2k : m_bytes + (at - m_skip);
+            }
+            fifoDma(to, 512);
+            m_got = idx + 1;
+            if (idx + 1 == m_count) pause(SrReadState::PAUSE);
+        } else if (ahead > 0) {
+            g_srCdSkips = g_srCdSkips + 1;
+            pause(SrReadState::RESEEK);
+        }
+        SBus::ComCtrl = 0x132c;
+        CDRom::DataRequest = 0; /* the error correction's 280 bytes stay unread */
         eastl::atomic_signal_fence(eastl::memory_order_release);
         return false;
     }
+    /* INT4, the end of a track the music may have left behind: nothing to a read */
+    bool end(const psyqo::CDRomDevice::Response &) override { return aborted(); }
     bool complete(const psyqo::CDRomDevice::Response &) override {
         if (aborted()) return true;
         // P16 WP3.5: the old PCSX-Redux model's stray, before the read's own Pause. Dropped: the read's sectors
         // still come and its Pause's Complete, in PAUSE_ACK, finishes it.
+        if (getState() == SrReadState::RESEEK_ACK) {
+            setSuccess(false);
+            if (++m_reseeks > kMaxReseeks) return true;
+            seek();
+            return false;
+        }
         if (getState() != SrReadState::PAUSE_ACK) {
             g_ps1CdReadStray = g_ps1CdReadStray + 1;
             return false;
@@ -200,8 +229,11 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
             case SrReadState::PAUSE:
                 setState(SrReadState::PAUSE_ACK);
                 break;
+            case SrReadState::RESEEK:
+                setState(SrReadState::RESEEK_ACK);
+                break;
             default:
-                /* an answer the read did not ask for: end it as a failure (sr_cdReadBlocking retries) */
+                /* an answer the read did not ask for: end it as a failure (cdRead goes on) */
                 setSuccess(false);
                 return true;
         }
@@ -209,7 +241,10 @@ class SrReadAction : public psyqo::CDRomDevice::Action<SrReadState> {
     }
 
   private:
-    uint32_t m_count = 0;
+    uint32_t m_lba = 0, m_count = 0, m_reseeks = 0;
+#if SR_DEBUG_OVERLAY || SR_TEST
+    uint32_t s_stall = 0;
+#endif
     uint8_t *m_ptr = nullptr;
     uint8_t m_mode = 0x80;
     volatile bool m_abort = false;
@@ -290,28 +325,18 @@ void sr_cdSetPreReadHook(void (*fn)()) { s_preReadHook = fn; }
 static void (*s_waitHook)();
 void sr_cdSetWaitHook(void (*fn)()) { s_waitHook = fn; }
 
-static void sr_cdStart(uint32_t lba, uint32_t count, void *dst, eastl::function<void(bool)> &&callback) {
-    if (s_preReadHook) s_preReadHook();
-    psyqo::Kernel::assert(g_ps1CDRom && g_ps1CDRom->isIdle(), "sr_cdReadSectors called with a pending action");
-    s_read.start(g_ps1CDRom, lba, count, dst, eastl::move(callback));
-}
-void sr_cdReadSectors(uint32_t lba, uint32_t count, void *dst, eastl::function<void(bool)> &&callback) {
-    s_read.plain();
-    sr_cdStart(lba, count, dst, eastl::move(callback));
-}
-
-
-/* Run the action set up by the caller to its end. docs/ports/rsdk-common/40: every CD wait is bounded. A read the drive
- * does not finish in ~3 s is aborted (a PAUSE always answers), and one that does not even answer that is given up.
+/* One attempt at the rest of a run, to its end. docs/ports/rsdk-common/40: every CD wait is bounded. A read that brings
+ * no sector for `patience` is aborted (a PAUSE always answers), and one that does not even answer that is given up.
  * 1 = done, 0 = failed, -1 = given up (the device still holds the action: retrying would assert). */
-static int cdRun(uint32_t lba, uint32_t count, void *dst, void (*poll)(void *), void *ctx) {
+static int cdRun(uint32_t lba, uint32_t count, void *dst, bool slow, uint32_t patience, void (*poll)(void *), void *ctx) {
     volatile bool done = false;
     bool success = false;
-    sr_cdStart(lba, count, dst, [&done, &success](bool ok) {
+    if (s_preReadHook) s_preReadHook();
+    s_read.start(lba, count, dst, slow, [&done, &success](bool ok) {
         success = ok;
         done = true;
     });
-    uint32_t last = sr::lines(), waited = 0;
+    uint32_t last = sr::lines(), waited = 0, got = s_read.m_got;
     bool abortSent = false;
     int ret = -2;
     while (!done) {
@@ -331,7 +356,11 @@ static int cdRun(uint32_t lba, uint32_t count, void *dst, void (*poll)(void *), 
         waited += d;
         s_waitHbl += d;
         last = now;
-        if (waited > kCdWaitHbl + count * kCdSectorHbl) {
+        if (got != s_read.m_got) {
+            got = s_read.m_got;
+            waited = 0;
+        }
+        if (waited > patience) {
             waited = 0;
             if (!abortSent) {
                 abortSent = true;
@@ -363,14 +392,33 @@ static void cdFailed(int r) {
     }
 }
 
-static void cdCount(int attempt, uint32_t sectors) {
-    if (attempt) {
-        g_srCdRetries = g_srCdRetries + 1;
-        return;
-    }
-    const uint32_t cdt0 = s_waitHbl;
+/* A run of sectors through as many attempts as it takes; what one brought is kept. Three in a row that bring nothing
+ * (about 3, 6 and 9 s: a drive searches a bad sector by itself) show the player the disc error screen. After the first
+ * failure the rest is read at single speed, which a worn drive or a bad burn stands better.
+ * false only when the consumer of a ring took no more. */
+static bool cdRead(uint32_t lba, uint32_t count, void *dst, void (*poll)(void *), void *ctx) {
     g_srCdReads = g_srCdReads + 1;
-    g_srCdSectors = g_srCdSectors + sectors;
+    g_srCdSectors = g_srCdSectors + count;
+    s_read.m_got = s_read.m_freed = 0;
+    bool slow = false;
+    for (uint32_t fails = 0;;) {
+        const uint32_t from = s_read.m_got;
+        const int r = cdRun(lba, count, dst, slow, kCdWaitHbl * (fails + 1u), poll, ctx);
+        if (poll) poll(ctx);
+        if (r >= 0 && s_read.m_got == count) return true;
+        if (r > 0) { /* the ring was full */
+            if (s_read.m_got - s_read.m_freed >= s_read.m_ring) return false;
+            continue;
+        }
+        slow = true;
+        fails = s_read.m_got != from ? 0 : fails + 1;
+        if (r < 0 || fails == 3) {
+            cdFailed(r);
+            fails = 0;
+        } else {
+            g_srCdRetries = g_srCdRetries + 1;
+        }
+    }
 }
 
 /* the sector g_srSector2k holds whole (one-sector reads of the same place come from memory), else kNoSector */
@@ -381,16 +429,10 @@ bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst) {
     const bool bounce = dst == g_srSector2k;
     if (bounce && count == 1 && lba == s_sector2kLba) return true;
     if (bounce) s_sector2kLba = kNoSector;
-    for (int attempt = 0;; attempt++) {
-        cdCount(attempt, count);
-        s_read.plain();
-        const int r = cdRun(lba, count, dst, nullptr, nullptr);
-        if (r > 0) {
-            if (bounce && count == 1) s_sector2kLba = lba;
-            return true;
-        }
-        if (r < 0 || attempt % 3 == 2) cdFailed(r);
-    }
+    s_read.plain();
+    cdRead(lba, count, dst, nullptr, nullptr);
+    if (bounce && count == 1) s_sector2kLba = lba;
+    return true;
 }
 
 bool sr_cdReadBytes(uint32_t lba, uint32_t off, uint32_t size, void *dst) {
@@ -416,24 +458,17 @@ bool sr_cdReadBytes(uint32_t lba, uint32_t off, uint32_t size, void *dst) {
         return true;
     }
     s_sector2kLba = kNoSector;
-    for (int attempt = 0;; attempt++) {
-        cdCount(attempt, count);
-        s_read.plain();
-        s_read.m_bytes = d;
-        s_read.m_skip = off;
-        s_read.m_len = size;
-        const int r = cdRun(lba, count, d, nullptr, nullptr);
-        s_read.plain();
-        if (r <= 0) {
-            if (r < 0 || attempt % 3 == 2) cdFailed(r);
-            continue;
-        }
-        if (end) {
-            __builtin_memcpy(d + size - end, g_srSector2k, end);
-            s_sector2kLba = lba + count - 1;
-        }
-        return true;
+    s_read.m_ring = 0;
+    s_read.m_bytes = d;
+    s_read.m_skip = off;
+    s_read.m_len = size;
+    cdRead(lba, count, d, nullptr, nullptr);
+    s_read.plain();
+    if (end) {
+        __builtin_memcpy(d + size - end, g_srSector2k, end);
+        s_sector2kLba = lba + count - 1;
     }
+    return true;
 }
 
 namespace {
@@ -442,38 +477,29 @@ struct StreamCtx {
     void *user;
     uint8_t *buf;
     uint32_t half, count, done; /* sectors; done: given to the sink, from the start of the whole transfer */
-    uint32_t base;              /* `done` when this command started */
     bool ok;
 };
 void streamPoll(void *p) {
     StreamCtx &c = *static_cast<StreamCtx *>(p);
     for (;;) {
-        const uint32_t rel = c.done - c.base;
         uint32_t n = c.count - c.done;
         if (n > c.half) n = c.half;
-        if (!n || !c.ok || s_read.m_got - rel < n) return;
+        if (!n || !c.ok || s_read.m_got - c.done < n) return;
         /* the DMA of the piece's last sector may still run when it is also the newest one */
-        if (s_read.m_got == rel + n) SrReadAction::dmaDrained();
-        if (!c.sink(c.user, c.buf + (rel % (2u * c.half)) * 2048u, c.done, n)) c.ok = false;
+        if (s_read.m_got == c.done + n) SrReadAction::dmaDrained();
+        if (!c.sink(c.user, c.buf + (c.done % (2u * c.half)) * 2048u, c.done, n)) c.ok = false;
         c.done += n;
-        s_read.m_freed = rel + n;
+        s_read.m_freed = c.done;
     }
 }
 }  // namespace
 
 bool sr_cdStream(uint32_t lba, uint32_t count, void *buf, uint32_t bufSectors, SrCdSink sink, void *user) {
-    StreamCtx c = {sink, user, static_cast<uint8_t *>(buf), bufSectors / 2u, count, 0, 0, true};
-    if (!c.half) return false;
-    if (buf == g_srSector2k) return false;
-    for (int fails = 0; c.done < count && c.ok;) {
-        cdCount(fails, count - c.done);
-        c.base = c.done;
-        s_read.plain();
-        s_read.m_ring = 2u * c.half;
-        const int r = cdRun(lba + c.done, count - c.done, buf, streamPoll, &c);
-        if (r > 0) streamPoll(&c);
-        s_read.plain();
-        if (r <= 0 && (++fails % 3 == 0 || r < 0)) cdFailed(r);
-    }
-    return c.ok;
+    StreamCtx c = {sink, user, static_cast<uint8_t *>(buf), bufSectors / 2u, count, 0, true};
+    if (!c.half || buf == g_srSector2k) return false;
+    s_read.plain();
+    s_read.m_ring = 2u * c.half;
+    const bool ok = cdRead(lba, count, buf, streamPoll, &c);
+    s_read.plain();
+    return ok && c.ok;
 }

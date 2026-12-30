@@ -133,9 +133,9 @@ static bool skyLoad() {
     return true;
 }
 
-/* 1:1 pieces of one texture page, packed into packets of up to 255 words */
+/* 1:1 pieces of one texture page, three to a packet (kNodeWords) */
 struct Run {
-    uint32_t w[253];
+    uint32_t w[13];
     unsigned n;
     uint32_t page;
     int z;
@@ -169,17 +169,21 @@ __attribute__((noinline)) static void drawSky(int z) {
     /* shown from ExtraBoss_StartBattle on (DISPCNT 0x1300): the title card has its own */
     if (!gExtraBossWork || !b || !s_zexBuf || gExtraBossWork->unk8->fn == ExtraBoss_Main) return;
     if (b->pal_dirty) {     /* 12 times a second, in the list: the picture before keeps its colours */
-        uint32_t *p = sr::chainPrim(3 + 96, z + 1);
-        if (p) {
-            p[0] = 0xA0000000u;
-            p[1] = 496u << 16;
-            p[2] = 1u << 16 | 192u;
-            uint16_t *c = reinterpret_cast<uint16_t *>(p + 3);
-            for (int i = 0; i < 192; i++) {
-                const uint16_t v = b->pal[i & 15 ? i : 0];
-                c[i] = v ? v : 0x8000u;     /* 0 is clear on the PS1 */
+        b->pal_dirty = 0;
+        for (unsigned at = 0; at < 192; at += 24) {     /* 24 colours a packet (kNodeWords) */
+            uint32_t *p = sr::chainPrim(3 + 12, z + 1);
+            if (!p) {
+                b->pal_dirty = 1;
+                break;
             }
-            b->pal_dirty = 0;
+            p[0] = 0xA0000000u;
+            p[1] = 496u << 16 | at;
+            p[2] = 1u << 16 | 24u;
+            uint16_t *c = reinterpret_cast<uint16_t *>(p + 3);
+            for (unsigned i = at; i < at + 24; i++) {
+                const uint16_t v = b->pal[i & 15 ? i : 0];
+                *c++ = v ? v : 0x8000u;     /* 0 is clear on the PS1 */
+            }
         }
     }
     const s16 *hofs = b->unk5AC[b->unkB2C];

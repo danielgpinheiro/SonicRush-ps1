@@ -44,6 +44,8 @@ extern volatile uint32_t g_srXaResumes;
 extern volatile uint32_t g_srXaForcedStops;
 extern volatile uint32_t g_srXaAborts;
 extern volatile uint32_t g_srXaGiveUps;
+extern volatile uint32_t g_srXaLost;     /* plays the drive ended by itself, started again */
+extern volatile uint32_t g_srXaLostTest; /* debug/test */
 extern volatile uint32_t g_srXaUnderruns;
 extern volatile int32_t g_srXaTrack;
 extern volatile int32_t g_srXaChannel;

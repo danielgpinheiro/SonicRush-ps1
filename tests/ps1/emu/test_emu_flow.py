@@ -129,6 +129,12 @@ class Story(Case):
         return self.ran(scenario("extra_pause", "story=8,2,0 card=0", 4600, press + tap(3000, "Start") + tap(3600, "Start"),
                                  watch="s_exPauseOpen", every=60))
 
+    @reg(179, "a console loses words of the drawing list: broken picture, then the game stops (no emulator shows it)")
+    def test_REG_179_extra_boss_packets(self):
+        r = self.extra_fight()
+        self.assertFalse(r.has("SRUSH chain check: a packet of"), "a packet too long, at some time")
+        self.assertLessEqual(max(emu.longest_packet(r, k) for k in (0, 1)), 16, "words in one packet")
+
     @reg(166, "extra boss: dark bands instead of the sky")
     def test_REG_166_extra_boss_sky(self):
         p = dict(self.extra_fight().shots())
@@ -331,6 +337,21 @@ class Disc(Case):
                 r = self.ran(scenario(f"cddrop{n}", f"cddrop={n} story=0,0,0 card=0", 3200))
                 self.assertEqual((r.word("g_srCdRetries"), r.word("g_srCdGiveUps")), (1, 0), "(retries, give-ups)")
                 self.assertTrue(r.has("z11/son bound .* obj=1"), "the act does not start")
+
+    @reg(180, "a drive that skips sectors: files come in shifted")
+    def test_REG_180_skipped_sectors(self):
+        """every 7th sector is served too late, so the drive goes on to a later one, as a console's does"""
+        r = self.ran(scenario("cdstall", "cdstall=7 story=0,0,0 card=0", 3200))
+        self.assertGreater(r.word("g_srCdSkips"), 50, "the drive skipped nothing: this test no longer tests")
+        self.assertEqual((r.word("g_srCdGiveUps"), r.word("g_srDiscErrors")), (0, 0))
+        self.assertTrue(r.has("z11/son bound .* mod=1 obj=1 ui=1 aud=1"), "the act does not start")
+        self.assertGreater(r.word("g_srCoreTick"), 600, "the act does not run")
+
+    @reg(181, "the music stops for good when the drive cannot read a place on the disc")
+    def test_REG_181_music_goes_on(self):
+        r = self.ran(scenario("xalost", "xalost=300 story=0,0,0 card=0", 3200, audio=True))
+        self.assertEqual(r.word("g_srXaLost"), 1, "the play did not end, or did not start again")
+        self.assertEqual(r.word("g_srXaStarts"), 1, "the track began again from its start")
 
     @reg(92, "PCSX-Redux: a load never ends")
     def test_REG_092_pcsx_redux(self):

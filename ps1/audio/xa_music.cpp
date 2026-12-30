@@ -5,6 +5,7 @@
  * exact sector loop jumps, and zero-seek CdlSetfilter Ch0 <-> Ch1 dual-layer switching.
  */
 #include "audio/xa_music.hh"
+#include "srbuild.h"
 #include "audio/snd_out_ps1.hh"
 #include "platform/cdread.hh"
 #include "platform/perf.hh"
@@ -35,6 +36,8 @@ volatile uint32_t g_srXaResumes = 0;
 volatile uint32_t g_srXaForcedStops = 0;
 volatile uint32_t g_srXaAborts = 0;
 volatile uint32_t g_srXaGiveUps = 0;
+volatile uint32_t g_srXaLost = 0;     /* the drive ended the play by itself: a bad place on the disc, the lid (REG-181) */
+volatile uint32_t g_srXaLostTest = 0; /* debug/test: it does so N frames from now */
 volatile uint32_t g_srXaUnderruns = 0;
 volatile int32_t g_srXaLate = -1; /* rows the count was ahead of the drive at the last check */
 volatile int32_t g_srXaTrack = -1;
@@ -107,6 +110,8 @@ struct Xa {
     volatile bool ended = false;
     volatile bool paused = false;
     volatile bool stopping = false;
+    volatile bool lost = false; /* the play ended with an error, not by our pause */
+    uint8_t lostWait = 0;
     int track = -1;
     uint8_t fileNo = 0;
     uint8_t channel = 0;
@@ -183,7 +188,8 @@ class XaAction : public psyqo::CDRomDevice::Action<XaState> {
 
     void start(uint32_t lba) {
         registerMe(g_ps1CDRom);
-        setCallback([](bool) {
+        setCallback([](bool ok) {
+            if (!ok && !s_xa.stopping && !s_xa.paused) s_xa.lost = true;
             s_xa.running = false;
             eastl::atomic_signal_fence(eastl::memory_order_release);
         });
@@ -387,6 +393,8 @@ void startStreamAt(uint32_t rowOffset) {
     const uint32_t lba = rowLba(s_xa.fileNo, s_xa.channel, s_xa.startRow + rowOffset);
     if (!lba) return;
     s_xa.stopping = false;
+    s_xa.lost = false;
+    s_xa.lostWait = 0;
     s_xa.running = true;
     s_xa.posBase = rowOffset;
     s_xa.posLines = 0;
@@ -562,12 +570,14 @@ void PS1XaStop() {
         waitIdle();
     }
     s_xa.stopping = false;
+    s_xa.lost = false;
     s_xa.paused = false;
     s_xa.seamMode = 0;
 }
 
 void PS1XaStopAsync() {
     s_xa.pend.on = false;
+    s_xa.lost = false;
     if (s_xa.running && !s_xa.stopping) {
         s_action.requestPause();
         s_xa.stopping = true;
@@ -617,10 +627,23 @@ void PS1XaService() {
             const bool lp = s_xa.pend.loop;
             s_xa.pend.on = false;
             PS1XaPlay(tr, lp);
+        } else if (s_xa.lost && !s_xa.paused && !s_xa.ended && ++s_xa.lostWait == 30u) {
+            /* half a second later on from a little behind the bad place */
+            uint32_t row = s_xa.posBase + s_xa.posLines / 839u + 19u;
+            g_srXaLost = g_srXaLost + 1u;
+            if (s_xa.loop && row >= s_xa.loopEnd) row = s_xa.loopStart;
+            if (s_xa.audioRows && row >= s_xa.audioRows) s_xa.ended = true;
+            else startStreamAt(row);
         }
         return;
     }
     if (s_xa.stopping || s_xa.paused || s_xa.ended || !s_action.isPlaying()) return;
+#if SR_DEBUG_OVERLAY || SR_TEST
+    if (g_srXaLostTest && --g_srXaLostTest == 0) {
+        s_action.abort();
+        return;
+    }
+#endif
 
     /* every frame: the line counter is 16 bits (4.2 s). Playing: no command is pending, so its answer cannot write these */
     const uint32_t line = hblNow();

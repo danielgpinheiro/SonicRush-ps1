@@ -153,6 +153,14 @@ class Stages(Case):
                 both = [emu.draw_list(r, k) for k in (0, 1)]
                 self.assertTrue(any(not f for c, f in both), str([f for _, f in both]))
 
+    @reg(179, "a console loses words of the drawing list: broken picture, then the game stops (no emulator shows it)")
+    def test_REG_179_packets_fit_the_console(self):
+        # the GPU's queue is 16 words and the DMA sends a whole packet without looking at it
+        for scenes, run in ((ACTS, act), (BOSSES, boss)):
+            for s, r in self.each(scenes, run):
+                self.assertFalse(r.has("SRUSH chain check: a packet of"), "a packet too long, at some time")
+                self.assertLessEqual(max(emu.longest_packet(r, k) for k in (0, 1)), 16, "words in one packet")
+
     @reg(34, "sprites drawn with the wrong texture page: a page inside the picture buffers")
     def test_REG_034_texture_pages(self):
         for scenes, run in ((ACTS, act), (BOSSES, boss)):

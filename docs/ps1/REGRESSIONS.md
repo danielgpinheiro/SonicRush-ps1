@@ -13,7 +13,8 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
   "user" = reported by the user on that date. Dates are UTC and without the year in `AG` / `CC`.
 - **Environment**: DS = DuckStation with the SCPH-101 BIOS, PX = PCSX-Redux. "code review" = found by reading the code,
   not seen on screen. The names say where a problem was reproduced or checked; which emulator the user
-  played on was mostly not recorded. **Nothing here was ever seen or checked on a real console.**
+  played on was mostly not recorded. **Only REG-179 to
+  REG-181 come from a real console (a PSone, 2026-12-29); no fix has been checked on one yet.**
 - **Status**: "fixed then returned" = the same cause broke again after a fix; all of these are fixed today.
 - **Check**: the test and its level. L1 build and static, L2 assets and data, L3 host unit test, L4 emulator, L5 by hand.
   "proven" = the bug was put back in a copy (`tools/ps1/prove.py`, `tests/ps1/rebreak.py`) and the test failed with this
@@ -26,17 +27,17 @@ returns. Written 2026-12-23 at `c9402b7d`; the entries REG-132 to REG-139 were f
 |---|---|---|---|---|---|
 | Memory: heap, arenas, overlay slot | 18 | 13 | 5 | 0 | 0 |
 | Video memory, texture edges, colours | 14 | 11 | 3 | 0 | 0 |
-| Drawing list, GPU and its DMA | 9 | 6 | 3 | 0 | 0 |
+| Drawing list, GPU and its DMA | 10 | 7 | 3 | 0 | 0 |
 | 2D stages, sprites, HUD and effects | 31 | 28 | 3 | 0 | 0 |
 | 3D models and animation | 37 | 33 | 4 | 0 | 0 |
-| CD and loading | 9 | 7 | 1 | 1 | 0 |
-| Audio | 16 | 15 | 1 | 0 | 0 |
+| CD and loading | 10 | 8 | 1 | 1 | 0 |
+| Audio | 17 | 16 | 1 | 0 | 0 |
 | Game flow and logic | 21 | 20 | 0 | 0 | 1 |
 | Speed | 11 | 5 | 1 | 5 | 0 |
 | Build, disc and test tools | 12 | 11 | 1 | 0 | 0 |
-| **All** | **178** | 149 | 22 | 6 | 1 |
+| **All** | **181** | 152 | 22 | 6 | 1 |
 
-How they are covered (counted 2026-12-28): 169 by a proven test, 1 by the test of an open bug that fails as expected, 4 by an
+How they are covered (counted 2026-12-29): 172 by a proven test, 1 by the test of an open bug that fails as expected, 4 by an
 unproven one, 4 only by hand (`docs/ps1/regression-manual.md`) or not at all (REG-025, REG-059, REG-063, REG-108: the
 reason is in the entry).
 
@@ -97,6 +98,7 @@ reason is in the entry).
 | REG-034 | Sprites drawn with the wrong page | The ordering table is last in, first out; the page word was its own piece | `d581ecb7` (`bac.cpp`) | p05 report | PX | fixed | high | L4: `test_REG_034_texture_pages`; proven |
 | REG-035 | Monitors without their icon | Two sprite orders shared one ordering-table bucket | `13981712` (`ps1/render/ps1_spr.cpp`) | user 2026-12-02; AG | DS | fixed | high | L3: `test_REG_035_sprite_orders`; proven |
 | REG-036 | Holes when two dense layers need more than 32 blocks | 32 cells; views need up to 36 blocks (4 places of all acts), and 24 cells are left under the title card. A block without a cell threw out one that was in use | `ps1/render/stage.cpp` `texShare` (the blocks cut off by opposite edges of the screen share a cell) | RV-29 | counted over every view of the packs, 2026-12-24 | fixed | high | L3: `test_REG_036_shared_cells`; proven. L4: `test_REG_036_block_cache`; proven |
+| REG-179 | **On a console: tiles missing and stray blocks in the level behind the title card, then the game stops at "Ready?"** (no emulator shows it) | The GPU's queue is 16 words and the DMA sends a whole packet without looking at it, so a longer one loses words behind a busy GPU; when the loss ends inside a shape the list never ends. The levels' backdrop used packets of up to 240 words, the extra boss's sky 253 and its colours 99 | `ps1/gpu_chain.hh` `ChainSpan::cut`, `ps1/render/stage.cpp`, `ps1/render/bossex_ps1.cpp`: no packet is over 16 words; debug builds report one | user 2026-12-29 (video of a PSone); psx-spx "GP0 write FIFO" | console | fixed | medium (not tried on a console yet) | L3: the span check in `tests/ps1/host/gpu.hh`; L4: `test_REG_179_packets_fit_the_console`, `test_REG_179_extra_boss_packets`; proven |
 
 ### 2D stages, sprites, HUD and effects
 
@@ -189,6 +191,7 @@ reason is in the entry).
 | REG-094 | A file that cannot be read gives no message: back to the act select, an act without objects and HUD, or a wrong scene | No error screen; most callers went on | `ba3ae038` (`ps1/render/disc_error.cpp`, `ps1/platform/cdread.cpp`): "THE DISC CANNOT BE READ", START tries again; a missing file is named. English only: the screen must work without any file | RV-11; seen in the emulator with each file removed, 2026-12-23 | DS | fixed | high | L4: `test_REG_094_missing_file`, `test_REG_094_failed_read`; proven |
 | REG-160 | A half-faded picture stays on the screen while the next one loads | The load starts in the last step of the fade: its last picture was never shown | `ps1/render/loading.cpp` `loadingCover`: a load at the end of a fade starts with the fade's colour | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L4: `test_REG_160_white_load`; proven |
 | REG-162 | Long waits between the menus | The files of a screen lay in the order of their hashes: the drive jumped before every one | `tools/ps1/pack_menus.py` `load_order`; `ps1/render/mn_ps1.cpp` `mnRead` reads 64 KB ahead | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L2, L4: `test_REG_162_files_in_order`, `test_REG_162_one_load`; proven |
+| REG-180 | On a console with a badly read disc: long loads, wrong files or "THE DISC CANNOT BE READ" | A drive that is served late skips sectors without an error, and the reader stored what came next. A failed read began again from the file's start at full speed, after 3 s, while the drive itself may search a bad sector for longer. The first files of the program were read with the SDK's reader, once | `ps1/platform/cdread.cpp`: the place in each sector's header is checked and a skipped sector read again; a failed read goes on from the last good sector, at single speed, with 3, 6 and 9 s of patience; `ps1/main.cpp` uses the same reader | user 2026-12-29; psx-spx "ReadN", "Buffer Overrun Timings"; Sonic R's SR-005 | console; forced fault on DS | fixed | medium (not tried on a console yet) | L1, L4: `test_REG_180_one_reader`, `test_REG_180_skipped_sectors`; proven |
 
 ### Audio
 
@@ -210,6 +213,7 @@ reason is in the entry).
 | REG-155 | The last sound of a menu goes on until the load is over (a map or act is chosen) | The sequencer stood still while the disc was read: no note was ever released | `ps1/platform/cdread.cpp` wait hook: the sequencer runs once a frame during a read too | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L4: `test_REG_155_stuck_note`; proven |
 | REG-157 | The menus' music stops for about a second: change of character, navigator's message, new face, pause menu | A file was read from the disc in the middle of the screen | `mn_navi.c` keeps messages and faces, `ps1/render/mn_ps1.cpp` `ps1_mn_keep` the pictures of the character select and the pause menu | user 2026-12-25, compared with the Dreamcast port and the DS game | DS | fixed | high | L2, L4: `test_REG_157_messages`, `test_REG_157_music_goes_on`; proven |
 | REG-176 | No music after a lost life, until the act is loaded again | The act's music is asked for while the old track is still stopping, so it waits. The title card's picture is read from the disc in the same frame, and the stop for that read dropped the waiting track | `0d93ef9c`: `ps1/audio/xa_music.cpp` `PS1XaStopForFileRead` keeps the waiting track: it starts after the read | user 2026-12-28 | DS | fixed | high | L4: `test_REG_176_music_after_a_lost_life`; proven |
+| REG-181 | The music stops for the rest of the act when the drive cannot read a place on the disc | The drive ends the play with an error and nothing started it again | `ps1/audio/xa_music.cpp` `PS1XaService`: half a second later it goes on from about a second after that place | code review with REG-180 | forced fault on DS | fixed | medium | L4: `test_REG_181_music_goes_on`; proven |
 
 ### Game flow and logic
 

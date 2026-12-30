@@ -303,7 +303,13 @@ static void animateNeon(const StagePack &pack, unsigned frame) {
 struct BgOut {
     ChainSpan &bg;
     uint32_t *p, *pEnd;
-    bool room(unsigned need) {
+    /* a command of n words: its place in the open node, or in a new one */
+    bool room(unsigned n) {
+        if (!space(n + 1)) return false;
+        if (p > bg.last(n)) p = bg.cut(p);
+        return true;
+    }
+    bool space(unsigned need) {
         if (p + need <= pEnd) return true;
         sr::chainSpanEnd(bg, (unsigned)(p - bg.data));
         bg = sr::chainSpanBegin(240, kBgZ);
@@ -445,8 +451,8 @@ __attribute__((optimize("O2"))) static void emitBgTileStrip(ChainSpan &bg, unsig
         if (!(seeLo | seeHi)) return;
     }
 
-    /* a run takes 4 words at the most, a mirrored one asks for its own */
-    constexpr unsigned kStripWords = 41u * 4u;
+    /* a run takes 4 words at the most, a mirrored one asks for its own; a header for each 13 words or more */
+    constexpr unsigned kStripWords = 41u * 4u + 16u;
     uint32_t *p = bg.data + bgUsed;
     if (bgUsed + kStripWords > 240u) {
         sr::chainSpanEnd(bg, bgUsed);
@@ -467,6 +473,7 @@ __attribute__((optimize("O2"))) static void emitBgTileStrip(ChainSpan &bg, unsig
     const uint32_t single = stripH == 8 ? 8u : 0u; /* the width that has a packet of its own */
     uint32_t tex = tex0 + ((tx - start) << 3);     /* the first run may begin off the screen */
     unsigned left = offX ? 41u : 40u;
+    uint32_t *last = bg.last(4);
     int x = -offX;
     for (;;) {
         const uint32_t e = *run++;
@@ -478,6 +485,10 @@ __attribute__((optimize("O2"))) static void emitBgTileStrip(ChainSpan &bg, unsig
             const unsigned col = (unsigned)(x + 7) >> 3;
             const uint32_t see = col == 0 ? seeLo : col < 32u ? (seeLo >> col) | (seeHi << (32u - col)) : seeHi >> (col - 32u);
             if (!(see << (32u - n))) goto next;
+        }
+        if (p > last && !(e & kRunEmpty)) {
+            p = bg.cut(p);
+            last = bg.last(4);
         }
         if (!(e >> 26)) {
             p[1] = yTop | ((uint32_t)x & 0xffffu);
@@ -498,8 +509,9 @@ __attribute__((optimize("O2"))) static void emitBgTileStrip(ChainSpan &bg, unsig
         } else if (!(e & kRunEmpty)) {
             BgOut o{bg, p, bg.data + 240};
             if (!bgMirrored(o, e, (tex - tex0) >> 3, n, x, x + (int)w, sy0, sy0 + stripH, vSub, stripH, clutBase << 16) ||
-                !o.room(left * 4u)) return;
+                !o.space(left * 4u + 16u)) return;
             p = o.p;
+            last = bg.last(4);
         }
     next:
         x += (int)w;

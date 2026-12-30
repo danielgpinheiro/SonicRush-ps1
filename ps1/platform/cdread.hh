@@ -14,8 +14,9 @@ extern volatile uint32_t g_ps1CdReadStray;
 /* blocking-read census: reads, sectors, vertical blanks spent waiting (load-time evidence) */
 extern volatile uint32_t g_srCdDropTest; /* debug/test: drop the READN of the Nth read from now */
 extern volatile uint32_t g_srCdDropMore; /* debug/test: and of this many commands after it */
+extern volatile uint32_t g_srCdStallTest; /* debug/test: every Nth sector is served late, so the drive skips some */
 extern volatile uint32_t g_srCdRetryTest; /* debug/test: the disc error screen goes on after N vertical blanks */
-extern volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks, g_srCdRetries, g_srCdAborts, g_srCdGiveUps;
+extern volatile uint32_t g_srCdReads, g_srCdSectors, g_srCdVblanks, g_srCdRetries, g_srCdAborts, g_srCdGiveUps, g_srCdSkips;
 
 /* One 2 KiB sector scratch for short one-shot blocking reads (never held across a frame). */
 extern uint8_t g_srSector2k[2048];
@@ -35,10 +36,7 @@ void sr_cdSetPreReadHook(void (*fn)());
 /* Called once a frame while a blocking read waits (the sound sequencer, REG-155). It must not use the CD. */
 void sr_cdSetWaitHook(void (*fn)());
 
-/* One sector run, asynchronous like psyqo's readSectors: the callback comes from the frame loop's callbacks. */
-void sr_cdReadSectors(uint32_t lba, uint32_t count, void *dst, eastl::function<void(bool)> &&callback);
-
-/* The blocking reads below never give a failed read back: after three attempts the player sees the disc error screen
+/* The blocking reads below never give a failed read back: after three attempts that bring nothing the player sees the disc error screen
  * and START tries again (render/disc_error.hh). They return false only for a call that makes no sense. */
 /* Poll until the action completes; uses the port's stray-tolerant action. */
 bool sr_cdReadBlocking(uint32_t lba, uint32_t count, void *dst);

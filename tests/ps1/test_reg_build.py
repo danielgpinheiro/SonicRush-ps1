@@ -264,6 +264,13 @@ class Sources(unittest.TestCase):
         self.assertGreaterEqual(len(makers), 5)
         self.assertEqual([ln for ln in makers if not ln.startswith("fresh ")], [], "made only when the file is missing")
 
+    @reg(180, "a bad sector at the start of the program ends it: the SDK's reader does not try again")
+    def test_REG_180_one_reader(self):
+        s = symbols(release("srush.elf"))
+        self.assertEqual([n for n in s if "ISO9660Parser" in n], [], "the SDK's directory search is in the program")
+        self.assertEqual([p.name for p in ps1_sources(".cpp") if re.search(r"\breadSectors(Blocking)?\(", text(p))], [],
+                         "read with the SDK's reader")
+
     @reg(169, "an assembly file is not built again when the file it includes has changed")
     def test_REG_169_included_assembly(self):
         rules = text("ps1/build.mk")

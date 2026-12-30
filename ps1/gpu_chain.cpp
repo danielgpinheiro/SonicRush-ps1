@@ -203,7 +203,20 @@ void sr::chainViewsLink() {
     s_viewN = kOtBuckets;
 }
 
+#if SR_DEBUG_OVERLAY || SR_TEST
+/* the emulators take a packet of any length, a console does not (REG-179): the first one is reported */
+SR_COLD static void checkNode(unsigned words) {
+    static bool told;
+    if (words <= sr::kNodeWords || told) return;
+    told = true;
+    printf("SRUSH chain check: a packet of %u words\n", words);
+}
+#else
+static inline void checkNode(unsigned) {}
+#endif
+
 uint32_t *sr::chainPrim(unsigned words, int z) {
+    checkNode(words);
     if (z < 0) z = 0;
     if (z > (int)s_viewN - 1) z = (int)s_viewN - 1;
     if (words == 0) return nullptr;
@@ -225,7 +238,7 @@ sr::ChainSpan sr::chainSpanBegin(unsigned maxWords, int z) {
     if (z < 0) z = 0;
     if (z > (int)s_viewN - 1) z = (int)s_viewN - 1;
     ChainSpan span{};
-    if (maxWords == 0 || maxWords > 255 || s_used + maxWords + 1 > s_curCap) {
+    if (maxWords == 0 || s_used + maxWords + 1 > s_curCap) {
         g_srChainOverflows = g_srChainOverflows + 1;
         return span;
     }
@@ -234,10 +247,11 @@ sr::ChainSpan sr::chainSpanBegin(unsigned maxWords, int z) {
     span.frag = frag;
     span.nextLow = (unsigned)(table[z].head & 0xffffff);
     span.data = reinterpret_cast<uint32_t *>(frag + 1);
+    span.node = reinterpret_cast<uint32_t *>(frag);
     span.max = maxWords;
     span.usedBefore = s_used;
     s_used += maxWords + 1;
-    frag->head = (1u << 24) | span.nextLow;
+    frag->head = span.nextLow;
     table[z].head = (uintptr_t)frag & 0xffffff;
     g_srChainPrims = g_srChainPrims + 1;
     return span;
@@ -245,8 +259,8 @@ sr::ChainSpan sr::chainSpanBegin(unsigned maxWords, int z) {
 
 void sr::chainSpanEnd(ChainSpan &span, unsigned usedWords) {
     if (!span.frag || usedWords > span.max) return;
-    auto *frag = static_cast<psyqo::Fragments::ChainEntry *>(span.frag);
-    frag->head = ((uintptr_t)usedWords << 24) | span.nextLow;
+    checkNode((unsigned)(span.data + usedWords - span.node - 1));
+    *span.node = (uint32_t)(span.data + usedWords - span.node - 1) << 24 | span.nextLow;
     s_used = span.usedBefore + usedWords + 1;
     g_srChainWords = g_srChainWords + usedWords;
     span.frag = nullptr;

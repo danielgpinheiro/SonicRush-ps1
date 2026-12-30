@@ -588,7 +588,7 @@ static bool startMenusInternal(bool resumeFromStage, MenuExit exitHow, uint32_t 
     g_srCoreOk = 1;
     g_srMenusActive = 1;
     {
-        printf("SRUSH cd: %u reads %u sectors %u vblanks, retries %u aborts %u give-ups %u\n", (unsigned)g_srCdReads,
+        printf("SRUSH cd: %u reads %u sectors %u vblanks, retries %u aborts %u give-ups %u skips %u\n", (unsigned)g_srCdReads,
                (unsigned)g_srCdSectors, (unsigned)g_srCdVblanks, (unsigned)g_srCdRetries, (unsigned)g_srCdAborts,
                (unsigned)g_srCdGiveUps);
     }
@@ -1664,6 +1664,16 @@ __attribute__((section(".testovl.start"), noinline)) static void readDebugTxt() 
             uint32_t v = 0;
             for (c += 11; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
             g_srCdDropMore = v;
+        }
+        if (strncmp(c, "cdstall=", 8) == 0) {
+            uint32_t v = 0;
+            for (c += 8; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
+            g_srCdStallTest = v;
+        }
+        if (strncmp(c, "xalost=", 7) == 0) {
+            uint32_t v = 0;
+            for (c += 7; *c >= '0' && *c <= '9'; c++) v = v * 10 + (uint32_t)(*c - '0');
+            g_srXaLostTest = v;
         }
         if (strncmp(c, "cdretry=", 8) == 0) {
             uint32_t v = 0;

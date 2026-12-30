@@ -45,7 +45,6 @@ SECTIONS {
             *libpsyqo.a:spu.o(.rodata*.str*)
             *libpsyqo.a:kernel.o(.rodata*.str*)
             *libpsyqo.a:font.o(.rodata*.str*)
-            *libpsyqo.a:iso9660-parser.o(.rodata*.str*)
             . = ALIGN(4);
             __sru_testovl_end = .;
         }

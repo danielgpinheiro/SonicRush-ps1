@@ -431,6 +431,18 @@ def draw_list(r, k):
             return out, f"bad link {p:06x} after {seen} packets"
 
 
+def longest_packet(r, k):
+    """words of the longest packet in the drawing list of buffer k"""
+    a, size = address("s_otBuf", r.elf)
+    p, longest = (a & 0x1FFFFF) + (k + 1) * (size // 8) * 4 - 4, 0
+    for _ in range(60000):
+        h, = struct.unpack_from("<I", r.ram, p)
+        longest, p = max(longest, h >> 24), h & 0xFFFFFF
+        if p >= 0x200000 or p & 3:
+            break
+    return longest
+
+
 def texture_pages(cmds):
     """the (x, y) of every texture page a textured command reads, with a sample command"""
     page, out = None, {}

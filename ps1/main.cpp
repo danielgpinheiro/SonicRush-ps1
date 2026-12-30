@@ -21,7 +21,6 @@
 #include <psyqo/coroutine.hh>
 #include <psyqo/font.hh>
 #include <psyqo/gpu.hh>
-#include <psyqo/iso9660-parser.hh>
 #include <psyqo/kernel.hh>
 #include <psyqo/xprintf.h>
 
@@ -113,13 +112,31 @@ uint32_t stackDip() {
     return sum;
 }
 
+/* FILES.TBL in the disc's root directory: where, and its size (0: not there). Through the port's own reader, which tries
+ * a bad sector again (REG-180); the SDK's parser did not. */
+SR_COLD uint32_t findFileTable(uint32_t *lba) {
+    static const char kName[] = "FILES.TBL;1";
+    const uint8_t *s = g_srSector2k;
+    sr_cdReadBlocking(16, 1, g_srSector2k);
+    if (__builtin_memcmp(s + 1, "CD001", 5) != 0) return 0;
+    const uint32_t at = le32(s + 158), sectors = le32(s + 166) >> 11;
+    for (uint32_t i = 0; i < sectors && i < 16; i++) {
+        sr_cdReadBlocking(at + i, 1, g_srSector2k);
+        for (uint32_t o = 0; o + 33 < 2048u && s[o]; o += s[o]) {
+            if (s[o + 32] != sizeof(kName) - 1 || __builtin_memcmp(s + o + 33, kName, sizeof(kName) - 1) != 0) continue;
+            *lba = le32(s + o + 2);
+            return le32(s + o + 10);
+        }
+    }
+    return 0;
+}
+
 class SrApp final : public psyqo::Application {
     void prepare() override;
     void createScene() override;
 
   public:
     psyqo::CDRomDevice m_cdrom;
-    psyqo::ISO9660Parser m_iso = psyqo::ISO9660Parser(&m_cdrom);
     psyqo::Font<8> m_font;
     PS1Pad m_pad;
     psyqo::Coroutine<> m_boot;
@@ -312,19 +329,15 @@ psyqo::Coroutine<> SrApp::boot() {
 
     int tries = 0;
     while (!co_await m_cdrom.reset() && ++tries < 10) co_await gpu().delay(1_s);
-    bool iso = tries < 10;
-    tries = 0;
-    while (iso && !co_await m_iso.initialize() && ++tries < 10) co_await gpu().delay(1_s);
-    test(sr::kTestCd, iso && tries < 10);
+    const bool cd = tries < 10;
+    test(sr::kTestCd, cd);
 
     /* WP3: FILES.TBL (the only directory lookup of the boot), then TEST.OVL through the table */
-    psyqo::ISO9660Parser::DirEntry entry{}, ovl{};
     uint32_t lba = 0, size = 0;
     g_srDirSeeks = 1;
-    bool ftbOk = iso && co_await m_iso.getDirentry("FILES.TBL;1", &entry) &&
-                 entry.type == psyqo::ISO9660Parser::DirEntry::FILE && entry.size == kFtbSize;
+    bool ftbOk = cd && findFileTable(&lba) == kFtbSize;
     uint8_t *ftb = sr::g_arena[sr::kArPool].alloc(kFtbSize, 64);
-    ftbOk = ftbOk && ftb && m_cdrom.readSectorsBlocking(entry.LBA, kFtbSize / 2048, ftb, gpu());
+    ftbOk = ftbOk && ftb && sr_cdReadBlocking(lba, kFtbSize / 2048, ftb);
     uint32_t files = 0;
     if (ftbOk) {
         files = le32(ftb + 4);
@@ -346,7 +359,7 @@ psyqo::Coroutine<> SrApp::boot() {
         const uint32_t before = g_srDirSeeks;
         bool ok = ftbOk && lba != 0 && size > 0 && size <= SR_ARENA_OVERLAY_BYTES;
         uint8_t *dst = ok ? sr::g_arena[sr::kArOverlay].alloc(size, 64) : nullptr;
-        ok = ok && dst && m_cdrom.readSectorsBlocking(lba, (size + 2047) / 2048, dst, gpu());
+        ok = ok && dst && sr_cdReadBlocking(lba, (size + 2047) / 2048, dst);
         syscall_flushCache();
         uint32_t r = 0;
         if (ok) {
@@ -372,7 +385,7 @@ psyqo::Coroutine<> SrApp::boot() {
         for (uint32_t s = 0; ok && s < padded / 2048; s += 16) {
             const uint32_t left = padded / 2048 - s;
             const uint32_t n = left < 16 ? left : 16;
-            ok = m_cdrom.readSectorsBlocking(plba + s, n, img + s * 2048, gpu());
+            ok = sr_cdReadBlocking(plba + s, n, img + s * 2048);
         }
         const bool probe = ok && srPakProbe(img, psize, scratch, 64 * 1024);
         test(sr::kTestPak, probe);
