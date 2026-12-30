@@ -21,8 +21,9 @@ The whole game on an **unmodified PlayStation** (2 MB RAM):
 Both DS screens are combined into one picture. The acts, menus and Special Stages aim at 60 fps, the 3D bosses,
 3D cutscenes and Battle Play at 30 fps.
 
-It was tested on DuckStation (with a retail SCPH-101 BIOS) and on PCSX-Redux. It has **not been verified on a real
-console yet**.
+It was tested on DuckStation (with a retail SCPH-101 BIOS) and on PCSX-Redux. The first run on a real console
+(2026-12-29) showed graphics and reading errors; they are fixed since, but the fixes have **not been verified on a console
+yet**.
 
 ## What you need
 
