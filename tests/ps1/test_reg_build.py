@@ -268,7 +268,7 @@ class Sources(unittest.TestCase):
     def test_REG_180_one_reader(self):
         s = symbols(release("srush.elf"))
         self.assertEqual([n for n in s if "ISO9660Parser" in n], [], "the SDK's directory search is in the program")
-        self.assertEqual([p.name for p in ps1_sources(".cpp") if re.search(r"\breadSectors(Blocking)?\(", text(p))], [],
+        self.assertEqual([p for p in ps1_sources(".cpp") if re.search(r"\breadSectors(Blocking)?\(", text(p))], [],
                          "read with the SDK's reader")
 
     @reg(169, "an assembly file is not built again when the file it includes has changed")
