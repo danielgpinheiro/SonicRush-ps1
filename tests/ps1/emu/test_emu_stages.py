@@ -138,7 +138,10 @@ class Stages(Case):
             pack = rpak(need(DEBUG / f"iso/Z{s[0] + 1}{s[1] + 1}.PAK", "tools/ps1/mkdisc.sh playmenudbg").read_bytes())
             for tag, row in (("CLUT", 496), ("BGPL", 497)):         # (some colours are animated)
                 want, got = struct.unpack("<256H", pack[tag][:512]), r.pixels(0, row, 256, 1)[0]
-                self.assertGreater(sum(a == b for a, b in zip(want, got)), 128, f"colours of {tag} that are in place")
+                right = sum(a == b for a, b in zip(want, got))
+                if s[0] == 4 and tag == "BGPL":     # (Huge Crisis: an enemy room's alarm adds the same red, 0 to 29, to its colours)
+                    right = max(sum(b in (a, a & ~31 | min(31, (a & 31) + red)) for a, b in zip(want, got)) for red in range(30))
+                self.assertGreater(right, 128, f"colours of {tag} that are in place")
 
     @reg(29, "the drawing list is full: ground, views or backgrounds are lost")
     def test_REG_029_nothing_dropped(self):
